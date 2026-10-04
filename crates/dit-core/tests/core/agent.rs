@@ -289,6 +289,8 @@ fn the_agent_spec_teaches_finding_issues_and_walking_their_relations() {
         topic.contains("~ \""),
         "the issues topic teaches word search"
     );
+    assert!(topic.contains("ORDER BY updated DESC LIMIT"), "the topic orders and limits a listing");
+    assert!(topic.contains("of <total>"), "the topic says a listing stops at a page");
     for question in ["linked from", "waits on", "most open work"] {
         assert!(
             topic.contains(question),

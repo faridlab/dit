@@ -539,6 +539,14 @@ routine work.
     dit issue related '#<n>' --depth 2             # the issues around it, one line per relation
     dit issue path '#<a>' '#<b>'                   # the dependency chain between two
     dit issue hubs                                 # what the most open work waits on
+    dit list 'ORDER BY updated DESC LIMIT 20'      # the twenty most recently changed
+
+DQL fields: `status`, `type`, `priority`, `assignee`, `label`, `epic`, `lane`, `flow`,
+`reporter`, `sprint`, `estimate`, `number`, `title`, `body` (or `text`), `created`, `updated`,
+`due`, `start`. Operators: `=` `!=` `>` `>=` `<` `<=` `IN (…)` `NOT IN (…)` and `~` for words;
+join with `AND` / `OR`. `@me` is your alias, `-7d` is seven days ago. `ORDER BY` and `LIMIT`
+come last, and may stand alone. A listing shows 500 issues at most; when more match it says
+`<shown> of <total> issues` — narrow the query or order it rather than assume you saw them all.
 
 | You want to know | Ask |
 |---|---|
