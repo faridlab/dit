@@ -32,7 +32,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | The code map | `crates/dit-code/src/` (extraction per language) | `dit-core/src/code.rs`, `dit-model/src/code.rs` |
 | A CLI command | `crates/dit-cli/src/cli.rs` (its arguments and help), then `commands/<context>.rs` (what it does) | `output.rs` for printing several commands share; `dit-cli/tests/cli.rs` |
 | `dit upgrade` | `crates/dit-cli/src/upgrade.rs` | — |
-| An HTTP endpoint | `crates/dit-server/src/routes.rs` | `dit-server/src/dto.rs` (wire types → TypeScript via `ts-rs`), `dit-server/tests/api.rs` |
+| An HTTP endpoint | `crates/dit-server/src/routes/<area>.rs` — its handlers and its `router()`; `routes/mod.rs` merges the areas and holds the middleware order | `dit-server/src/dto.rs` (wire types → TypeScript via `ts-rs`), `error.rs` (how a failure becomes a status), `dit-server/tests/api.rs` |
 | The token, `Host` check or CSP | `crates/dit-server/src/security.rs` | `dit-server/tests/security.rs` — test-first is mandatory here |
 | Serving many workspaces | `crates/dit-server/src/hub.rs` | `dit-server/tests/hub.rs` |
 | The macOS menu bar app | `crates/dit-tray/src/app.rs` | `server.rs` (the child `dit ui`), `update.rs`, `git.rs` |

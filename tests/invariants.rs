@@ -631,8 +631,25 @@ fn i7_no_executable_fields_in_schema() {
 /// a diff to this test rather than as a request fired by a page load.
 #[test]
 fn i11_no_read_path_reaches_egress() {
-    let routes = fs::read_to_string("crates/dit-server/src/routes.rs").unwrap_or_default();
-    assert!(!routes.is_empty(), "the server's routes must be readable");
+    // Every file of the server's routes, one area per file.
+    let mut files: Vec<PathBuf> = fs::read_dir("crates/dit-server/src/routes")
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let routes: String = files
+        .iter()
+        .map(|p| fs::read_to_string(p).unwrap_or_default() + "\n")
+        .collect();
+    assert!(
+        !routes.trim().is_empty(),
+        "the server's routes must be readable"
+    );
     let mut handlers = routes.split("\nasync fn ").skip(1);
     let mut read_handlers = 0;
     for handler in handlers.by_ref() {

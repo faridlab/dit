@@ -13,6 +13,7 @@
 
 pub mod config;
 pub mod dto;
+mod error;
 pub mod folder_dialog;
 pub mod hub;
 pub mod routes;
