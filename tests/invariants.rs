@@ -224,6 +224,69 @@ fn i2_reads_survive_worktree_wipe() {
     assert!(dit.get(&short).unwrap().is_some());
 }
 
+/// I9 — history follows the commits, not the clocks that stamped them. Two
+/// status changes land in order, but the second one's author clock is years
+/// behind the first's, as a laptop with a wrong date makes it. Ordered by
+/// `seq` the latest status is the one committed last; ordered by `ts` it
+/// would be the one committed first.
+#[test]
+fn i9_history_follows_commits_when_clocks_run_backward() {
+    let (mut dit, tmp) = workspace_with_issue("clock skew");
+    let id = dit.query("", None).unwrap()[0].issue.id;
+    let file = dit_markdown(tmp.path())
+        .into_iter()
+        .find(|p| p.ends_with("README.md"))
+        .expect("the issue's file");
+
+    let commit_status = |status: &str, author_date: &str| {
+        let text = fs::read_to_string(&file).unwrap();
+        let edited: Vec<String> = text
+            .lines()
+            .map(|l| {
+                if l.starts_with("status: ") {
+                    format!("status: {status}")
+                } else {
+                    l.to_owned()
+                }
+            })
+            .collect();
+        fs::write(&file, edited.join("\n") + "\n").unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=guard",
+                    "-c",
+                    "user.email=guard@example.com",
+                ])
+                .args(args)
+                .current_dir(tmp.path())
+                .env("GIT_AUTHOR_DATE", author_date)
+                .env("GIT_COMMITTER_DATE", author_date)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["add", "-A"]);
+        git(&["commit", "-m", &format!("status {status}")]);
+    };
+    commit_status("in_progress", "2030-01-01T00:00:00Z");
+    commit_status("done", "2020-01-01T00:00:00Z");
+    dit.catch_up().unwrap();
+
+    let statuses: Vec<String> = dit
+        .history(&id, Some("status"))
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| e.new_value)
+        .collect();
+    assert_eq!(
+        statuses.iter().rev().take(2).rev().collect::<Vec<_>>(),
+        ["in_progress", "done"],
+        "history must follow commit order, whatever the clocks say: {statuses:?}"
+    );
+}
+
 /// The complete vocabulary an issue file may carry. Anything else in the
 /// frontmatter means a derived fact leaked into the source of truth.
 const KNOWN_ISSUE_KEYS: &[&str] = &[
