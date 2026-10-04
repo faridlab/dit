@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 /// How often the app asks on its own.
@@ -143,10 +143,7 @@ pub fn start_update(brew: &Path, version: &str, state: Arc<Mutex<UpdateState>>) 
 }
 
 fn lock(state: &Mutex<UpdateState>) -> std::sync::MutexGuard<'_, UpdateState> {
-    match state.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

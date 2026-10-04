@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -142,10 +142,7 @@ impl Hub {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Router>> {
-        match self.open.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

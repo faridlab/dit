@@ -1,7 +1,7 @@
 //! Shared state: one workspace behind a mutex, one token, one broadcast
 //! channel for live updates.
 
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use dit_core::Dit;
 use tokio::sync::broadcast;
@@ -88,19 +88,16 @@ impl AppState {
     /// knows nobody. A poisoned lock (a panic mid-write of a `String`) is not
     /// a state worth failing a request over — the old value is still a name.
     pub fn me(&self) -> String {
-        match self.me.read() {
-            Ok(guard) => guard.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+        self.me
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Point later writes at a new alias. The caller has already persisted
     /// it through the facade; this only updates what the handlers read.
     pub fn set_me(&self, alias: &str) {
-        match self.me.write() {
-            Ok(mut guard) => *guard = alias.to_owned(),
-            Err(poisoned) => *poisoned.into_inner() = alias.to_owned(),
-        }
+        *self.me.write().unwrap_or_else(PoisonError::into_inner) = alias.to_owned();
     }
 
     /// Tell every connected client the index moved. Failures are drops
@@ -121,10 +118,7 @@ impl AppState {
     /// both server constructors — standalone `dit-server` and `dit ui`.
     pub fn start_live_updates(self: &Arc<Self>) {
         {
-            let mut dit = match self.dit.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut dit = self.dit.lock().unwrap_or_else(PoisonError::into_inner);
             if let Err(e) = dit.catch_up() {
                 tracing::warn!("startup index refresh failed: {e}");
             }

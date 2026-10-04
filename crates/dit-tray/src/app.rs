@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tao::event::{Event, StartCause};
@@ -378,10 +378,7 @@ fn build_menu(view: &View) -> Menu {
 }
 
 fn lock(state: &Mutex<UpdateState>) -> std::sync::MutexGuard<'_, UpdateState> {
-    match state.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `http://127.0.0.1:7700/#token=T` → `http://127.0.0.1:7700/w/<name>/#token=T`.

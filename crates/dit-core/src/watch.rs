@@ -20,7 +20,7 @@
 //! error degrades to HEAD polling, never to silence.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use notify::event::EventKind;
@@ -193,8 +193,5 @@ pub fn spawn(dit: Arc<Mutex<Dit>>) -> mpsc::Receiver<()> {
 /// mid-write; the last known state is still a `Dit` worth reading, which is
 /// all the watcher ever does with it.
 fn lock(dit: &Arc<Mutex<Dit>>) -> std::sync::MutexGuard<'_, Dit> {
-    match dit.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+    dit.lock().unwrap_or_else(PoisonError::into_inner)
 }
