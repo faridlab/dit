@@ -22,7 +22,7 @@ import { PaneSection } from "../PaneSection";
 import { cn } from "../../lib/cn";
 import { ALL_FLOWS, useViewOptions } from "../../lib/viewopts";
 import { semanticOf } from "../../lib/flowgraph";
-import { useFlowModel } from "../../views/FlowView";
+import { useFlowModel } from "../../views/flow/model";
 import { useFieldEvents } from "../../lib/queries";
 import type { FlowNodeDto } from "../../lib/types";
 
