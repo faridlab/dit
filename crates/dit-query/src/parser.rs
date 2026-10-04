@@ -74,11 +74,14 @@ impl Parser {
     }
 
     fn query(&mut self) -> Result<Query, ParseError> {
-        let filter = if self.peek().is_none() {
-            None
-        } else {
-            Some(self.or_expr()?)
-        };
+        // A query may be only its suffix clauses: `ORDER BY updated DESC
+        // LIMIT 20` orders and pages every issue.
+        let filter =
+            if self.peek().is_none() || self.at_keyword("ORDER") || self.at_keyword("LIMIT") {
+                None
+            } else {
+                Some(self.or_expr()?)
+            };
         let mut order = vec![];
         let mut limit = None;
         while self.peek().is_some() {
@@ -465,5 +468,16 @@ mod tests {
         assert!(err.to_string().contains("matches text"), "{err}");
         let err = parse("~ AND status = done").unwrap_err();
         assert!(err.to_string().contains("matches text"), "{err}");
+    }
+
+    #[test]
+    fn suffix_clauses_alone_order_and_page_every_issue() {
+        let q = parse("ORDER BY updated DESC LIMIT 20").unwrap();
+        assert!(q.filter.is_none());
+        assert_eq!(q.order, vec![(Field::Updated, Dir::Desc)]);
+        assert_eq!(q.limit, Some(20));
+        let q = parse("limit 5").unwrap();
+        assert!(q.filter.is_none());
+        assert_eq!(q.limit, Some(5));
     }
 }
