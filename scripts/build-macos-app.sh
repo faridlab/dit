@@ -7,6 +7,13 @@
 # caller). The bundle is signed ad hoc — Apple Silicon runs nothing unsigned —
 # and carries no Developer ID until the project has one; ADR 0029 says what
 # that costs and how the Homebrew cask copes.
+#
+# Building one on your own Mac: the bundle has the installed app's bundle id
+# (dev.dit.tray), so wherever macOS can see it, Spotlight lists a second DIT
+# and `open -b dev.dit.tray` — how Homebrew reopens the app after an update —
+# may start this copy instead. Build it under a folder named `*.noindex`
+# (`target/app.noindex`), which Spotlight and Launchpad skip, and delete it
+# when done.
 set -eu
 
 if [ "$#" -ne 4 ]; then
