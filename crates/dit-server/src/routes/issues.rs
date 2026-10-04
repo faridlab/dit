@@ -31,6 +31,8 @@ pub(super) fn router() -> Router<Arc<AppState>> {
             get(list_comments).post(post_comment),
         )
         .route("/api/issues/{id}/history", get(get_history))
+        // Relations both ways and the neighbourhood around the issue (ADR 0033).
+        .route("/api/issues/{id}/related", get(get_related))
         .route("/api/issues/{id}/claim", post(post_claim))
         .route("/api/comments", get(list_recent_comments))
         .route("/api/board", get(get_board))
@@ -330,6 +332,31 @@ async fn get_history(
     })
     .await?;
     Ok(Json(events))
+}
+
+#[derive(Deserialize)]
+struct RelatedParams {
+    depth: Option<usize>,
+}
+
+/// One issue's relations both ways and the graph around it, out to
+/// `depth` hops (1 by default, at most 3).
+async fn get_related(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(params): Query<RelatedParams>,
+) -> Result<Json<dto::IssueRelatedDto>, ApiError> {
+    let needle = id;
+    let depth = params.depth.unwrap_or(1);
+    let related = read_dit(&state, move |dit| {
+        let target = resolve(dit, &needle)?;
+        let id = target.issue.id;
+        let relations = dit.relations(&id).map_err(ServerError::Dit)?;
+        let around = dit.related(&id, depth).map_err(ServerError::Dit)?;
+        Ok(dto::issue_related_dto(&relations, &around))
+    })
+    .await?;
+    Ok(Json(related))
 }
 
 /// Claim, renew, take over or release (ADR 0015). The acting actor is the

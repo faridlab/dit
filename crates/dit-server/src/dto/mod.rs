@@ -16,6 +16,7 @@ mod docs;
 mod flow;
 mod issues;
 mod morse;
+mod relations;
 mod releases;
 mod workspace;
 
@@ -25,6 +26,7 @@ pub use docs::*;
 pub use flow::*;
 pub use issues::*;
 pub use morse::*;
+pub use relations::*;
 pub use releases::*;
 pub use workspace::*;
 

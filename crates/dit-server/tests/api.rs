@@ -1627,3 +1627,52 @@ async fn status_names_the_files_that_could_not_be_read() {
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(body["unreadable"], json!([]), "{text}");
 }
+
+#[tokio::test]
+async fn an_issue_s_relations_and_neighbourhood_ride_the_wire() {
+    let (app, _tmp) = test_app();
+    let (_, blocker, _) = req(
+        &app,
+        "POST",
+        "/api/issues",
+        Some(json!({ "title": "Session API" })),
+    )
+    .await;
+    let blocker_id = blocker["id"].as_str().unwrap().to_owned();
+    let (_, page, _) = req(
+        &app,
+        "POST",
+        "/api/issues",
+        Some(json!({ "title": "Login page" })),
+    )
+    .await;
+    let page_ref = page["short_ref"].as_str().unwrap().to_owned();
+    let (status, _, text) = req(
+        &app,
+        "PATCH",
+        &format!("/api/issues/{page_ref}"),
+        Some(json!({ "set": { "blocked_by": [blocker_id] } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    let (status, related, text) = req(
+        &app,
+        "GET",
+        &format!("/api/issues/{page_ref}/related"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(related["depth"], 1);
+    assert_eq!(
+        related["relations"]["blocked_by"][0]["title"], "Session API",
+        "{related}"
+    );
+    assert_eq!(related["nodes"].as_array().unwrap().len(), 2, "{related}");
+    assert_eq!(related["edges"][0]["kind"], "blocked_by", "{related}");
+    assert_eq!(related["edges"][0]["to"], json!(blocker_id));
+
+    let (status, _, _) = req(&app, "GET", "/api/issues/ZZZZZZZ/related", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
