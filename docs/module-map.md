@@ -49,7 +49,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | A screen | `views/<Name>View.tsx`; its side panel in `components/panes/<Name>Pane.tsx` |
 | The rich editor | `editor/RichEditor.tsx`, `editor/extensions.ts`; Markdown goes through `editor/bridge.ts` (Rust compiled to wasm) |
 | The flow diagram | `views/FlowView.tsx` (the screen), `views/flow/` (model, canvas, diagram parts, finder, story, guide, minimap, legend); layout math in `lib/flowgraph.ts` |
-| Morse screens | `views/morse/` |
+| Morse screens | `views/morse/` — `RequestTab.tsx` with its panes in `views/morse/request/` |
 | The code map screen | `views/CodeView.tsx`, `views/code/` |
 | Workspaces, the first-run page | `components/Workspaces.tsx`, `lib/workspace.ts` |
 | Styles | `styles/<area>.css`, listed in cascade order by `styles.css`; `editor/editor.css` for the editor |
