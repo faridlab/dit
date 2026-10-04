@@ -168,6 +168,20 @@ impl Repo {
         Ok(())
     }
 
+    /// Whether `ancestor` is in `descendant`'s history (a commit is its own
+    /// ancestor). False when a rebase or amend rewrote it away, and for a
+    /// commit this repository does not have.
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> bool {
+        Command::new("git")
+            .args(["merge-base", "--is-ancestor", ancestor, descendant])
+            .current_dir(&self.root)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
     /// Take paths back out of the index, to what HEAD has. What a failed
     /// commit staged must not ride along in the next one. On a repository
     /// with no commit yet there is no HEAD to reset to, so the paths are

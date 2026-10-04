@@ -114,7 +114,7 @@ pub fn spawn(dit: Arc<Mutex<Dit>>) -> mpsc::Receiver<()> {
                     if head.is_some() && head != seen_head {
                         seen_head = head;
                         let mut dit = lock(&notify_dit);
-                        let _ = dit.refresh_state();
+                        let _ = dit.catch_up();
                         drop(dit);
                         let _ = notify_signal_tx.send(());
                     }
@@ -164,7 +164,7 @@ pub fn spawn(dit: Arc<Mutex<Dit>>) -> mpsc::Receiver<()> {
                                 // could not have (a raw git commit never
                                 // absorbs); a no-op when it already did.
                                 let mut dit = lock(&mover_dit);
-                                if let Err(e) = dit.refresh_state() {
+                                if let Err(e) = dit.catch_up() {
                                     // The index is disposable; the next event
                                     // retries. Never kill the watcher — the
                                     // announce still goes out: the underlying

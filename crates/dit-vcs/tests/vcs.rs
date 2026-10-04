@@ -592,3 +592,34 @@ fn unstage_returns_paths_to_head_with_or_without_a_first_commit() {
         .unwrap();
     assert_eq!(status(), " M a.md\n?? b.md\n");
 }
+
+/// Whether an old commit is still in HEAD's history — false once a rebase
+/// or an amend rewrote it away, which is when an index built up to that
+/// commit can no longer be extended from it.
+#[test]
+fn a_rewritten_commit_is_no_longer_an_ancestor_of_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    write(&tmp.path().join("a.md"), "a\n");
+    repo.add("a.md").unwrap();
+    let first = repo.commit("first").unwrap().unwrap();
+    write(&tmp.path().join("a.md"), "b\n");
+    repo.add("a.md").unwrap();
+    let second = repo.commit("second").unwrap().unwrap();
+    assert!(repo.is_ancestor(&first, &second));
+    assert!(repo.is_ancestor(&second, &second));
+
+    let status = std::process::Command::new("git")
+        .args(["commit", "--amend", "-q", "-m", "second, amended"])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let head = repo.head().unwrap();
+    assert!(
+        !repo.is_ancestor(&second, &head),
+        "the amend rewrote it away"
+    );
+    assert!(repo.is_ancestor(&first, &head));
+    assert!(!repo.is_ancestor("0000000000000000000000000000000000000000", &head));
+}

@@ -294,7 +294,7 @@ impl Dit {
         // board. Cheap when current (one git call, one sqlite read); a
         // failure is logged, never fatal — reads answer empty and `doctor`
         // says so, which is better than refusing to open the workspace.
-        if let Err(e) = dit.refresh_state() {
+        if let Err(e) = dit.catch_up() {
             tracing::warn!("startup index refresh failed: {e} — run `dit reindex`");
         }
         Ok(dit)
@@ -1079,6 +1079,39 @@ impl Dit {
             wrote: true,
             note: format!("claimed as {actor}"),
         })
+    }
+
+    /// Bring both tiers of the index up to HEAD: what issues are now, and how
+    /// they got there. Run on every open and by the live-update watcher, so
+    /// a commit made outside DIT — an agent's `git commit`, a `git pull` —
+    /// never needs a `dit reindex`. Cheap when current: two watermark reads.
+    pub fn catch_up(&mut self) -> Result<bool, DitError> {
+        let state = self.refresh_state()?;
+        let history = self.refresh_history()?;
+        Ok(state || history)
+    }
+
+    /// Bring the history tier (`field_events`) up to HEAD. Extended from its
+    /// watermark while that commit is still in HEAD's history; rebuilt with
+    /// everything else when a rebase or an amend rewrote it away — extending
+    /// from a commit that is gone would keep events that no longer happened.
+    pub fn refresh_history(&mut self) -> Result<bool, DitError> {
+        let Ok(head) = self.repo.head() else {
+            return Ok(false);
+        };
+        let watermark = self.index.watermark("events")?;
+        if watermark.as_deref() == Some(head.as_str()) {
+            return Ok(false);
+        }
+        match watermark {
+            Some(seen) if !self.repo.is_ancestor(&seen, &head) => {
+                self.reindex(ReindexMode::All)?;
+            }
+            _ => {
+                self.reindex(ReindexMode::Events)?;
+            }
+        }
+        Ok(true)
     }
 
     /// Bring the state index up to date when HEAD moved past the watermark

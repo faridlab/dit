@@ -125,7 +125,7 @@ impl AppState {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            if let Err(e) = dit.refresh_state() {
+            if let Err(e) = dit.catch_up() {
                 tracing::warn!("startup index refresh failed: {e}");
             }
         }
