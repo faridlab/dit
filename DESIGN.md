@@ -1246,6 +1246,8 @@ two optional date fields and derive everything else:
 
 An Obsidian touch: `[[Q2R7VN8]]` and `[[docs/flows/auth-session]]` as wiki-links between issues and documents, with a backlink panel and a local graph. This is what makes DIT feel like a *project knowledge base*, not just an issue tracker.
 
+**Built (ADR 0033):** wiki-links in issue bodies, comments and doc pages are indexed as a derived `links` table, resolved to issues by `short_ref` at read time. An issue's relations — epic and children, `blocked_by` and what it blocks, `fed_by` and what it feeds, flows, links out and in — are one read, and the issue panel and page draw its neighbourhood one or two hops out. A graph of every issue at once is deliberately not built.
+
 ### 6.6 CLI surface
 
 The CLI is not a second-class citizen — it and the UI share the exact same `dit-core`.
@@ -1280,6 +1282,9 @@ dit release plan|verify|diff|tag      # §15
 dit board --as-of <tag|date>          # §14.3b
 dit workflow init [--lanes backend,frontend]  # ADR 0015: lane registry + protocol scaffold, idempotent
 dit claim Q2R7VN8 [--renew|--takeover|--release] [--force]   # exclusive intent, one commit
+dit issue related Q2R7VN8 [--depth 2]      # ADR 0033: relations both ways — epic, blocks, feeds, links in and out
+dit issue path Q2R7VN8 MCZTEC0             # the dependency chain between two issues (blocked_by, fed_by)
+dit issue hubs [--limit 10]                # issues the most open work waits on, through blocked_by
 dit ready [--lane backend] [--until review]  # derived readiness (ADR 0015); exit 0 lists pickable issues
 dit inbox [--lane backend]                  # threads waiting on the lane: latest author not its voice
 dit issue comment Q2R7VN8 --reply <comment-ref> "answer"     # threaded replies (§4.4)
@@ -1943,7 +1948,7 @@ notes/
 
 **Image attachments (ADR 0026).** A pasted, dropped or picked image is committed as a file in plain git beside the page that uses it — `attachments/` next to an issue's `README.md` (§4.1), or, for a page, its folder's shared `attachments/` with the page's name as a prefix — named `<words>-<8 hex of the blob id>.<ext>` so a re-upload is a no-op and two pictures never collide in a merge. PNG, JPEG, GIF and WebP only, decided by their first bytes; SVG is refused (vector drawings are `dit-diagram` fences, sanitized — ADR 0012); 1 MB at most (§8). The link is relative (`attachments/x.png`, `../attachments/x.png` from a comment), so GitHub shows the same picture; the editor and the comment renderer resolve it at display time to `GET /api/attachments/<path>`, which reads the file file-backed like `read_doc` and is the one route besides `/api/events` that accepts the session token as `?token=` (an `<img>` cannot send a header). The CSP stays `img-src 'self' data:` — an image on another host still does not load, because a document must not be able to make every reader's browser call a server its author chose.
 
-**The v1 editor API (ADR 0010).** The `dit ui` Docs screen is backed by four facade operations — `list_docs`, `read_doc`, `Transaction::write_doc`, `Transaction::delete_doc` — served over `/api/docs`. Reads are file-backed (pages have no index rows until labels/wiki-links arrive; the file tree is the source of truth), writes go through `Transaction` + `dit fmt` like every other write, and page paths are validated by the `DocPath` value object in `dit-model` — the four doc roots only, `issues` excluded, no traversal, `.md` only.
+**The v1 editor API (ADR 0010).** The `dit ui` Docs screen is backed by four facade operations — `list_docs`, `read_doc`, `Transaction::write_doc`, `Transaction::delete_doc` — served over `/api/docs`. Reads are file-backed (pages have no index rows of their own; since ADR 0033 the wiki-links they make are indexed, and the file tree is still the source of truth for their content), writes go through `Transaction` + `dit fmt` like every other write, and page paths are validated by the `DocPath` value object in `dit-model` — the four doc roots only, `issues` excluded, no traversal, `.md` only.
 
 Two things make DIT's version better than Confluence, and both come from git:
 
@@ -2308,7 +2313,11 @@ impl Dit {
     pub fn query(&self, dql: &str, scope: &Scope) -> Result<Vec<IssueRef>>;
     pub fn board(&self, view: &ViewId, as_of: Option<AsOf>) -> Result<Board>;
     pub fn history(&self, id: &IssueId, field: Option<&str>) -> Result<Vec<FieldEvent>>;
-    pub fn backlinks(&self, target: &LinkTarget) -> Result<Vec<LinkRef>>;
+    // Relations (ADR 0033) — derived from frontmatter and the indexed wiki-links:
+    pub fn relations(&self, id: &IssueId) -> Result<IssueRelations>;      // both directions, links in and out
+    pub fn related(&self, id: &IssueId, depth: usize) -> Result<IssueNeighbourhood>;
+    pub fn dependency_path(&self, from: &IssueId, to: &IssueId) -> Result<Vec<DependencyHop>>;
+    pub fn dependency_hubs(&self, limit: usize) -> Result<Vec<DependencyHub>>;
 
     pub fn subscribe(&self) -> Receiver<DitEvent>;   // from the file watcher & our own writes
     // realized as dit_core::watch::spawn(Arc<Mutex<Dit>>) -> Receiver<()> (ADR 0017):

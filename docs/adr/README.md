@@ -52,12 +52,13 @@ edited to change its decision; a new record supersedes it. Start a new one from
 | [0023](0023-morse-workbench-send-one-operation-edit-the-fence.md) | The workbench may send one operation and edits the fence |
 | [0027](0027-morse-authoring-envs-new-requests-imports-bodies.md) | Environments, new requests, imports and request bodies |
 
-## The code map and AI agents
+## The code map, issue relations and AI agents
 
 | ADR | Decision |
 | --- | --- |
 | [0021](0021-dit-ai-one-canonical-agent-document.md) | One canonical agent document, thin pointers, the spec printed by the binary |
 | [0025](0025-code-map-derived-graph-and-pinned-intent.md) | The import graph is derived into the index; the intent behind it is authored |
+| [0033](0033-issue-relations-backlinks-and-the-dependency-graph.md) | Issue relations: indexed backlinks, a neighbourhood, and a dependency graph agents can walk |
 
 ## Delivery, installing and the UI
 
