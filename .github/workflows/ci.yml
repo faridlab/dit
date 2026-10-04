@@ -67,6 +67,29 @@ jobs:
       # DESIGN.md §12.4 — reject GPL/proprietary JS packages.
       - run: node scripts/check-js-licenses.mjs
 
+  # Every commit in a pull request certifies the Developer Certificate of
+  # Origin with a Signed-off-by line (CONTRIBUTING.md). Pushes to main are
+  # not pull requests and are not checked here.
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Every commit is signed off
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bad=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if ! git show -s --format=%B "$c" | grep -q '^Signed-off-by: '; then
+              echo "::error::$(git show -s --format='%h %s' "$c") has no Signed-off-by line — amend it with git commit --amend -s"
+              bad=1
+            fi
+          done
+          exit "$bad"
+
   bundle-size:
     runs-on: ubuntu-latest
     steps:
@@ -81,6 +104,8 @@ jobs:
       - run: cargo install wasm-pack --locked
       - run: wasm-pack build crates/dit-wasm --target web --out-name dit_wasm --no-pack --out-dir ../../apps/web/src/editor/wasm
       - run: npm ci --prefix apps/web
+      # The web app's own tests — `just web-test`.
+      - run: npm test --prefix apps/web
       - run: npm run build --prefix apps/web
       # ADR 0003 — the bundle is part of the install, so it is budgeted.
       - run: node scripts/check-bundle-size.mjs

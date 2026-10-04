@@ -39,6 +39,10 @@ deny:
 web-license:
     node scripts/check-js-licenses.mjs
 
+# The web app's tests (vitest). Run `npm ci --prefix apps/web` once first.
+web-test:
+    npm test --prefix apps/web
+
 # The UI ships inside the binary, so its size is part of the install (ADR 0003).
 # Depends on wasm-build so a cold machine cannot measure a stale bundle.
 web-size: wasm-build
