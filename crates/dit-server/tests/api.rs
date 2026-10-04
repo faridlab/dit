@@ -1617,3 +1617,13 @@ async fn a_page_is_made_from_a_template_and_an_existing_one_is_kept() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
 }
+
+/// The status carries the files that could not be read, so the browser can
+/// name a broken issue file without anyone running `dit doctor`.
+#[tokio::test]
+async fn status_names_the_files_that_could_not_be_read() {
+    let (app, _tmp) = test_app();
+    let (status, body, text) = req(&app, "GET", "/api/status", None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(body["unreadable"], json!([]), "{text}");
+}

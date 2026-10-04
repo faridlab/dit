@@ -871,6 +871,7 @@ export function installMockApi(): void {
         dirty: false,
         me: codeMode ? null : ME,
         mode: codeMode ? "code" : "workspace",
+        unreadable: [],
       };
       return jsonResponse(status);
     }

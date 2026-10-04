@@ -44,6 +44,16 @@ pub struct StatusInfo {
     /// `workspace`, or `code` when `dit ui` serves a repository that is not a
     /// workspace: only its code map, read-only.
     pub mode: String,
+    /// Files at HEAD that could not be read — their issues are missing from
+    /// every list until the file is fixed.
+    pub unreadable: Vec<UnreadableFileDto>,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct UnreadableFileDto {
+    pub path: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Serialize, TS)]

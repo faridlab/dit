@@ -100,6 +100,7 @@ export function StatusBar({
           {data.dirty ? "dirty" : "clean"}
         </span>
       ) : null}
+      {data && data.unreadable.length > 0 ? <Unreadable files={data.unreadable} /> : null}
       {all.data && docs.data ? (
         <span className="it" style={{ color: "var(--faint)" }}>
           {all.data.total} {all.data.total === 1 ? "issue" : "issues"} · {docs.data.length}{" "}
@@ -124,5 +125,37 @@ export function StatusBar({
         notes
       </button>
     </footer>
+  );
+}
+
+/** Files DIT could not read: their issues are missing from every list, and
+ *  no amount of re-indexing brings them back — the file has to be fixed. */
+function Unreadable({ files }: { files: { path: string; reason: string }[] }) {
+  const items: MenuItem[] = [
+    { kind: "head", label: files.length === 1 ? "A file DIT could not read" : "Files DIT could not read" },
+    ...files.map(
+      (f): MenuItem => ({
+        kind: "text",
+        node: (
+          <>
+            <span className="mono">{f.path}</span>
+            <br />
+            {f.reason}
+          </>
+        ),
+      }),
+    ),
+    {
+      kind: "text",
+      node: "Its issue is missing from every list until the file is fixed. Fix and commit it — DIT reads it again by itself.",
+    },
+  ];
+  return (
+    <MenuButton items={items}>
+      <button type="button" className="it" style={{ color: "var(--crit)" }} title="Some files could not be read">
+        <CircleAlert aria-hidden />
+        {files.length} {files.length === 1 ? "file" : "files"} could not be read
+      </button>
+    </MenuButton>
   );
 }

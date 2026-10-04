@@ -346,6 +346,15 @@ async fn get_status(State(state): State<Arc<AppState>>) -> Result<Json<StatusInf
             dirty: repo.dirty,
             me: (!me.is_empty()).then_some(me),
             mode: if dit.code_only() { "code" } else { "workspace" }.to_owned(),
+            unreadable: dit
+                .unreadable_files()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| dto::UnreadableFileDto {
+                    path: f.path,
+                    reason: f.reason,
+                })
+                .collect(),
         })
     })
     .await?;
