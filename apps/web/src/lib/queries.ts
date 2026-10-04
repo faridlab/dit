@@ -565,6 +565,23 @@ function reportError(prefix: string): (error: unknown) => void {
   };
 }
 
+/** Delete an issue. Its own query is dropped rather than refetched — the
+ *  issue is gone — and every list, the board and the feed catch up. */
+export function useDeleteIssue() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteIssue(id),
+    onSuccess: (_data, id) => {
+      client.removeQueries({ queryKey: queryKeys.issue(id) });
+      void client.invalidateQueries({ queryKey: ["issues"] });
+      void client.invalidateQueries({ queryKey: queryKeys.board });
+      void client.invalidateQueries({ queryKey: queryKeys.status });
+      void client.invalidateQueries({ queryKey: ["activity"] });
+    },
+    onError: reportError("Could not delete"),
+  });
+}
+
 /** Every issue mutation invalidates the issue plus every view that could be
  *  showing it. Cheap (they refetch only if mounted) and never stale. */
 function useIssueInvalidator() {

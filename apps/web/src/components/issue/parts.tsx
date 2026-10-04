@@ -9,7 +9,7 @@
 // property change is one PATCH — one commit — and says so in a toast.
 
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Calendar,
   Check,
@@ -30,14 +30,13 @@ import { BodyEditor } from "../BodyEditor";
 import { Markdown } from "../Markdown";
 import { Avatar, AssigneeCircles, Chip, PriorityDot, StatusPill, TypeBadge } from "../badges";
 import { Btn, HeadingNote, MenuButton, SectionHeading, Sp, type MenuItem } from "../chrome";
-import { ApiError } from "../../lib/api";
-import { getToken } from "../../lib/auth";
 import { dueInfo, fullTimestamp, relativeTime, resolveIdValue } from "../../lib/format";
 import {
   queryKeys,
   useAddComment,
   useComments,
   useCreateIssue,
+  useDeleteIssue,
   useIssues,
   usePatchIssue,
   useSchema,
@@ -48,7 +47,6 @@ import { navigate, routeToHash, withPeek, type PeekHost, type Route } from "../.
 import { isStarred, toggleStar } from "../../lib/starred";
 import type { FieldEventDto, FieldPatch, IssueDto, Priority, StatusDto } from "../../lib/types";
 import { cn } from "../../lib/cn";
-import { workspaceBase } from "../../lib/workspace";
 
 // The comment box is the same editor as the description (a lazy chunk), so
 // a comment can hold lines, lists, to-dos and code without knowing markdown.
@@ -966,48 +964,6 @@ export function IssueActivity({
 // ---------------------------------------------------------------------------
 // The "…" menu
 // ---------------------------------------------------------------------------
-
-/** DELETE /api/issues/{id}. Lives here rather than in lib/api so the two
- *  issue surfaces can ship it without waiting on the shared client; it
- *  follows the same token and error contract. */
-async function deleteIssueRequest(id: string): Promise<void> {
-  const token = getToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  let res: Response;
-  try {
-    res = await fetch(`${workspaceBase()}/api/issues/${encodeURIComponent(id)}`, { method: "DELETE", headers });
-  } catch (cause) {
-    throw new ApiError(cause instanceof Error ? `Network error: ${cause.message}` : "Network error", 0);
-  }
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const body = (await res.json()) as { error?: unknown };
-      if (typeof body.error === "string" && body.error.length > 0) message = body.error;
-    } catch {
-      // Non-JSON error body — keep the generic message.
-    }
-    throw new ApiError(message, res.status);
-  }
-}
-
-function useDeleteIssue() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => deleteIssueRequest(id),
-    onSuccess: (_data, id) => {
-      client.removeQueries({ queryKey: queryKeys.issue(id) });
-      void client.invalidateQueries({ queryKey: ["issues"] });
-      void client.invalidateQueries({ queryKey: queryKeys.board });
-      void client.invalidateQueries({ queryKey: queryKeys.status });
-      void client.invalidateQueries({ queryKey: ["activity"] });
-    },
-    onError: (error) => {
-      toast.error(`Could not delete: ${error instanceof Error ? error.message : String(error)}`);
-    },
-  });
-}
 
 /** The items behind the "…" button, shared by the panel and the page. */
 export function useMoreMenu({

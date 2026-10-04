@@ -172,6 +172,11 @@ export function createIssue(input: NewIssueInput): Promise<IssueDto> {
   });
 }
 
+/** Removes the issue's files in one commit; its history stays in git. */
+export function deleteIssue(id: string): Promise<void> {
+  return request<void>(`/api/issues/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 export function getBoard(): Promise<BoardDto> {
   return request<BoardDto>("/api/board");
 }
