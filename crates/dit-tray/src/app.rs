@@ -5,6 +5,8 @@
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tao::event::{Event, StartCause};
@@ -16,6 +18,10 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use crate::git;
 use crate::icon;
 use crate::server::{Server, ServerState};
+use crate::update::{self, UpdateAction, UpdateState};
+
+/// This app's version — the `dit` beside it is the same release.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The port `dit ui` uses by default, so a bookmark works either way.
 /// `DIT_TRAY_PORT` picks another when something else holds it.
@@ -39,6 +45,7 @@ struct View {
     server: ServerState,
     workspaces: Vec<String>,
     at_login: bool,
+    update: UpdateState,
 }
 
 struct App {
@@ -50,6 +57,10 @@ struct App {
     git: bool,
     tray: Option<TrayIcon>,
     shown: Option<View>,
+    /// What the update checker last found (ADR 0032).
+    update: Arc<Mutex<UpdateState>>,
+    /// Pokes the checker to ask now.
+    check_now: Option<Sender<()>>,
 }
 
 pub fn run() -> ExitCode {
@@ -72,6 +83,8 @@ pub fn run() -> ExitCode {
         git: false,
         tray: None,
         shown: None,
+        update: Arc::new(Mutex::new(UpdateState::Unknown)),
+        check_now: None,
     };
 
     event_loop.run(move |event, _, control_flow| {
@@ -83,6 +96,7 @@ pub fn run() -> ExitCode {
                     app.start();
                 }
                 app.tray = build_tray();
+                app.check_now = Some(update::spawn_checker(app.dit.clone(), app.update.clone()));
                 app.refresh();
             }
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
@@ -160,6 +174,32 @@ impl App {
             "start" => self.start(),
             "stop" => self.stop(),
             "install-git" => git::install_command_line_tools(),
+            // The first-run page: `/` with no workspace yet.
+            "add-workspace" => {
+                if let Some(url) = self.url() {
+                    open(&url);
+                }
+            }
+            "check-update" => {
+                if let Some(tx) = &self.check_now {
+                    let _ = tx.send(());
+                }
+            }
+            "update" => {
+                let available = match &*lock(&self.update) {
+                    UpdateState::Available(v) => Some(v.clone()),
+                    _ => None,
+                };
+                if let Some(version) = available {
+                    match update::this_machines_action() {
+                        UpdateAction::Brew(brew) => {
+                            log_line(&format!("updating to {version} with Homebrew"));
+                            update::start_update(&brew, &version, self.update.clone());
+                        }
+                        UpdateAction::ReleasePage => open(update::RELEASES_PAGE),
+                    }
+                }
+            }
             "at-login" => {
                 if let Some(item) = dit_core::LoginItem::for_this_user() {
                     let result = if item.is_enabled() {
@@ -190,6 +230,7 @@ impl App {
             server: self.state(),
             workspaces: workspaces(),
             at_login: dit_core::LoginItem::for_this_user().is_some_and(|i| i.is_enabled()),
+            update: lock(&self.update).clone(),
         }
     }
 
@@ -200,7 +241,7 @@ impl App {
             return;
         }
         if self.shown.as_ref().map(|v| &v.server) != Some(&view.server) {
-            log_line(&status_line(&view));
+            log_line(&tooltip_line(&view));
         }
         if let Some(tray) = &self.tray {
             let running = matches!(view.server, ServerState::Running { .. });
@@ -211,7 +252,7 @@ impl App {
             ) {
                 let _ = tray.set_icon_with_as_template(Some(icon), true);
             }
-            let _ = tray.set_tooltip(Some(status_line(&view)));
+            let _ = tray.set_tooltip(Some(tooltip_line(&view)));
             tray.set_menu(Some(Box::new(build_menu(&view))));
         }
         self.shown = Some(view);
@@ -228,18 +269,43 @@ fn build_tray() -> Option<TrayIcon> {
         .ok()
 }
 
+/// The menu's first line: short, like the apps beside it in the menu bar.
 fn status_line(view: &View) -> String {
     if !view.git {
         return "DIT needs git to run".to_owned();
     }
     match &view.server {
         ServerState::Starting => "DIT is starting…".to_owned(),
-        ServerState::Running { url } => {
+        ServerState::Running { .. } => "● DIT is running".to_owned(),
+        ServerState::Stopped => "○ DIT is stopped".to_owned(),
+        ServerState::Failed(why) => format!("DIT stopped: {why}"),
+    }
+}
+
+/// The icon's tooltip and the log: the same, with the address — never the
+/// token.
+fn tooltip_line(view: &View) -> String {
+    match &view.server {
+        ServerState::Running { url } if view.git => {
             let base = url.split('#').next().unwrap_or(url);
             format!("DIT is running at {}", base.trim_end_matches('/'))
         }
-        ServerState::Stopped => "DIT is stopped".to_owned(),
-        ServerState::Failed(why) => format!("DIT stopped: {why}"),
+        _ => status_line(view)
+            .trim_start_matches(['●', '○', ' '])
+            .to_owned(),
+    }
+}
+
+/// The update item: what it says, its id, and whether it can be clicked.
+fn update_item(update: &UpdateState) -> (String, &'static str, bool) {
+    match update {
+        UpdateState::Available(v) => (format!("Update to v{v}…"), "update", true),
+        UpdateState::Checking => ("Checking for updates…".into(), "checking", false),
+        UpdateState::Updating(v) => (format!("Updating to v{v}…"), "updating", false),
+        UpdateState::Failed(why) => (format!("Update failed: {why}"), "check-update", true),
+        UpdateState::Current | UpdateState::Unknown => {
+            ("Check for Updates".into(), "check-update", true)
+        }
     }
 }
 
@@ -268,15 +334,22 @@ fn build_menu(view: &View) -> Menu {
         ));
     } else {
         let _ = menu.append(&MenuItem::with_id("open", "Open DIT", running, None));
-        let workspaces = Submenu::with_id(
-            "workspaces",
-            "Workspaces",
-            running && !view.workspaces.is_empty(),
-        );
-        for name in &view.workspaces {
-            let _ = workspaces.append(&MenuItem::with_id(format!("ws:{name}"), name, true, None));
+        if view.workspaces.is_empty() {
+            // Nothing to list yet: lead to the page that makes the first one.
+            let _ = menu.append(&MenuItem::with_id(
+                "add-workspace",
+                "Add a workspace…",
+                running,
+                None,
+            ));
+        } else {
+            let workspaces = Submenu::with_id("workspaces", "Workspaces", running);
+            for name in &view.workspaces {
+                let _ =
+                    workspaces.append(&MenuItem::with_id(format!("ws:{name}"), name, true, None));
+            }
+            let _ = menu.append(&workspaces);
         }
-        let _ = menu.append(&workspaces);
         let _ = menu.append(&PredefinedMenuItem::separator());
         if running || starting {
             let _ = menu.append(&MenuItem::with_id("stop", "Stop DIT", true, None));
@@ -292,8 +365,23 @@ fn build_menu(view: &View) -> Menu {
         None,
     ));
     let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&MenuItem::with_id(
+        "version",
+        format!("Done in Git (v{VERSION})"),
+        false,
+        None,
+    ));
+    let (label, id, enabled) = update_item(&view.update);
+    let _ = menu.append(&MenuItem::with_id(id, label, enabled, None));
     let _ = menu.append(&MenuItem::with_id("quit", "Quit DIT", true, None));
     menu
+}
+
+fn lock(state: &Mutex<UpdateState>) -> std::sync::MutexGuard<'_, UpdateState> {
+    match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 /// `http://127.0.0.1:7700/#token=T` → `http://127.0.0.1:7700/w/<name>/#token=T`.
@@ -365,18 +453,41 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_status_line_never_shows_the_token() {
-        let view = View {
+    fn view(server: ServerState) -> View {
+        View {
             git: true,
-            server: ServerState::Running {
-                url: "http://127.0.0.1:7700/#token=secret".into(),
-            },
+            server,
             workspaces: vec![],
             at_login: false,
-        };
-        let line = status_line(&view);
-        assert_eq!(line, "DIT is running at http://127.0.0.1:7700");
-        assert!(!line.contains("secret"));
+            update: UpdateState::Unknown,
+        }
+    }
+
+    #[test]
+    fn the_status_is_short_and_the_tooltip_has_the_address_never_the_token() {
+        let running = view(ServerState::Running {
+            url: "http://127.0.0.1:7700/#token=secret".into(),
+        });
+        assert_eq!(status_line(&running), "● DIT is running");
+        let tip = tooltip_line(&running);
+        assert_eq!(tip, "DIT is running at http://127.0.0.1:7700");
+        assert!(!tip.contains("secret"));
+        assert_eq!(status_line(&view(ServerState::Stopped)), "○ DIT is stopped");
+        assert_eq!(tooltip_line(&view(ServerState::Stopped)), "DIT is stopped");
+    }
+
+    #[test]
+    fn the_update_item_follows_what_the_checker_found() {
+        assert_eq!(
+            update_item(&UpdateState::Available("0.15.0".into())),
+            ("Update to v0.15.0…".to_owned(), "update", true)
+        );
+        assert_eq!(update_item(&UpdateState::Current).1, "check-update");
+        assert!(!update_item(&UpdateState::Checking).2);
+        assert!(!update_item(&UpdateState::Updating("0.15.0".into())).2);
+        assert_eq!(
+            update_item(&UpdateState::Failed("x".into())).1,
+            "check-update"
+        );
     }
 }

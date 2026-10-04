@@ -10,6 +10,8 @@ mod git;
 mod icon;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod server;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod update;
 
 #[cfg(target_os = "macos")]
 mod app;
