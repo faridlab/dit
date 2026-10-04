@@ -38,7 +38,7 @@ import {
   EXPANDED_KEY,
   FILE_DRAG_PREFIX,
   FOLDERS_KEY,
-  TreeRow,
+  type TreeRow,
   allFolders,
   flattenTree,
   loadStringSet,

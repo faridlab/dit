@@ -14,7 +14,7 @@ import { ChevronDown, ChevronRight, FileText, Folder } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/cn";
 import { ContextMenuFor, MenuButton, type MenuItem } from "../../chrome";
-import { DIR_DROP_PREFIX, FILE_DRAG_PREFIX, TreeRow } from "./model";
+import { DIR_DROP_PREFIX, FILE_DRAG_PREFIX, type TreeRow } from "./model";
 
 export async function copyText(text: string, label: string) {
   try {

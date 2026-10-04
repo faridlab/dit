@@ -11,7 +11,7 @@ import type { FieldEventDto, FieldPatch, IssueDto, Priority, StatusDto } from ".
 import { AssigneeCircles, Avatar, Chip, PriorityDot, StatusPill, TypeBadge } from "../badges";
 import { MenuButton, type MenuItem } from "../chrome";
 import {
-  PatchWithEpic,
+  type PatchWithEpic,
   useIssuePool,
   useKnownLabels,
   useKnownPeople,

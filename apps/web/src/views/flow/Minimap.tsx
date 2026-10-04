@@ -10,7 +10,7 @@ import {
 } from "../../lib/flowgraph";
 import type { FlowBoardDto } from "../../lib/types";
 import type { FlowPaint } from "../../lib/viewopts";
-import { View } from "./Canvas";
+import type { View } from "./Canvas";
 
 export function Minimap({
   data,
