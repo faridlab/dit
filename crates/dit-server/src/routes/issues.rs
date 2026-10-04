@@ -54,18 +54,15 @@ async fn list_issues(
     let limit = params.limit.unwrap_or(100).clamp(1, 500);
     let offset = params.offset.unwrap_or(0);
     let me = state.me();
-    let list = read_dit(&state, move |dit| {
-        dit.query(&q, (!me.is_empty()).then_some(me.as_str()))
+    // The total is every match, not the page: a client counting the
+    // workspace from it would otherwise stop at the first page.
+    let page = read_dit(&state, move |dit| {
+        dit.query_page(&q, (!me.is_empty()).then_some(me.as_str()), offset, limit)
             .map_err(ServerError::Dit)
     })
     .await?;
-    let total = list.len();
-    let items = list
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .map(dto::indexed_dto)
-        .collect();
+    let total = page.total;
+    let items = page.issues.iter().map(dto::indexed_dto).collect();
     Ok(Json(IssueListDto { total, items }))
 }
 

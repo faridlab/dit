@@ -1676,3 +1676,19 @@ async fn an_issue_s_relations_and_neighbourhood_ride_the_wire() {
     let (status, _, _) = req(&app, "GET", "/api/issues/ZZZZZZZ/related", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_listing_s_total_counts_every_match_and_pages_reach_all_of_them() {
+    let (app, _tmp) = test_app();
+    for title in ["First", "Second", "Third"] {
+        let (status, _, text) =
+            req(&app, "POST", "/api/issues", Some(json!({ "title": title }))).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+    }
+    let (_, first, _) = req(&app, "GET", "/api/issues?limit=2", None).await;
+    assert_eq!(first["total"], 3, "{first}");
+    assert_eq!(first["items"].as_array().unwrap().len(), 2);
+    let (_, rest, _) = req(&app, "GET", "/api/issues?limit=2&offset=2", None).await;
+    assert_eq!(rest["total"], 3);
+    assert_eq!(rest["items"].as_array().unwrap().len(), 1, "{rest}");
+}
