@@ -218,6 +218,12 @@ impl Registry {
         }
         let mut name = name.map(str::to_owned).unwrap_or_else(|| name_from(&path));
         check_name(&name)?;
+        // A workspace from elsewhere may arrive on a machine with no git
+        // identity, where every write would fail: give it the default `dit
+        // init` gives. A code repository is only read, and left alone.
+        if Dit::is_workspace(&path).unwrap_or(false) {
+            crate::ensure_identity(&dit_vcs::Repo::open(&path)?)?;
+        }
         let base = name.clone();
         let mut n = 2;
         while self.get(&name).is_some() {

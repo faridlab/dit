@@ -445,15 +445,7 @@ impl Dit {
             }
         }
         let repo = Repo::init(path)?;
-        // Commits fail outright without an identity. A machine-local default
-        // keeps init working on a fresh computer; anyone who cares replaces
-        // it with their real name afterwards.
-        if !repo.has_identity() {
-            let who = std::env::var("USER")
-                .or_else(|_| std::env::var("USERNAME"))
-                .unwrap_or_else(|_| "dit".to_owned());
-            repo.set_identity(&who, &format!("{who}@dit.local"))?;
-        }
+        ensure_identity(&repo)?;
         // Scaffolding files land through the atomic writer like everything
         // else: a half-written .gitignore is how the cache ends up committed.
         // But init also runs in directories that already hold a project —
@@ -2861,6 +2853,19 @@ impl Dit {
 /// A repo-relative, forward-slash path for git arguments — git on every
 /// platform accepts this form, and quoting the wrong separator would fail
 /// only on Windows, which is exactly where nobody is looking.
+/// Commits fail outright without a git identity. A repo-local default keeps
+/// a workspace writable on a fresh computer — made by `dit init`, or added
+/// from elsewhere — and anyone who cares replaces it with their real name.
+pub(crate) fn ensure_identity(repo: &Repo) -> Result<(), DitError> {
+    if !repo.has_identity() {
+        let who = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "dit".to_owned());
+        repo.set_identity(&who, &format!("{who}@dit.local"))?;
+    }
+    Ok(())
+}
+
 fn rel_to_root(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path);
     rel.to_string_lossy().replace('\\', "/")
