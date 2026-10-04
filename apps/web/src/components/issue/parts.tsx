@@ -9,7 +9,8 @@
 // property change is one PATCH — one commit — and says so in a toast.
 //
 // Each piece lives in its own file beside this one: `props` (the property
-// rows), `description` (title and body), `activity` (the stream and the
+// rows), `description` (title and body), `relations` (ADR 0033: relations
+// both ways and the graph around the issue), `activity` (the stream and the
 // composer), `menu` (the "…" menu) and `hooks` (what they share).
 
 export { IssueActivity, type ActivityFilter } from "./activity";
@@ -17,3 +18,4 @@ export { DescriptionSection, IssueTitle } from "./description";
 export { useIssuePool, useKnownLabels, useKnownPeople } from "./hooks";
 export { copyText, starWithToast, useMoreMenu } from "./menu";
 export { IssueProps } from "./props";
+export { IssueRelationsSection } from "./relations";

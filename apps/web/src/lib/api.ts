@@ -22,6 +22,7 @@ import type {
   FieldPatch,
   IssueDto,
   IssueListDto,
+  IssueRelatedDto,
   MorseCreateDto,
   MorseEnvsDto,
   MorseReportDto,
@@ -170,6 +171,12 @@ export function createIssue(input: NewIssueInput): Promise<IssueDto> {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+/** One issue's relations both ways and the graph around it, `depth` hops
+ *  out (ADR 0033). */
+export function getRelated(id: string, depth: number): Promise<IssueRelatedDto> {
+  return request<IssueRelatedDto>(`/api/issues/${encodeURIComponent(id)}/related?depth=${depth}`);
 }
 
 /** Removes the issue's files in one commit; its history stays in git. */

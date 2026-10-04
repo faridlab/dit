@@ -22,6 +22,7 @@ import {
   DescriptionSection,
   IssueActivity,
   IssueProps,
+  IssueRelationsSection,
   IssueTitle,
   starWithToast,
   useMoreMenu,
@@ -97,6 +98,7 @@ export function IssuePeek({
           <>
             <IssueTitle issue={issue.data} as="h2" />
             <IssueProps issue={issue.data} history={history.data ?? []} compact onShowChanges={showChanges} />
+            <IssueRelationsSection issue={issue.data} inPeek />
             <DescriptionSection issue={issue.data} />
             <IssueActivity
               issue={issue.data}

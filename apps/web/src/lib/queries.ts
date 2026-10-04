@@ -37,6 +37,9 @@ export const queryKeys = {
   issues: (params: { q?: string; limit?: number; offset?: number }) =>
     ["issues", params.q ?? "", params.limit ?? 0, params.offset ?? 0] as const,
   issue: (id: string) => ["issue", id] as const,
+  // Under the issue prefix, so every write that refreshes issues refreshes
+  // their relations too — one issue's blocked_by changes another's blocks.
+  related: (id: string, depth: number) => ["issue", id, "related", depth] as const,
   comments: (id: string) => ["comments", id] as const,
   history: (id: string, field?: string) => ["history", id, field ?? ""] as const,
   activity: (params: { beforeSeq?: number | null; limit?: number }) =>
@@ -534,6 +537,15 @@ export function usePatchRelease() {
       void client.invalidateQueries({ queryKey: queryKeys.releases });
     },
     onError: reportError("Could not update the release"),
+  });
+}
+
+/** An issue's relations both ways and the graph around it (ADR 0033). */
+export function useIssueRelated(id: string, depth: number) {
+  return useQuery({
+    queryKey: queryKeys.related(id, depth),
+    queryFn: () => api.getRelated(id, depth),
+    staleTime: STALE_TIME_MS,
   });
 }
 

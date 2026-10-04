@@ -18,6 +18,7 @@ import {
   DescriptionSection,
   IssueActivity,
   IssueProps,
+  IssueRelationsSection,
   IssueTitle,
   starWithToast,
   useIssuePool,
@@ -152,6 +153,7 @@ function IssuePage({
           </div>
           <IssueTitle issue={issue} as="h1" className="-mt-2" />
           <DescriptionSection issue={issue} />
+          <IssueRelationsSection issue={issue} inPeek={false} from={from} />
           <IssueActivity
             issue={issue}
             history={history}

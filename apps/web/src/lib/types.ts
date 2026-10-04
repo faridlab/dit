@@ -27,6 +27,12 @@ import type { DocTemplateDto as WireDocTemplateDto } from "./schema/DocTemplateD
 import type { AttachedDto as WireAttachedDto } from "./schema/AttachedDto";
 import type { DocEntryDto as WireDocEntryDto } from "./schema/DocEntryDto";
 import type { FieldEventDto as WireFieldEventDto } from "./schema/FieldEventDto";
+import type { IssueBriefDto as WireIssueBriefDto } from "./schema/IssueBriefDto";
+import type { IssueRelatedDto as WireIssueRelatedDto } from "./schema/IssueRelatedDto";
+import type { IssueRelationsDto as WireIssueRelationsDto } from "./schema/IssueRelationsDto";
+import type { LinkInDto as WireLinkInDto } from "./schema/LinkInDto";
+import type { LinkOutDto as WireLinkOutDto } from "./schema/LinkOutDto";
+import type { RelationEdgeDto as WireRelationEdgeDto } from "./schema/RelationEdgeDto";
 import type { FieldPatchDto } from "./schema/FieldPatchDto";
 import type { IssueDto as WireIssueDto } from "./schema/IssueDto";
 import type { IssueListDto as WireIssueListDto } from "./schema/IssueListDto";
@@ -114,6 +120,28 @@ export type MorseCreateDto = WireMorseCreateDto;
 
 export type CommentDto = WireCommentDto;
 export type FieldEventDto = WireFieldEventDto;
+
+// Issue relations (ADR 0033): the kinds the server sends as plain strings.
+export type RelationKind = "blocked_by" | "fed_by" | "epic" | "link";
+export type LinkSourceKind = "issue" | "comment" | "doc";
+export type IssueBriefDto = WireIssueBriefDto;
+export interface LinkOutDto extends Omit<WireLinkOutDto, "from"> {
+  from: LinkSourceKind;
+}
+export interface LinkInDto extends Omit<WireLinkInDto, "from"> {
+  from: LinkSourceKind;
+}
+export interface IssueRelationsDto extends Omit<WireIssueRelationsDto, "links_out" | "links_in"> {
+  links_out: LinkOutDto[];
+  links_in: LinkInDto[];
+}
+export interface RelationEdgeDto extends Omit<WireRelationEdgeDto, "kind"> {
+  kind: RelationKind;
+}
+export interface IssueRelatedDto extends Omit<WireIssueRelatedDto, "relations" | "edges"> {
+  relations: IssueRelationsDto;
+  edges: RelationEdgeDto[];
+}
 
 // §13 pages: plain Markdown under the doc roots; `updated_ms` is display
 // metadata (the file's mtime), the real history is git.
