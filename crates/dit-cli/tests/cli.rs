@@ -676,7 +676,9 @@ fn ai_init_outside_a_workspace_is_refused_and_writes_nothing() {
     let said = format!("{}{}", stdout(&out), stderr(&out));
     assert!(said.contains("dit init"), "{said}");
     assert!(said.contains("--ai"), "{said}");
+    assert!(said.contains("dit -W <workspace> ai init"), "{said}");
     assert!(!tmp.path().join("docs/dit-for-agents.md").exists());
+    assert!(!tmp.path().join("CLAUDE.local.md").exists());
     assert!(
         !tmp.path().join(".dit-cache").exists(),
         "no cache left behind"
@@ -845,5 +847,69 @@ fn a_listing_that_shows_fewer_than_match_says_how_many_match() {
     assert!(
         !some.contains("a listing shows"),
         "an asked-for LIMIT needs no hint: {some}"
+    );
+}
+
+#[test]
+fn ai_init_in_a_code_repository_points_it_at_the_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("tracker");
+    std::fs::create_dir_all(&ws).unwrap();
+    let init = dit(&ws, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let code = tmp.path().join("code");
+    std::fs::create_dir_all(&code).unwrap();
+    assert!(Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .current_dir(&code)
+        .status()
+        .unwrap()
+        .success());
+    // The code repository shares the workspace's list of workspaces.
+    let in_code = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dit"))
+            .current_dir(&code)
+            .env_remove("DIT_ME")
+            .env_remove("DIT_WORKSPACE")
+            .env("XDG_CONFIG_HOME", config_home(&ws))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let first = in_code(&["-W", "tracker", "ai", "init"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert!(
+        stdout(&first).contains("workspace `tracker` in CLAUDE.local.md"),
+        "{}",
+        stdout(&first)
+    );
+    assert!(
+        stdout(&first).contains("not gitignored"),
+        "{}",
+        stdout(&first)
+    );
+    let text = std::fs::read_to_string(code.join("CLAUDE.local.md")).unwrap();
+    assert!(text.contains("dit -W tracker ai spec"), "{text}");
+    assert!(
+        !code.join("CLAUDE.md").exists(),
+        "the team's file is never written"
+    );
+
+    // Without -W, the default workspace — the only one here.
+    let again = in_code(&["ai", "init"]);
+    assert!(
+        stdout(&again).contains("nothing to do"),
+        "{}",
+        stdout(&again)
+    );
+
+    let flags = in_code(&["ai", "init", "--all"]);
+    assert!(!flags.status.success());
+    assert!(
+        stderr(&flags).contains("CLAUDE.local.md"),
+        "{}",
+        stderr(&flags)
     );
 }

@@ -2,9 +2,9 @@
 
 use std::process::ExitCode;
 
-use dit_core::DitError;
+use dit_core::{Dit, DitError, PERSONAL_AGENT_FILE};
 
-use super::{ensure_workspace, open};
+use super::{ensure_workspace, open, registry, NAMED_WORKSPACE};
 use crate::cli::AiCmd;
 
 pub(crate) fn ai(cmd: AiCmd) -> Result<ExitCode, DitError> {
@@ -51,6 +51,12 @@ pub(crate) fn ai(cmd: AiCmd) -> Result<ExitCode, DitError> {
             Ok(ExitCode::SUCCESS)
         }
         AiCmd::Init { all, only } => {
+            // Where you are decides (ADR 0034): a code repository that is
+            // not a workspace gets a pointer to the workspace tracking it.
+            let cwd = std::env::current_dir()?;
+            if matches!(Dit::is_workspace(&cwd), Ok(false)) {
+                return point_code_repo(&cwd, all || !only.is_empty());
+            }
             ensure_workspace()?;
             let mut dit = open()?;
             let report = dit.write_agent_docs(&dit_core::AgentDocOptions { all, only })?;
@@ -68,4 +74,48 @@ pub(crate) fn ai(cmd: AiCmd) -> Result<ExitCode, DitError> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// `dit ai init` in a code repository: point its agents at the workspace
+/// `-W` / `DIT_WORKSPACE` names, else the default one, in the personal
+/// `CLAUDE.local.md`. Nothing is committed in the code repository.
+fn point_code_repo(code: &std::path::Path, tool_flags: bool) -> Result<ExitCode, DitError> {
+    if tool_flags {
+        return Err(DitError::Refuse(format!(
+            "--all and --only choose a workspace's agent files; in a code repository the pointer \
+             goes in {PERSONAL_AGENT_FILE}"
+        )));
+    }
+    let list = registry()?;
+    let entry = match NAMED_WORKSPACE.get() {
+        Some(path) => list.workspaces().iter().find(|w| &w.path == path),
+        None => list.default_entry(),
+    }
+    .ok_or_else(|| {
+        DitError::Refuse(
+            "this repository is not a DIT workspace, and no workspace is named to point it at — \
+             run `dit -W <workspace> ai init` here (`dit workspace list` shows them), or \
+             `dit init --ai` to make this repository a workspace with the agent guide"
+                .into(),
+        )
+    })?;
+    let workspace = Dit::open(&entry.path)?;
+    let report = workspace.point_code_repo(code, &entry.name)?;
+    if report.changed {
+        println!(
+            "pointed this repository's agents at workspace `{}` in {}",
+            entry.name, PERSONAL_AGENT_FILE
+        );
+    } else {
+        println!(
+            "nothing to do — {} already points at workspace `{}`",
+            PERSONAL_AGENT_FILE, entry.name
+        );
+    }
+    if !report.ignored {
+        println!(
+            "note: {PERSONAL_AGENT_FILE} is not gitignored — add it to .gitignore so the pointer stays yours"
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
