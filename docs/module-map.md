@@ -1,0 +1,65 @@
+# Module map
+
+Where a change belongs. Find the row for what you are changing; the files it names are where to start
+reading. The layering behind this map is in [`ARCHITECTURE.md`](../ARCHITECTURE.md) §2: delivery calls
+only `dit-core`, `dit-core` coordinates the adapters, and the adapters build on the pure core.
+
+Some of these files are large today; the [refactor plan](plans/contributor-ready-codebase.md) splits
+them by bounded context. Update this map in the same pull request that moves a file.
+
+## By what you are changing
+
+| You are changing… | Start in | Then |
+| --- | --- | --- |
+| A field of an issue, its file format, its validation | `crates/dit-model/src/issue.rs` | `dit-parse/src/issue.rs` (read and write), `dit-index/src/lib.rs` (columns), the I5 and I8 tests |
+| How Markdown is formatted (`dit fmt`) | `crates/dit-parse/src/fmt.rs` | `dit-parse/src/prosemirror.rs` — the editor must produce the same bytes |
+| Frontmatter reading and surgical edits | `crates/dit-parse/src/frontmatter.rs` | `dit-parse/src/quote.rs`, `dit-parse/src/yaml.rs` |
+| The DQL query language | `crates/dit-query/src/` (lexer → parser → `compile.rs`) | `apps/web/src/lib/dql.ts` for the browser's helpers |
+| How a write reaches disk (`Transaction`) | `crates/dit-store/src/store.rs` | `dit-store/src/atomic.rs` (the only place that writes files), `dit-core/src/lib.rs` (`commit_and_absorb`) |
+| Anything that runs git | `crates/dit-vcs/src/git.rs` | Nothing outside `dit-vcs` may run git (I3) |
+| The merge driver | `crates/dit-vcs/src/merge_driver.rs` | The I6 test in `tests/invariants.rs` — read it first |
+| Sync (fetch, rebase, push) | `crates/dit-vcs/src/sync.rs` | `dit-core/src/lib.rs` (`Dit::sync`) |
+| History (`field_events`) | `crates/dit-vcs/src/history.rs` | `dit-index/src/lib.rs` (the table, ordered by `seq` — I9) |
+| What the index stores or how it catches up | `crates/dit-index/src/lib.rs` | `dit-core/src/lib.rs` (`reindex`, `catch_up`) |
+| A new operation on a workspace | `crates/dit-core/src/lib.rs` (`impl Dit` / `impl Transaction`) | Then expose it in `dit-cli` and `dit-server` |
+| The board, flows, readiness, lanes | `crates/dit-core/src/board.rs`, `flow.rs`, `workflow.rs` | `dit-model/src/readiness.rs`, `flowshape.rs` |
+| Doc pages, document templates, attachments | `crates/dit-core/src/doc_templates.rs`, `attachment.rs` | `dit-model/src/doc.rs` (`DocPath`), `dit-core/templates/docs/` |
+| The workspaces on a machine | `crates/dit-core/src/registry.rs` | `dit-server/src/hub.rs` (one server, many workspaces) |
+| `dit doctor` | `crates/dit-core/src/lib.rs` (`Dit::doctor`) | `dit-core/src/diagnostics.rs` |
+| The agent guide (`dit ai spec`) | `crates/dit-core/src/agent.rs` | — |
+| Morse: scenarios and specs | `crates/dit-model/src/morse.rs`, `dit-parse/src/morse.rs` | `dit-core/src/morse.rs`; sending lives only in `dit-morse` (I11) |
+| Morse: sending requests, environments | `crates/dit-morse/src/` (`run.rs`, `template.rs`, `local.rs`) | — |
+| The code map | `crates/dit-code/src/` (extraction per language) | `dit-core/src/code.rs`, `dit-model/src/code.rs` |
+| A CLI command | `crates/dit-cli/src/main.rs` | `dit-cli/tests/cli.rs` |
+| `dit upgrade` | `crates/dit-cli/src/upgrade.rs` | — |
+| An HTTP endpoint | `crates/dit-server/src/routes.rs` | `dit-server/src/dto.rs` (wire types → TypeScript via `ts-rs`), `dit-server/tests/api.rs` |
+| The token, `Host` check or CSP | `crates/dit-server/src/security.rs` | `dit-server/tests/security.rs` — test-first is mandatory here |
+| Serving many workspaces | `crates/dit-server/src/hub.rs` | `dit-server/tests/hub.rs` |
+| The macOS menu bar app | `crates/dit-tray/src/app.rs` | `server.rs` (the child `dit ui`), `update.rs`, `git.rs` |
+| Packaging and releases | `scripts/build-macos-app.sh`, `packaging/homebrew/dit.rb` | `.github/workflows/ci.yml` (`release-artifact`, `macos-app`) |
+
+## The web app (`apps/web/src`)
+
+| You are changing… | Start in |
+| --- | --- |
+| A request to the server | `lib/api.ts` — the only module that calls `fetch` |
+| Data loading and caching | `lib/queries.ts` (react-query hooks) |
+| The types the server sends | Change the Rust DTO, then `cargo test -p dit-server`; never edit `lib/schema/` by hand |
+| The shell: activity bar, side panel, status bar | `components/AppShell.tsx`, `ActivityBar.tsx`, `SidePanel.tsx`, `StatusBar.tsx` |
+| A screen | `views/<Name>View.tsx`; its side panel in `components/panes/<Name>Pane.tsx` |
+| The rich editor | `editor/RichEditor.tsx`, `editor/extensions.ts`; Markdown goes through `editor/bridge.ts` (Rust compiled to wasm) |
+| Morse screens | `views/morse/` |
+| The code map screen | `views/CodeView.tsx`, `views/code/` |
+| Workspaces, the first-run page | `components/Workspaces.tsx`, `lib/workspace.ts` |
+| Styles | `styles.css` (one file for now), `editor/editor.css` |
+
+## Tests
+
+| Kind | Where |
+| --- | --- |
+| The eleven invariants | `tests/invariants.rs` |
+| Dependency direction | `tests/architecture.rs` |
+| A crate's behaviour | `crates/<crate>/tests/` (real git repositories in tempdirs, no mocks) |
+| The CLI end to end | `crates/dit-cli/tests/cli.rs` (runs the real binary with its own config directory) |
+| The HTTP API | `crates/dit-server/tests/api.rs`, `hub.rs`, `security.rs` |
+| The web app | `*.test.ts(x)` beside the file they test (vitest) |

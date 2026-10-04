@@ -125,7 +125,8 @@ enum Command {
         #[command(subcommand)]
         cmd: Templates,
     },
-    /// Build generated documents (ADR 0008).
+    /// Project documents: make a page from a template (ADR 0031), or build
+    /// the generated issue index (ADR 0008).
     Docs {
         #[command(subcommand)]
         cmd: Docs,
