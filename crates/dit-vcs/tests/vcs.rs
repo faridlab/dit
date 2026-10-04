@@ -673,3 +673,16 @@ fn the_installed_git_is_one_dit_can_drive() {
         "the tests run against git {installed}, older than the {MIN_GIT_VERSION} DIT needs"
     );
 }
+
+#[test]
+fn a_path_is_ignored_exactly_when_git_would_skip_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    write(&tmp.path().join(".gitignore"), "CLAUDE.local.md\n");
+    assert!(repo.is_ignored("CLAUDE.local.md").unwrap());
+    assert!(!repo.is_ignored("CLAUDE.md").unwrap());
+    assert!(
+        !repo.is_ignored("docs/never-written.md").unwrap(),
+        "a path need not exist"
+    );
+}

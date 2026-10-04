@@ -269,6 +269,26 @@ impl Repo {
             .is_ok()
     }
 
+    /// Whether git would leave `path` out of a commit — matched by an ignore
+    /// rule, whether or not the file exists. `git check-ignore` answers in
+    /// its exit code: 0 ignored, 1 not, anything else a real failure.
+    pub fn is_ignored(&self, path: &str) -> Result<bool, VcsError> {
+        let args = ["check-ignore", "-q", "--", path];
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.root)
+            .output()
+            .map_err(|_| VcsError::GitMissing)?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(VcsError::Git {
+                args: args.join(" "),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            }),
+        }
+    }
+
     /// The commit a revision names.
     pub fn resolve(&self, rev: &str) -> Result<String, VcsError> {
         self.run(&[
