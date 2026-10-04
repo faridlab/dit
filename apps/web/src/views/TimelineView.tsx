@@ -15,7 +15,6 @@
 // among the events loaded here, and then the URL carries the seq.
 
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { useQueries } from "@tanstack/react-query";
 import type { LucideIcon } from "lucide-react";
 import {
   Calendar,
@@ -30,10 +29,9 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import * as api from "../lib/api";
 import {
-  queryKeys,
   useActivity,
+  useActivityPages,
   useActivitySummary,
   useIssues,
   useReleases,
@@ -149,13 +147,7 @@ export function TimelineView({
   // is its own query, so paging never overwrites the page behind it.
   const feed = useActivity({ limit: TIMELINE_FEED_LIMIT });
   const [cursors, setCursors] = useState<number[]>([]);
-  const olderPages = useQueries({
-    queries: cursors.map((beforeSeq) => ({
-      queryKey: queryKeys.activity({ beforeSeq, limit: TIMELINE_FEED_LIMIT }),
-      queryFn: () => api.getActivity({ beforeSeq, limit: TIMELINE_FEED_LIMIT }),
-      staleTime: 15_000,
-    })),
-  });
+  const olderPages = useActivityPages(cursors, TIMELINE_FEED_LIMIT);
   const events = useMemo(() => {
     const out = [...(feed.data?.events ?? [])];
     for (const page of olderPages) if (page.data) out.push(...page.data.events);

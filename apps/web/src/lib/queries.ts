@@ -5,6 +5,7 @@
 
 import {
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -579,6 +580,31 @@ export function useDeleteIssue() {
       void client.invalidateQueries({ queryKey: ["activity"] });
     },
     onError: reportError("Could not delete"),
+  });
+}
+
+/** Older pages of the activity feed. Each cursor is its own query, so
+ *  paging never overwrites the page behind it. */
+export function useActivityPages(cursors: number[], limit: number) {
+  return useQueries({
+    queries: cursors.map((beforeSeq) => ({
+      queryKey: queryKeys.activity({ beforeSeq, limit }),
+      queryFn: () => api.getActivity({ beforeSeq, limit }),
+      staleTime: 15_000,
+    })),
+  });
+}
+
+/** The bodies of these pages, each its own cached query — what a word
+ *  search reads. */
+export function useDocBodies(paths: string[], enabled: boolean) {
+  return useQueries({
+    queries: paths.map((path) => ({
+      queryKey: queryKeys.doc(path),
+      queryFn: () => api.getDoc(path),
+      enabled,
+      staleTime: 15_000,
+    })),
   });
 }
 

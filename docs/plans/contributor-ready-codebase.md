@@ -120,6 +120,15 @@ reindex, catch_up, migrate). `morse.rs` (2,329 lines) becomes a `morse/` folder 
 3. Only `lib/api.ts` calls `fetch` (`deleteIssueRequest` in `parts.tsx` moves there); components use
    the hooks in `lib/queries.ts`, not `api` directly.
 
+*Done in phase 3 (W3, W4):* the CLI is `cli.rs` + `commands/<context>.rs` + `output.rs`, and the
+dispatcher no longer needs a complexity allowance; the server's routes and DTOs are one file per
+area, with errors mapped in `error.rs`; `styles.css` lists `styles/<area>.css` in cascade order
+(the built stylesheet is byte-identical); FlowView, RequestTab, the issue pieces and the Docs
+explorer are split into folders beside them. `fetch` lives only in `lib/api.ts`, held by a test.
+Screens read server data through `lib/queries.ts`; the calls that still go to `lib/api.ts`
+directly are one-off actions — an image upload from the editor's paste handler, the system folder
+dialog, a preview on click — where a query's retries and caching would be wrong.
+
 **W5 — Shared helpers.** One `Slug` newtype in `dit-model` for workspace names, page names and spec
 ids; one YAML scalar writer (`dit_parse::serialize_scalar`) used by the registry and
 `morse.local.yaml`; one mutex helper. On the web side, one `slugify` in `lib/`, tested against the

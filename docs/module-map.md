@@ -43,7 +43,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | You are changing… | Start in |
 | --- | --- |
 | A request to the server | `lib/api.ts` — the only module that calls `fetch` (held by `lib/api.rules.test.ts`) |
-| Data loading and caching | `lib/queries.ts` (react-query hooks) |
+| Data loading and caching | `lib/queries.ts` (react-query hooks) — a screen reads server data only through these. A one-off action that must not be retried or cached (an editor's image upload, the system folder dialog, a preview on click) calls `lib/api.ts` directly |
 | The types the server sends | Change the Rust DTO, then `cargo test -p dit-server`; never edit `lib/schema/` by hand |
 | The shell: activity bar, side panel, status bar | `components/AppShell.tsx`, `ActivityBar.tsx`, `SidePanel.tsx`, `StatusBar.tsx` |
 | A screen | `views/<Name>View.tsx`; its side panel in `components/panes/<Name>Pane.tsx` |

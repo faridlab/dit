@@ -5,9 +5,7 @@
 // one box answers "where did we write that down" for issues and docs alike.
 
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
-import { useQueries } from "@tanstack/react-query";
 import { FileText, Search } from "lucide-react";
-import * as api from "../lib/api";
 import { ApiError } from "../lib/api";
 import { IssueHandle, TypeBadge } from "../components/badges";
 import { HeadingNote, SectionHeading } from "../components/chrome";
@@ -15,7 +13,7 @@ import { ErrorBox, Loading } from "../components/states";
 import { looksLikeDql } from "../lib/dql";
 import { relativeTime } from "../lib/format";
 import { useRegisterPeekList } from "../lib/peeklist";
-import { queryKeys, useDocs, useIssues, useOpenPool, useSchema } from "../lib/queries";
+import { useDocBodies, useDocs, useIssues, useOpenPool, useSchema } from "../lib/queries";
 import { navigate, routeToHash } from "../lib/router";
 import { snippet } from "../lib/snippet";
 import type { DocEntryDto, IssueDto } from "../lib/types";
@@ -96,14 +94,10 @@ export function SearchView({ q, onOpen }: { q: string; onOpen: (id: string) => v
   // -- pages: titles and paths always; bodies for word searches
   const docs = useDocs(active);
   const entries = useMemo(() => (docs.data ?? []).slice(0, DOC_BODY_LIMIT), [docs.data]);
-  const bodies = useQueries({
-    queries: entries.map((entry) => ({
-      queryKey: queryKeys.doc(entry.path),
-      queryFn: () => api.getDoc(entry.path),
-      enabled: active,
-      staleTime: 15_000,
-    })),
-  });
+  const bodies = useDocBodies(
+    entries.map((entry) => entry.path),
+    active,
+  );
   const bodyOf = new Map<string, string>();
   bodies.forEach((result, index) => {
     const entry = entries[index];
