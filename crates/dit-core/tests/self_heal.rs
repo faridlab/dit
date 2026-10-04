@@ -143,3 +143,28 @@ fn a_rewritten_history_is_rebuilt_not_extended() {
     );
     assert!(index_is_current(&dit), "{:?}", dit.doctor());
 }
+
+/// What healing cannot fix, it names: an issue file an agent broke cannot
+/// be read, so its issue drops out of every list — and that must be visible
+/// without running `dit doctor`. Fixed and committed, it is read again.
+#[test]
+fn a_file_that_cannot_be_read_is_named_until_it_is_fixed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = workspace_with_an_issue(tmp.path());
+    let good = std::fs::read_to_string(tmp.path().join(&file)).unwrap();
+    std::fs::write(tmp.path().join(&file), "---\ntitle: [unclosed\n").unwrap();
+    git(tmp.path(), &["commit", "-q", "-am", "agent: broke it"]);
+
+    let dit = Dit::open(tmp.path()).unwrap();
+    let unreadable = dit.unreadable_files().unwrap();
+    assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+    assert_eq!(unreadable[0].path, file);
+    assert!(!unreadable[0].reason.is_empty());
+    drop(dit);
+
+    std::fs::write(tmp.path().join(&file), good).unwrap();
+    git(tmp.path(), &["commit", "-q", "-am", "fixed"]);
+    let dit = Dit::open(tmp.path()).unwrap();
+    assert!(dit.unreadable_files().unwrap().is_empty());
+    assert!(dit.resolve("#1").is_ok());
+}

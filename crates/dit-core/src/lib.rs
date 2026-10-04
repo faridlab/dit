@@ -1073,6 +1073,18 @@ impl Dit {
         })
     }
 
+    /// The issue, comment and release files at HEAD that could not be read,
+    /// each with why — their issues are missing from every list until the
+    /// file is fixed. Kept current by every rebuild of the state index.
+    pub fn unreadable_files(&self) -> Result<Vec<SkippedFile>, DitError> {
+        Ok(self
+            .index
+            .unreadable()?
+            .into_iter()
+            .map(|(path, reason)| SkippedFile { path, reason })
+            .collect())
+    }
+
     /// Bring both tiers of the index up to HEAD: what issues are now, and how
     /// they got there. Run on every open and by the live-update watcher, so
     /// a commit made outside DIT — an agent's `git commit`, a `git pull` —
@@ -2049,6 +2061,13 @@ impl Dit {
                     Err(err) => report.skip(&path, err.to_string()),
                 }
             }
+            // What could not be read, so the UI can name it without doctor.
+            let unreadable: Vec<(String, String)> = report
+                .skipped_files
+                .iter()
+                .map(|f| (f.path.clone(), f.reason.clone()))
+                .collect();
+            self.index.set_unreadable(&unreadable)?;
             // Where the state tier currently stands — the watcher's dedupe
             // key (ADR 0017).
             self.index.set_watermark("state", &head)?;

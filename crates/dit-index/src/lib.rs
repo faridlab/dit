@@ -2791,6 +2791,28 @@ impl Index {
         Ok(())
     }
 
+    /// The files the last state rebuild could not read, as `(path, reason)`.
+    /// Kept beside the watermarks: a rebuild replaces the list, so it always
+    /// describes HEAD.
+    pub fn unreadable(&self) -> Result<Vec<(String, String)>, IndexError> {
+        let text = self.watermark("unreadable")?.unwrap_or_default();
+        Ok(text
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(path, reason)| (path.to_owned(), reason.to_owned()))
+            .collect())
+    }
+
+    pub fn set_unreadable(&mut self, files: &[(String, String)]) -> Result<(), IndexError> {
+        // One file per line, path and reason split by a tab; a reason's own
+        // line breaks and tabs become spaces so the shape holds.
+        let text: String = files
+            .iter()
+            .map(|(path, reason)| format!("{path}\t{}\n", reason.replace(['\n', '\r', '\t'], " ")))
+            .collect();
+        self.set_watermark("unreadable", &text)
+    }
+
     /// True when the full-text index agrees with the issues table. External-
     /// content FTS drifts silently, so the check is worth its milliseconds.
     pub fn fts_integrity_ok(&self) -> bool {
