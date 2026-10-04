@@ -7,7 +7,7 @@ use dit_core::{Dit, DitError, FieldPatch, IssueDraft, IssueKind, Priority};
 
 use super::{me_for, open, resolve};
 use crate::cli::{Issue, Templates};
-use crate::output::{print_board, print_issue, print_list};
+use crate::output::{print_board, print_issue, print_list, print_relations};
 
 pub(crate) fn list(query: Vec<String>, explicit: Option<&str>) -> Result<ExitCode, DitError> {
     let dit = open()?;
@@ -88,6 +88,9 @@ pub(crate) fn issue(cmd: Issue, explicit: Option<&str>) -> Result<ExitCode, DitE
             }
             Ok(ExitCode::SUCCESS)
         }
+        Issue::Related { reference, depth } => super::relations::related(&reference, depth),
+        Issue::Path { from, to } => super::relations::path(&from, &to),
+        Issue::Hubs { limit } => super::relations::hubs(limit),
         Issue::Show { reference } => {
             let dit = open()?;
             let Some(hit) = dit.get(&reference)? else {
@@ -96,6 +99,7 @@ pub(crate) fn issue(cmd: Issue, explicit: Option<&str>) -> Result<ExitCode, DitE
             };
             let id = hit.issue.id;
             print_issue(&hit);
+            print_relations(&dit.relations(&id)?);
             let comments = dit.comments(&id)?;
             if !comments.is_empty() {
                 println!("\n-- comments --");

@@ -15,6 +15,7 @@ pub(crate) mod flow;
 pub(crate) mod issues;
 pub(crate) mod maintenance;
 pub(crate) mod morse;
+pub(crate) mod relations;
 pub(crate) mod workspace;
 
 /// The workspace `--workspace` or `DIT_WORKSPACE` named, resolved once at

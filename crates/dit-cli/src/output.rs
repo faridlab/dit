@@ -74,3 +74,57 @@ pub(crate) fn print_issue(hit: &IndexedIssue) {
         }
     }
 }
+
+/// One related issue on one line: number, short ref, title, status — or
+/// the short ref and `(gone)` when nothing in the index answers to it.
+pub(crate) fn brief_line(b: &dit_core::IssueBrief) -> String {
+    if b.gone {
+        return format!("{} (gone)", b.short_ref);
+    }
+    let number = b.number.map(|n| format!("#{n} ")).unwrap_or_default();
+    format!("{number}{} {} [{}]", b.short_ref, b.title, b.status)
+}
+
+/// An issue's relations, both ways; a kind it has none of is left out.
+pub(crate) fn print_relations(r: &dit_core::IssueRelations) {
+    let mut lines: Vec<String> = Vec::new();
+    let mut group = |label: &str, briefs: &[dit_core::IssueBrief]| {
+        for b in briefs {
+            lines.push(format!("  {label:<11} {}", brief_line(b)));
+        }
+    };
+    if let Some(epic) = &r.epic {
+        group("epic", std::slice::from_ref(epic));
+    }
+    group("child", &r.children);
+    group("blocked by", &r.blocked_by);
+    group("blocks", &r.blocks);
+    group("fed by", &r.fed_by);
+    group("feeds", &r.feeds);
+    for flow in &r.flows {
+        lines.push(format!("  {:<11} {flow}", "flow"));
+    }
+    for l in &r.links_out {
+        let to = match (&l.issue, &l.page) {
+            (Some(issue), _) => brief_line(issue),
+            (None, Some(page)) => page.clone(),
+            (None, None) => format!("{} (no such issue)", l.target),
+        };
+        lines.push(format!("  {:<11} {to}", "links to"));
+    }
+    for l in &r.links_in {
+        let from = match (&l.issue, &l.page, &l.comment) {
+            (Some(issue), _, Some(_)) => format!("{} (a comment)", brief_line(issue)),
+            (Some(issue), _, None) => brief_line(issue),
+            (None, Some(page), _) => page.clone(),
+            _ => continue,
+        };
+        lines.push(format!("  {:<11} {from}", "linked from"));
+    }
+    if !lines.is_empty() {
+        println!("\n-- relations --");
+        for line in lines {
+            println!("{line}");
+        }
+    }
+}

@@ -531,8 +531,27 @@ pub(crate) enum Issue {
         #[arg(long = "flow")]
         flows: Vec<String>,
     },
-    /// Show one issue: fields, body, comments, field history.
+    /// Show one issue: fields, relations both ways, body, comments, field
+    /// history.
     Show { reference: String },
+    /// The issues around one issue (ADR 0033): epic and children, what it
+    /// waits on and what waits on it, what it feeds, and wiki links both
+    /// ways — one hop out, or more with `--depth`.
+    Related {
+        reference: String,
+        /// How many hops out to follow, 1 to 3.
+        #[arg(long, default_value_t = 1)]
+        depth: usize,
+    },
+    /// The dependency chain between two issues, whichever way it runs,
+    /// through `blocked_by` and `fed_by` — why one waits on the other.
+    Path { from: String, to: String },
+    /// The open issues the most open work waits on through `blocked_by`,
+    /// most first — where unblocking pays off.
+    Hubs {
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
     /// Change fields, e.g. `dit issue set 01K3MA1 status=done labels=a,b`.
     Set {
         reference: String,

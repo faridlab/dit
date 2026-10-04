@@ -761,3 +761,66 @@ fn docs_new_makes_a_page_from_a_template_at_its_stage_folder() {
     let unknown = dit(tmp.path(), &["docs", "new", "memo", "Anything"]);
     assert_eq!(unknown.status.code(), Some(2), "{}", stderr(&unknown));
 }
+
+#[test]
+fn relations_path_and_hubs_answer_from_the_command_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(dit(tmp.path(), &["init"]).status.success());
+    let new = |title: &str| {
+        let o = dit(
+            tmp.path(),
+            &["--me", "farid", "issue", "new", title, "--status", "todo"],
+        );
+        assert!(o.status.success(), "{}", stderr(&o));
+        short_of(&o)
+    };
+    let api = new("Session API");
+    let page = new("Login page");
+    let tests = new("Login tests");
+    for (who, on) in [(&page, &api), (&tests, &page)] {
+        let o = dit(
+            tmp.path(),
+            &[
+                "--me",
+                "farid",
+                "issue",
+                "set",
+                who,
+                &format!("blocked_by={on}"),
+            ],
+        );
+        assert!(o.status.success(), "{}", stderr(&o));
+    }
+
+    let show = stdout(&dit(tmp.path(), &["issue", "show", &page]));
+    assert!(show.contains("-- relations --"), "{show}");
+    assert!(
+        show.contains("blocked by") && show.contains("Session API"),
+        "{show}"
+    );
+    assert!(
+        show.contains("blocks") && show.contains("Login tests"),
+        "{show}"
+    );
+
+    let related = stdout(&dit(tmp.path(), &["issue", "related", &page]));
+    assert!(related.contains("is blocked by"), "{related}");
+    assert!(related.contains("3 issue(s)"), "{related}");
+
+    let path = stdout(&dit(tmp.path(), &["issue", "path", &tests, &api]));
+    let lines: Vec<&str> = path.lines().collect();
+    assert_eq!(lines.len(), 3, "{path}");
+    assert!(lines[1].contains("waits on (blocked_by)") && lines[1].contains("Login page"));
+    assert!(lines[2].contains("Session API"), "{path}");
+
+    let hubs = stdout(&dit(tmp.path(), &["issue", "hubs"]));
+    let first = hubs.lines().nth(1).unwrap_or_default();
+    assert!(
+        first.contains("Session API"),
+        "the API blocks the most: {hubs}"
+    );
+    assert!(
+        first.trim_start().starts_with('2'),
+        "two issues wait on it: {hubs}"
+    );
+}
