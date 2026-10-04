@@ -69,7 +69,8 @@ Commit them with your change: CI fails when they differ from what the Rust types
 2. **Check the invariants** the change touches (`ARCHITECTURE.md` §1).
 3. **Write a failing test first** in the core crates (`dit-model`, `dit-parse`, `dit-query`,
    `dit-store`, `dit-vcs`, `dit-index`, `dit-core`) and on `dit-server`'s security paths. Make sure it
-   fails for the right reason. Elsewhere a test after the change is fine.
+   fails for the right reason. Elsewhere a test after the change is fine. A test goes in the file
+   named after its context — `docs/module-map.md` lists where each kind lives.
 4. **Make it pass** with the smallest change.
 5. **Run `just check`** (and `just web-test` for web changes).
 

@@ -61,6 +61,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | Dependency direction | `tests/architecture.rs` |
 | Conventions: glossary words, doc comments in `dit-core` | `tests/conventions.rs` |
 | A crate's behaviour | `crates/<crate>/tests/` (real git repositories in tempdirs, no mocks) |
+| The `dit-core` facade | `crates/dit-core/tests/core/` — one file per context, the same names as `dit-core/src`; shared fixtures in `main.rs` |
 | The CLI end to end | `crates/dit-cli/tests/cli.rs` (runs the real binary with its own config directory) |
 | The HTTP API | `crates/dit-server/tests/api.rs`, `hub.rs`, `security.rs` |
 | The web app | `*.test.ts(x)` beside the file they test (vitest) |

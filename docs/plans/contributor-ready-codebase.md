@@ -138,6 +138,24 @@ the writer faithful, the registry and `morse.local.yaml` writers can now be fold
 **W6 — Tests.** `core.rs` is split along W1 (`tests/issues.rs`, `tests/docs.rs`, …); shared fixtures
 (`workspace()`, `draft()`) move to `tests/common/mod.rs`. A new test goes in its context's file.
 
+*Done in phase 2 (W1, W2, W6), with the public `Dit` and `Index` APIs unchanged — every `pub fn`
+signature, type and field compared before and after each move:*
+
+- `dit-core/src/lib.rs` went from 3,141 lines to the two types, opening a workspace and the shared
+  write pipeline; `issues.rs`, `docs.rs`, `releases.rs`, `activity.rs`, `coordination.rs` (the
+  former `workflow.rs`, now with claims, readiness, workflow init and sync) and `maintenance.rs` hold
+  the rest. `morse.rs` became `morse/` with `plan.rs`, `run.rs`, `edit.rs`, `env.rs` and
+  `import.rs` beside the read side in `mod.rs`.
+- `dit-index/src/lib.rs` went from 4,309 lines to the connection and the shared row encodings;
+  `schema.rs`, `issues.rs`, `comments.rs`, `releases.rs`, `events.rs`, `flows.rs`, `morse.rs`,
+  `code.rs` and `state.rs` hold the rest, and the tests moved to `tests.rs`. The table families
+  are these rather than the `docs.rs` first listed: the index has no table for doc pages, which are
+  read from the tree (ADR 0010), while releases have one.
+- `core.rs` became one test binary, `tests/core/`, with a file per context mirroring `dit-core/src`
+  (and `morse/` mirroring Morse). One binary rather than a file per context under `tests/`: each
+  file there would be its own binary linking all of `dit-core`, and the shared fixtures would need a
+  `common` module copied into each. The fixtures every context uses live in `main.rs`.
+
 ## Rules written down but not enforced
 
 Ten statements in `ARCHITECTURE.md`, `CLAUDE.md` and `DESIGN.md` did not match the code. A newcomer trusts the
