@@ -11,7 +11,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 
 | You are changing… | Start in | Then |
 | --- | --- | --- |
-| A field of an issue, its file format, its validation | `crates/dit-model/src/issue.rs` | `dit-parse/src/issue.rs` (read and write), `dit-index/src/lib.rs` (columns), the I5 and I8 tests |
+| A field of an issue, its file format, its validation | `crates/dit-model/src/issue.rs` | `dit-parse/src/issue.rs` (read and write), `dit-index/src/schema.rs` and `issues.rs` (columns), the I5 and I8 tests |
 | How Markdown is formatted (`dit fmt`) | `crates/dit-parse/src/fmt.rs` | `dit-parse/src/prosemirror.rs` — the editor must produce the same bytes |
 | Frontmatter reading and surgical edits | `crates/dit-parse/src/frontmatter.rs` | `dit-parse/src/quote.rs`, `dit-parse/src/yaml.rs` |
 | The DQL query language | `crates/dit-query/src/` (lexer → parser → `compile.rs`) | `apps/web/src/lib/dql.ts` for the browser's helpers |
@@ -19,8 +19,8 @@ them by bounded context. Update this map in the same pull request that moves a f
 | Anything that runs git | `crates/dit-vcs/src/git.rs` | Nothing outside `dit-vcs` may run git (I3) |
 | The merge driver | `crates/dit-vcs/src/merge_driver.rs` | The I6 test in `tests/invariants.rs` — read it first |
 | Sync (fetch, rebase, push) | `crates/dit-vcs/src/sync.rs` | `dit-core/src/coordination.rs` (`Dit::sync`) |
-| History (`field_events`) | `crates/dit-vcs/src/history.rs` | `dit-index/src/lib.rs` (the table, ordered by `seq` — I9) |
-| What the index stores or how it catches up | `crates/dit-index/src/lib.rs` | `dit-core/src/maintenance.rs` (`reindex`, `catch_up`) |
+| History (`field_events`) | `crates/dit-vcs/src/history.rs` | `dit-index/src/events.rs` (the table, ordered by `seq` — I9) |
+| What the index stores or how it catches up | `crates/dit-index/src/` — `schema.rs` for the tables, then one file per table family | `dit-core/src/maintenance.rs` (`reindex`, `catch_up`) |
 | A new operation on a workspace | The context's file in `crates/dit-core/src/` — `issues.rs`, `docs.rs`, `releases.rs`, `coordination.rs`, `activity.rs`, `maintenance.rs`, … — each its own `impl Dit` / `impl Transaction` | Then expose it in `dit-cli` and `dit-server`. `lib.rs` keeps only the two types, opening a workspace and the shared write pipeline |
 | The board, flows, readiness, lanes, claims | `crates/dit-core/src/board.rs`, `flow.rs`, `coordination.rs` | `dit-model/src/readiness.rs`, `flowshape.rs` |
 | Doc pages, document templates, attachments | `crates/dit-core/src/docs.rs`, `doc_templates.rs`, `attachment.rs` | `dit-model/src/doc.rs` (`DocPath`), `dit-core/templates/docs/` |
