@@ -74,24 +74,14 @@ fn name_from(path: &Path) -> String {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut out = String::new();
-    let mut dash = false;
-    for c in raw.chars() {
-        if c.is_ascii_alphanumeric() {
-            if dash && !out.is_empty() {
-                out.push('-');
-            }
-            dash = false;
-            out.push(c.to_ascii_lowercase());
-        } else {
-            dash = true;
-        }
-    }
-    if !out.starts_with(|c: char| c.is_ascii_lowercase()) {
-        out.insert_str(0, "ws-");
-    }
-    out.truncate(48);
-    out
+    let slug = dit_model::slugify(&raw, 48);
+    let mut name = if slug.starts_with(|c: char| c.is_ascii_lowercase()) {
+        slug
+    } else {
+        format!("ws-{slug}")
+    };
+    name.truncate(48);
+    name.trim_end_matches('-').to_owned()
 }
 
 impl Registry {
@@ -302,5 +292,23 @@ fn quoted_path(path: &Path) -> Result<String, DitError> {
         Err(DitError::Refuse(format!(
             "{text} holds both kinds of quote, which the workspace list cannot keep — rename the folder"
         )))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_name_becomes_a_workspace_name() {
+        assert_eq!(name_from(Path::new("/x/Side Project")), "side-project");
+        assert_eq!(name_from(Path::new("/x/acme")), "acme");
+        // A name must start with a letter, so a leading digit is prefixed.
+        assert_eq!(name_from(Path::new("/x/2024 Plans")), "ws-2024-plans");
+        // Nothing usable still yields a name the registry accepts.
+        let empty = name_from(Path::new("/x/???"));
+        assert!(check_name(&empty).is_ok(), "`{empty}`");
+        assert!(check_name(&name_from(Path::new(&"a b ".repeat(40)))).is_ok());
     }
 }

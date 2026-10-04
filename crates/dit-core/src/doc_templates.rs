@@ -103,17 +103,7 @@ fn is_template_id(id: &str) -> bool {
 /// A page's file name from its title: `Checkout: the shopper's way` →
 /// `checkout-the-shopper-s-way`.
 fn slug(title: &str) -> String {
-    let mut out = String::new();
-    for c in title.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let mut out = out.trim_end_matches('-').to_owned();
-    out.truncate(80);
-    out.trim_end_matches('-').to_owned()
+    dit_model::slugify(title, 80)
 }
 
 impl Dit {

@@ -233,29 +233,33 @@ impl Slug {
     /// snapshot used in folder names, so it needs a length bound and a
     /// fallback for titles that contain nothing usable.
     pub fn from_title(title: &str) -> Slug {
-        const MAX: usize = 60;
-        let mut out = String::new();
-        let mut dash_pending = false;
-        for c in title.chars() {
-            if c.is_ascii_alphanumeric() {
-                if dash_pending && !out.is_empty() {
-                    out.push('-');
-                }
-                dash_pending = false;
-                // Stop before producing a slug longer than the bound.
-                if out.len() >= MAX {
-                    break;
-                }
-                out.push(c.to_ascii_lowercase());
-            } else {
-                dash_pending = true;
-            }
-        }
+        let out = slugify(title, 60);
         if out.is_empty() {
-            out.push_str("issue");
+            Slug("issue".to_owned())
+        } else {
+            Slug(out)
         }
-        Slug(out)
     }
+}
+
+/// The one rule every name derived from words follows — issue folders, doc
+/// pages, workspaces, imported scenarios: lowercase ASCII letters and
+/// digits kept, each run of anything else one dash, at most `max` bytes,
+/// never starting or ending in a dash. Empty when the text has no letters
+/// or digits; each caller decides its own fallback.
+pub fn slugify(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if out.len() >= max {
+            break;
+        }
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_owned()
 }
 
 macro_rules! string_serde {
@@ -443,6 +447,29 @@ mod tests {
                 .unwrap()
                 .timestamp_ms(),
             1
+        );
+    }
+
+    #[test]
+    fn slugify_keeps_letters_and_digits_and_dashes_the_rest() {
+        assert_eq!(
+            slugify("Checkout: the shopper's way", 80),
+            "checkout-the-shopper-s-way"
+        );
+        assert_eq!(slugify("  --Hello__World 2 --  ", 80), "hello-world-2");
+        // Anything outside ASCII separates words; it is never transliterated.
+        assert_eq!(slugify("Café Menu", 80), "caf-menu");
+        assert_eq!(slugify("???", 80), "");
+    }
+
+    #[test]
+    fn slugify_cuts_at_the_bound_and_never_ends_in_a_dash() {
+        assert_eq!(slugify("abc def", 4), "abc");
+        assert_eq!(slugify("abc def", 5), "abc-d");
+        assert_eq!(slugify(&"a".repeat(200), 60).len(), 60);
+        assert_eq!(
+            slugify(&"ab ".repeat(100), 60),
+            "ab-".repeat(20).trim_end_matches('-')
         );
     }
 

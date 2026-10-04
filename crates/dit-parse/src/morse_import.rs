@@ -1170,29 +1170,14 @@ fn is_only_variables(text: &str) -> bool {
 
 /// A scenario or step name from words: lowercase, dashes, starting with a letter.
 fn slug(words: &str, fallback: &str) -> String {
-    let mut out = String::new();
-    let mut dash = false;
-    for c in words.chars() {
-        if c.is_ascii_alphanumeric() {
-            if dash && !out.is_empty() {
-                out.push('-');
-            }
-            dash = false;
-            out.push(c.to_ascii_lowercase());
-        } else {
-            dash = true;
-        }
-        if out.len() >= 48 {
-            break;
-        }
-    }
+    let out = dit_model::slugify(words, 48);
     if out.is_empty() {
-        return fallback.to_owned();
+        fallback.to_owned()
+    } else if out.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("s-{out}")
+    } else {
+        out
     }
-    if out.starts_with(|c: char| c.is_ascii_digit()) {
-        out.insert_str(0, "s-");
-    }
-    out
 }
 
 /// Split a command line the way a POSIX shell would for quotes and

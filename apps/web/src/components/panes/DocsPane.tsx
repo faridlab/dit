@@ -51,6 +51,7 @@ import {
   usePutDoc,
 } from "../../lib/queries";
 import { cn } from "../../lib/cn";
+import { pathSegment } from "../../lib/slug";
 import type { DocEntryDto } from "../../lib/types";
 import { ErrorBox, Loading } from "../states";
 import { ContextMenuFor, MenuButton, type MenuItem } from "../chrome";
@@ -73,18 +74,6 @@ function nameOf(path: string): string {
 
 function parentOf(path: string): string {
   return path.split("/").slice(0, -1).join("/");
-}
-
-/** A typed name becomes a file-system-safe, lowercase segment: the server's
- *  `DocPath` rules only accept lowercase letters, digits, dashes, dots and
- *  underscores. */
-function slugify(input: string): string {
-  return input
-    .trim()
-    .replace(/\.md$/, "")
-    .replace(/[^\w.-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .toLowerCase();
 }
 
 /** The first heading a fresh page gets: its file name as a title. */
@@ -537,7 +526,7 @@ export function DocsPane({
   };
 
   const createDoc = (dir: string, name: string) => {
-    const base = slugify(name) || "untitled";
+    const base = pathSegment(name) || "untitled";
     let path = `${dir}/${base}.md`;
     let k = 2;
     while (entries.some((entry) => entry.path === path))
@@ -555,7 +544,7 @@ export function DocsPane({
   };
 
   const createFolder = (dir: string, name: string) => {
-    const slug = slugify(name);
+    const slug = pathSegment(name);
     if (slug.length === 0) return;
     const path = `${dir}/${slug}`;
     if (folders.has(path)) {
@@ -609,7 +598,7 @@ export function DocsPane({
   };
 
   const renamePage = (from: string, name: string) => {
-    const slug = slugify(name);
+    const slug = pathSegment(name);
     if (slug.length === 0) return;
     moveDoc(from, `${parentOf(from)}/${slug}.md`);
   };
@@ -617,7 +606,7 @@ export function DocsPane({
   // Renaming a folder is a move of every page under it — one commit each,
   // the only shape the write path has. Hand-made folders just change name.
   const renameFolder = async (from: string, name: string) => {
-    const slug = slugify(name);
+    const slug = pathSegment(name);
     if (slug.length === 0) return;
     const to = `${parentOf(from)}/${slug}`;
     if (to === from) return;

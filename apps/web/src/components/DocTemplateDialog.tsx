@@ -9,6 +9,7 @@ import { AlertTriangle } from "lucide-react";
 import { useDocFromTemplate, useDocTemplates } from "../lib/queries";
 import type { DocTemplateDto } from "../lib/types";
 import { cn } from "../lib/cn";
+import { slugForTitle } from "../lib/slug";
 
 /** The stages the built-in kinds are placed by, in lifecycle order. */
 const STAGES: [folder: string, label: string][] = [
@@ -19,16 +20,6 @@ const STAGES: [folder: string, label: string][] = [
   ["docs/testing", "Testing"],
   ["changelogs", "Changes"],
 ];
-
-/** A page's file name from its title — the rule the server applies. */
-export function slugForTitle(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 80)
-    .replace(/-+$/g, "");
-}
 
 /** Templates grouped by stage; a workspace's own kinds under their folder. */
 export function groupByStage(templates: DocTemplateDto[]): { label: string; items: DocTemplateDto[] }[] {

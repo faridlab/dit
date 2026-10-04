@@ -47,7 +47,7 @@ pub use events::{ChangeSummary, DayCount, EventSource, FieldEvent, StoredFieldEv
 pub use flowshape::{
     phase_of_label, phases_of, FlowArrowLabel, FlowGroup, FlowPhase, FlowShape, PHASE_LABEL_PREFIX,
 };
-pub use ids::{IdError, IssueId, Seq, ShortRef, Slug};
+pub use ids::{slugify, IdError, IssueId, Seq, ShortRef, Slug};
 pub use issue::{ClearableField, FieldPatch, Issue, IssueDraft, IssueKind, Priority};
 pub use layout::{
     generated_index_paths, is_comment, is_generated_index, is_issue_body, is_release_file,
