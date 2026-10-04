@@ -1,0 +1,36 @@
+# Who reviews which area. One maintainer covers everything for now; the
+# areas are split so a maintainer can be added to one without the others.
+# Order matters: the last matching line wins.
+
+*                               @faridlab
+
+# The pure core: the file format, parsing and DQL.
+/crates/dit-model/              @faridlab
+/crates/dit-parse/              @faridlab
+/crates/dit-query/              @faridlab
+
+# Writes, git and the merge driver — the paths that can lose someone's work.
+/crates/dit-store/              @faridlab
+/crates/dit-vcs/                @faridlab
+
+# The index and the facade.
+/crates/dit-index/              @faridlab
+/crates/dit-core/               @faridlab
+
+# Adapters that reach outside: Morse sends requests, the code map reads source.
+/crates/dit-morse/              @faridlab
+/crates/dit-code/               @faridlab
+
+# Delivery. The server's token, Host and CSP checks are security paths.
+/crates/dit-server/             @faridlab
+/crates/dit-server/src/security.rs @faridlab
+/crates/dit-cli/                @faridlab
+/crates/dit-tray/               @faridlab
+/apps/web/                      @faridlab
+
+# The rules themselves.
+/ARCHITECTURE.md                @faridlab
+/DESIGN.md                      @faridlab
+/docs/adr/                      @faridlab
+/tests/                         @faridlab
+/.github/                       @faridlab
