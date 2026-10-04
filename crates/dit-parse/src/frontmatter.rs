@@ -392,15 +392,17 @@ fn parse_flow_seq(s: &str) -> Vec<String> {
     items
 }
 
-/// Strip one layer of matching quotes, if present.
+/// Strip one layer of matching quotes, if present. Inside single quotes
+/// `''` is YAML's spelling of one `'`; double quotes undo no escapes.
 fn unquote(s: &str) -> String {
     let s = s.trim();
     if s.len() >= 2 {
         let bytes = s.as_bytes();
-        if (bytes[0] == b'"' && bytes[s.len() - 1] == b'"')
-            || (bytes[0] == b'\'' && bytes[s.len() - 1] == b'\'')
-        {
+        if bytes[0] == b'"' && bytes[s.len() - 1] == b'"' {
             return s[1..s.len() - 1].to_owned();
+        }
+        if bytes[0] == b'\'' && bytes[s.len() - 1] == b'\'' {
+            return s[1..s.len() - 1].replace("''", "'");
         }
     }
     s.to_owned()
@@ -449,9 +451,18 @@ pub fn serialize_scalar(s: &str) -> String {
         && !s.contains(['\n', '\r', '\t'])
         && !ambiguous_lookalike;
     if safe {
-        s.to_owned()
+        return s.to_owned();
+    }
+    // The readers strip a pair of quotes and undo no escapes, so `"…"` is
+    // faithful only while the value holds nothing Rust would escape. Values
+    // that do — a `"` or a backslash — take YAML's single-quoted form, where the
+    // only escape is `''` for `'`, which every reader here undoes. A line
+    // break fits neither form on one line; it keeps the old spelling.
+    let double = format!("{s:?}");
+    if double[1..double.len() - 1] == *s || s.contains(['\n', '\r']) {
+        double
     } else {
-        format!("{s:?}")
+        format!("'{}'", s.replace('\'', "''"))
     }
 }
 
@@ -517,6 +528,46 @@ mod tests {
         assert_eq!(doc.get_list("assignees").unwrap(), vec!["farid", "budi"]);
         doc.set_raw("status", "todo");
         assert!(doc.to_string().contains("  - farid\n  - budi"));
+    }
+
+    /// A value that needs quoting and holds `"` or `\` was written with
+    /// Rust's string escapes, which the reader never undoes: a title saved
+    /// as `Login: say "hi" in C:\temp` read back as
+    /// `Login: say \"hi\" in C:\\temp`, and grew on every save.
+    #[test]
+    fn quoted_values_holding_quotes_and_backslashes_round_trip() {
+        for value in [
+            r#"Login: say "hi" in C:\temp"#,
+            r#"Fix: "don't" break it"#,
+            "it's: fine",
+            r"C:\temp: #1",
+            r#"["#,
+        ] {
+            let written = serialize_scalar(value);
+            let doc = Document::parse(&format!("---\ntitle: {written}\n---\n")).unwrap();
+            assert_eq!(
+                doc.get_str("title").unwrap().unwrap(),
+                value,
+                "written as {written}"
+            );
+            let list = serialize_seq(&[value.to_owned(), "b".to_owned()]);
+            let doc = Document::parse(&format!("---\nlabels: {list}\n---\n")).unwrap();
+            assert_eq!(
+                doc.get_list("labels").unwrap(),
+                vec![value, "b"],
+                "written as {list}"
+            );
+        }
+    }
+
+    /// Values the old writer already spelled faithfully keep their exact
+    /// bytes, so no workspace sees a diff from this fix.
+    #[test]
+    fn faithful_spellings_are_unchanged() {
+        assert_eq!(serialize_scalar("Login: timeout"), r#""Login: timeout""#);
+        assert_eq!(serialize_scalar("true"), r#""true""#);
+        assert_eq!(serialize_scalar("plain title"), "plain title");
+        assert_eq!(serialize_scalar("it's: fine"), r#""it's: fine""#);
     }
 
     #[test]

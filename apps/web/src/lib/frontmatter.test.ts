@@ -37,4 +37,10 @@ describe("a page's frontmatter in the rich editor", () => {
     ]);
     expect(propertiesOf("")).toEqual([]);
   });
+
+  it("reads a single-quoted value the way the server writes it", () => {
+    expect(propertiesOf("---\ntitle: 'Fix: \"don''t\" C:\\temp'\n---\n")).toEqual([
+      ["title", 'Fix: "don\'t" C:\\temp'],
+    ]);
+  });
 });

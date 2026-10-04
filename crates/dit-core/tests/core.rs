@@ -818,6 +818,22 @@ fn the_generated_index_shows_a_bare_short_ref_when_there_is_no_number() {
     );
 }
 
+/// A title that needs quoting and holds `"` or `\` used to come back from
+/// the index with backslashes added, because the file spelled it with
+/// escapes the reader never undoes.
+#[test]
+fn a_title_with_quotes_and_backslashes_reads_back_exactly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let title = r#"Login: say "hi" in C:\temp, it's 'quoted'"#;
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.create_issue(draft_with(title, "Body.")).unwrap();
+    tx.commit("quoted title").unwrap();
+    assert_eq!(dit.query("", None).unwrap()[0].issue.title, title);
+    dit.reindex(ReindexMode::All).unwrap();
+    assert_eq!(dit.query("", None).unwrap()[0].issue.title, title);
+}
+
 #[test]
 fn doctor_reports_the_git_it_drives() {
     let tmp = tempfile::tempdir().unwrap();

@@ -30,7 +30,8 @@ export function propertiesOf(front: string): [string, string][] {
     if (!m?.[1]) continue;
     let value = (m[2] ?? "").trim();
     if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.endsWith(value[0])) {
-      value = value.slice(1, -1);
+      // Inside single quotes `''` is YAML's spelling of one `'`.
+      value = value[0] === "'" ? value.slice(1, -1).replaceAll("''", "'") : value.slice(1, -1);
     }
     out.push([m[1], value]);
   }

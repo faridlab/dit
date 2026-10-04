@@ -457,12 +457,17 @@ fn split_flow(s: &str) -> Vec<String> {
     parts
 }
 
+/// Strip one layer of matching quotes. Inside single quotes `''` is YAML's
+/// spelling of one `'`; double quotes undo no escapes.
 fn unquote(s: &str) -> String {
     let s = s.trim();
     if s.len() >= 2 {
         let b = s.as_bytes();
-        if (b[0] == b'"' && b[s.len() - 1] == b'"') || (b[0] == b'\'' && b[s.len() - 1] == b'\'') {
+        if b[0] == b'"' && b[s.len() - 1] == b'"' {
             return s[1..s.len() - 1].to_owned();
+        }
+        if b[0] == b'\'' && b[s.len() - 1] == b'\'' {
+            return s[1..s.len() - 1].replace("''", "'");
         }
     }
     s.to_owned()
@@ -588,6 +593,20 @@ derived:
         let y = parse("a: \"x, y # z\"\nb: 'plain'\n").unwrap();
         assert_eq!(y.get("a").unwrap().as_str().unwrap(), "x, y # z");
         assert_eq!(y.get("b").unwrap().as_str().unwrap(), "plain");
+    }
+
+    #[test]
+    fn single_quoted_strings_read_doubled_quotes_as_one() {
+        let y = parse("a: 'it''s \"here\" in C:\\temp'\nb: [x, 'y''s']\n").unwrap();
+        assert_eq!(
+            y.get("a").unwrap().as_str().unwrap(),
+            r#"it's "here" in C:\temp"#
+        );
+        let b: Vec<&str> = match y.get("b").unwrap() {
+            Yaml::Seq(items) => items.iter().filter_map(Yaml::as_str).collect(),
+            other => panic!("not a list: {other:?}"),
+        };
+        assert_eq!(b, ["x", "y's"]);
     }
 
     #[test]
