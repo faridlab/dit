@@ -1486,3 +1486,34 @@ fn all_issues_is_unbounded_where_a_listing_pages() {
         "every issue, past the page"
     );
 }
+
+#[test]
+fn a_count_ignores_the_page_and_a_page_reaches_past_the_first() {
+    let mut idx = Index::in_memory().unwrap();
+    let total = DEFAULT_LIMIT as usize + 3;
+    for n in 0..total {
+        let id = format!("01K3MD{n:020}");
+        idx.upsert_issue(&sample_issue(&id, "todo"), &id, "s")
+            .unwrap();
+    }
+    let everything = dit_query::compile_str("", None, OffsetDateTime::now_utc()).unwrap();
+    assert_eq!(idx.count_issues(&everything).unwrap(), total);
+    let limited = dit_query::compile_str("LIMIT 5", None, OffsetDateTime::now_utc()).unwrap();
+    assert_eq!(
+        idx.count_issues(&limited).unwrap(),
+        total,
+        "a count is of matches, not of a page"
+    );
+
+    let tail = idx.issues_page(&everything, DEFAULT_LIMIT, 10).unwrap();
+    assert_eq!(tail.len(), 3, "the page after the first 500");
+    let all = idx.all_issues().unwrap();
+    assert_eq!(
+        tail.iter().map(|h| h.issue.id).collect::<Vec<_>>(),
+        all[DEFAULT_LIMIT as usize..]
+            .iter()
+            .map(|h| h.issue.id)
+            .collect::<Vec<_>>(),
+        "pages follow the same order as the whole"
+    );
+}

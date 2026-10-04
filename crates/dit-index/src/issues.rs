@@ -431,7 +431,7 @@ impl Index {
     /// Every issue matching a compiled DQL query. Reads never touch the
     /// filesystem — this method is the whole read path.
     pub fn list_issues(&self, compiled: &Compiled) -> Result<Vec<IndexedIssue>, IndexError> {
-        self.issues_matching(compiled, Some(compiled.limit.unwrap_or(DEFAULT_LIMIT)))
+        self.issues_matching(compiled, Some(compiled.limit.unwrap_or(DEFAULT_LIMIT)), 0)
     }
 
     /// Every issue in the workspace, unpaged. What a person reads is a page
@@ -441,13 +441,36 @@ impl Index {
     pub fn all_issues(&self) -> Result<Vec<IndexedIssue>, IndexError> {
         let everything = dit_query::compile_str("", None, time::OffsetDateTime::now_utc())
             .map_err(|e| IndexError::Corrupt(format!("the empty query did not compile: {e}")))?;
-        self.issues_matching(&everything, None)
+        self.issues_matching(&everything, None, 0)
+    }
+
+    /// How many issues the query matches — every match, whatever page or
+    /// `LIMIT` a listing of them would stop at.
+    pub fn count_issues(&self, compiled: &Compiled) -> Result<usize, IndexError> {
+        let sql = format!("SELECT COUNT(*) FROM issues WHERE {}", compiled.where_sql);
+        let binds = bindable(&compiled.params);
+        let n: i64 = self
+            .conn
+            .query_row(&sql, rusqlite::params_from_iter(binds.iter()), |r| r.get(0))?;
+        Ok(n.max(0) as usize)
+    }
+
+    /// One page of the query's matches, `limit` long from `offset`, in the
+    /// same order as the whole listing — so pages laid end to end are it.
+    pub fn issues_page(
+        &self,
+        compiled: &Compiled,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<IndexedIssue>, IndexError> {
+        self.issues_matching(compiled, Some(limit), offset)
     }
 
     fn issues_matching(
         &self,
         compiled: &Compiled,
         limit: Option<u32>,
+        offset: u32,
     ) -> Result<Vec<IndexedIssue>, IndexError> {
         let mut sql = format!(
             "SELECT id, {ISSUE_SELECT} FROM issues WHERE {}",
@@ -463,8 +486,12 @@ impl Index {
             // column holds equal values.
             sql.push_str(", issues.id");
         }
-        if let Some(limit) = limit {
-            sql.push_str(&format!(" LIMIT {limit}"));
+        // SQLite takes OFFSET only after a LIMIT; -1 is its "no limit".
+        match (limit, offset) {
+            (Some(limit), 0) => sql.push_str(&format!(" LIMIT {limit}")),
+            (Some(limit), offset) => sql.push_str(&format!(" LIMIT {limit} OFFSET {offset}")),
+            (None, 0) => {}
+            (None, offset) => sql.push_str(&format!(" LIMIT -1 OFFSET {offset}")),
         }
 
         let mut stmt = self.conn.prepare(&sql)?;
