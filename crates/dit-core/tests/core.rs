@@ -819,6 +819,20 @@ fn the_generated_index_shows_a_bare_short_ref_when_there_is_no_number() {
 }
 
 #[test]
+fn doctor_reports_the_git_it_drives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dit = workspace(tmp.path());
+    let installed = dit_vcs::git::GitVersion::installed().unwrap().to_string();
+    let found = dit.doctor();
+    let git = found
+        .iter()
+        .find(|d| d.code == "git-version")
+        .expect("doctor names the git version");
+    assert_eq!(git.level, DiagnosticLevel::Ok);
+    assert!(git.message.contains(&installed), "{}", git.message);
+}
+
+#[test]
 fn doctor_flags_duplicate_numbers_as_an_error() {
     let tmp = tempfile::tempdir().unwrap();
     let mut dit = workspace(tmp.path());

@@ -623,3 +623,53 @@ fn a_rewritten_commit_is_no_longer_an_ancestor_of_head() {
     assert!(repo.is_ancestor(&first, &head));
     assert!(!repo.is_ancestor("0000000000000000000000000000000000000000", &head));
 }
+
+// ---------------------------------------------------------------------------
+// The git version: `dit doctor` reports one too old before it can fail a write.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn git_version_reads_every_vendor_spelling() {
+    use dit_vcs::git::GitVersion;
+    let v = |major, minor, patch| GitVersion {
+        major,
+        minor,
+        patch,
+    };
+    assert_eq!(GitVersion::parse("git version 2.43.0"), Some(v(2, 43, 0)));
+    assert_eq!(
+        GitVersion::parse("git version 2.39.3 (Apple Git-146)\n"),
+        Some(v(2, 39, 3))
+    );
+    assert_eq!(
+        GitVersion::parse("git version 2.45.1.windows.1"),
+        Some(v(2, 45, 1))
+    );
+    assert_eq!(
+        GitVersion::parse("git version 2.47.0.rc1"),
+        Some(v(2, 47, 0))
+    );
+    assert_eq!(GitVersion::parse("git version 2.30"), Some(v(2, 30, 0)));
+    assert_eq!(GitVersion::parse("hub version 2.14.2"), None);
+    assert_eq!(GitVersion::parse(""), None);
+}
+
+#[test]
+fn git_versions_order_by_number_not_text() {
+    use dit_vcs::git::{GitVersion, MIN_GIT_VERSION};
+    let parse = |s: &str| GitVersion::parse(&format!("git version {s}")).unwrap();
+    assert!(parse("2.9.0") < parse("2.28.0"), "2.9 is older than 2.28");
+    assert!(parse("2.27.9") < MIN_GIT_VERSION);
+    assert!(parse("2.28.0") >= MIN_GIT_VERSION);
+    assert_eq!(MIN_GIT_VERSION.to_string(), "2.28.0");
+}
+
+#[test]
+fn the_installed_git_is_one_dit_can_drive() {
+    use dit_vcs::git::{GitVersion, MIN_GIT_VERSION};
+    let installed = GitVersion::installed().unwrap();
+    assert!(
+        installed >= MIN_GIT_VERSION,
+        "the tests run against git {installed}, older than the {MIN_GIT_VERSION} DIT needs"
+    );
+}

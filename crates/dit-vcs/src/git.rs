@@ -613,6 +613,61 @@ impl Repo {
     }
 }
 
+/// The oldest git this crate can drive: `git init --initial-branch`, which
+/// every new workspace runs, arrived in git 2.28. Older versions fail there,
+/// so `dit doctor` reports them before anything is written.
+pub const MIN_GIT_VERSION: GitVersion = GitVersion {
+    major: 2,
+    minor: 28,
+    patch: 0,
+};
+
+/// A git release number. Ordered numerically, so 2.9 sorts before 2.28.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct GitVersion {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl GitVersion {
+    /// Reads the output of `git --version`. Vendor suffixes — `(Apple
+    /// Git-146)`, `.windows.1`, `.rc1` — are ignored; a missing patch
+    /// number reads as 0.
+    pub fn parse(text: &str) -> Option<GitVersion> {
+        let number = text.trim().strip_prefix("git version ")?;
+        let number = number.split_whitespace().next()?;
+        let mut parts = number.split('.').map(|p| p.parse::<u32>());
+        let major = parts.next()?.ok()?;
+        let minor = parts.next()?.ok()?;
+        let patch = parts.next().and_then(Result::ok).unwrap_or(0);
+        Some(GitVersion {
+            major,
+            minor,
+            patch,
+        })
+    }
+
+    /// The version of the `git` on PATH.
+    pub fn installed() -> Result<GitVersion, VcsError> {
+        let out = Command::new("git")
+            .arg("--version")
+            .output()
+            .map_err(|_| VcsError::GitMissing)?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        GitVersion::parse(&text).ok_or_else(|| VcsError::Git {
+            args: "--version".to_owned(),
+            stderr: format!("unrecognised version string `{}`", text.trim()),
+        })
+    }
+}
+
+impl std::fmt::Display for GitVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
 fn run_in(dir: &Path, args: &[&str]) -> Result<(), VcsError> {
     // `git init <new-subdir>` and friends: the directory may not exist yet,
     // and spawning a process with a missing cwd fails before git ever runs.

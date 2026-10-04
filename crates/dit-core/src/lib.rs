@@ -1684,6 +1684,9 @@ impl Dit {
     /// Health checks — what `dit doctor` prints.
     pub fn doctor(&self) -> Vec<Diagnostic> {
         let mut out = Vec::new();
+        out.push(diagnostics::git_version(
+            dit_vcs::git::GitVersion::installed(),
+        ));
         if let Some(problem) = &self.schema_problem {
             out.push(Diagnostic::error("schema", problem.clone()));
         } else {

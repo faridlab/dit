@@ -28,7 +28,7 @@ design change and needs an ADR, not a pull request.
 | [`just`](https://github.com/casey/just) | any | `just check` and the other recipes |
 | Node.js | 22 | The web app in `apps/web` |
 | [`wasm-pack`](https://rustwasm.github.io/wasm-pack/) | any | The editor's Markdown bridge (`just wasm-build`) |
-| git | a current release | DIT runs git as a program |
+| git | 2.28 or newer | DIT runs git as a program; `dit doctor` reports an older one |
 
 ```bash
 git clone https://github.com/faridlab/dit-cli && cd dit-cli

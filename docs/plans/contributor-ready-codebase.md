@@ -141,9 +141,9 @@ documents, so each one is either enforced or corrected.
 | Binaries use `anyhow` (§5.2) | `dit-cli` uses `DitError`, not `anyhow` | Correct the document — the current choice is better (an exit code per kind of error) |
 | "Ten non-negotiable invariants" (§1); `CLAUDE.md`: "Check invariants 1–10" | There are eleven (I11, Morse egress) | Say eleven in both files |
 | "No separate DTO layer" (§3.3) | `dit-server/src/dto.rs` holds 95 wire DTOs for `ts-rs` | Correct the document: DTOs exist at the wire boundary only, for the generated TypeScript types |
-| `DESIGN.md` §6: `dit doctor` checks the minimum git version | No such check exists in the code | Add the check to `dit doctor` (phase 1), with the version DIT is tested against |
+| `DESIGN.md` §6: `dit doctor` checks the minimum git version | No such check exists in the code | Done (phase 1): `dit doctor` reports `git-version`, an error below 2.28 — the release that added `git init --initial-branch` |
 | The web app is tested (vitest, 439 tests) | CI never ran those tests | `just web-test`, run in CI (phase 0) |
-| I9 is guarded by "grep SQL + a backward-clock fixture" | Only the grep exists | Write the fixture (phase 1) |
+| I9 is guarded by "grep SQL + a backward-clock fixture" | Only the grep exists | Done (phase 1): `i9_history_follows_commits_when_clocks_run_backward`, shown to fail when history is ordered by `ts` |
 | The invariant tests are named `test_*` in `ARCHITECTURE.md` | They are named `i1_…` to `i11_…`; I11 was missing from the map | Corrected (phase 0) |
 
 ## Contributor readiness and documentation for AI
