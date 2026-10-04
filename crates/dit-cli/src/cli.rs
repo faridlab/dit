@@ -1,0 +1,654 @@
+//! The command line as clap reads it: every command, its arguments and
+//! their help text. Nothing here runs anything; `commands/` does.
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use dit_core::{DataLayout, IssueKind, Priority};
+
+#[derive(Parser)]
+#[command(
+    name = "dit",
+    version,
+    about = "Project management where Markdown files in git are the source of truth"
+)]
+pub(crate) struct Cli {
+    /// The alias your commits are attributed to (default: $DIT_ME, then the
+    /// alias saved in this clone by `dit ui`'s settings panel, then $USER).
+    #[arg(long, global = true)]
+    pub(crate) me: Option<String>,
+
+    /// The workspace to act on, by its name in `dit workspace list`
+    /// (default: $DIT_WORKSPACE, then the repository the current directory
+    /// is in). An agent working in a code repository names its workspace
+    /// here instead of changing directory (ADR 0028).
+    #[arg(long, short = 'W', global = true)]
+    pub(crate) workspace: Option<String>,
+
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    /// The workspaces on this machine (ADR 0028): list them, see which one a
+    /// command acts on, make or add one, pick the default.
+    Workspace {
+        #[command(subcommand)]
+        cmd: WorkspaceCmd,
+    },
+    /// Make the current directory a workspace: git init, merge driver, README.
+    Init {
+        /// Where issue content lives (ADR 0005): `root` keeps `issues/`
+        /// visible at the tree root, `dotdir` tucks everything under `.dit/`.
+        #[arg(long, default_value = "root")]
+        layout: LayoutArg,
+        /// Also install the agent guide (`dit ai init`) once the workspace
+        /// exists, so agents are told how it works from the first commit.
+        #[arg(long)]
+        ai: bool,
+    },
+    /// Create, read and edit issues.
+    Issue {
+        #[command(subcommand)]
+        cmd: Issue,
+    },
+    /// List issues matching a DQL query (no query = all issues).
+    List { query: Vec<String> },
+    /// The board: one column per workflow status.
+    Board,
+    /// Branch, head and working-tree state.
+    Status,
+    /// Fetch, rebase onto the remote, push. Exits 1 when files need a human.
+    Sync {
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        #[arg(long, default_value = "main")]
+        branch: String,
+    },
+    /// Rebuild the local index from git.
+    Reindex {
+        #[arg(long, default_value = "all")]
+        mode: Mode,
+    },
+    /// Check everything that silently breaks a workspace when wrong.
+    Doctor,
+    /// Serve this workspace to the browser and open it: one binary, no
+    /// separate installation.
+    Ui {
+        /// Interface to bind. 127.0.0.1 keeps it on this machine; anything
+        /// else opens it to the network the interface sits on.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 7700)]
+        port: u16,
+        /// Serve every workspace on this machine and open the default,
+        /// whatever directory this runs in — how the menu bar app starts
+        /// DIT. Without it, a repository that is not a workspace opens as
+        /// its code map.
+        #[arg(long)]
+        all: bool,
+        /// Stop when the process that started this one exits — the menu
+        /// bar app passes it, so a server never outlives the app, orphaned
+        /// and holding the port.
+        #[arg(long, hide = true)]
+        stop_with_parent: bool,
+    },
+    /// Register this binary as the repository's merge driver.
+    InstallDriver,
+    /// Upgrade this binary to the latest release, or an exact one
+    /// (`dit upgrade 0.1.9`). Downloads are checksum-verified.
+    #[command(alias = "update")]
+    Upgrade {
+        /// An exact version, e.g. 0.1.9 or v0.1.9. Default: the latest release.
+        version: Option<String>,
+        /// Only say whether a newer release exists — `update <version>` or
+        /// `current <version>` — and install nothing. The menu bar app asks
+        /// this way.
+        #[arg(long, conflicts_with = "version")]
+        check: bool,
+    },
+    /// List and edit the issue templates `.dit/templates/` holds.
+    Templates {
+        #[command(subcommand)]
+        cmd: Templates,
+    },
+    /// Project documents: make a page from a template (ADR 0031), or build
+    /// the generated issue index (ADR 0008).
+    Docs {
+        #[command(subcommand)]
+        cmd: Docs,
+    },
+    /// Move the workspace's content between layouts (ADR 0005):
+    /// `git mv` + reindex, history intact.
+    MigrateLayout { to: LayoutArg },
+    /// Backfill `#numbers` onto issues created before numbering (ADR 0009):
+    /// append-only, one commit, existing numbers never move.
+    Renumber,
+    /// Teach AI sessions how this workspace works (ADR 0019, 0020, 0021):
+    /// install the agent guide, or print the current specification.
+    Ai {
+        #[command(subcommand)]
+        cmd: AiCmd,
+    },
+    /// The coordination plane (ADR 0015): scaffold lanes, list them.
+    Workflow {
+        #[command(subcommand)]
+        cmd: WorkflowCmd,
+    },
+    /// Claim an issue as your exclusive intent, renew, take over or release
+    /// (ADR 0015). Refuses protocol violations, naming the way out.
+    Claim {
+        reference: String,
+        /// Refresh your own claim's timestamp (no commit when still live).
+        #[arg(long)]
+        renew: bool,
+        /// Take the issue over from another actor's live claim.
+        #[arg(long)]
+        takeover: bool,
+        /// Clear the claim pair.
+        #[arg(long)]
+        release: bool,
+        /// Write the claim regardless of any guard.
+        #[arg(long)]
+        force: bool,
+    },
+    /// List issues pickable right now (ADR 0015): `pick_from` status, every
+    /// blocker through the gate. Empty output means wait.
+    Ready {
+        /// Only issues of this lane.
+        #[arg(long)]
+        lane: Option<String>,
+        /// Override the gate for this call: this status "or later".
+        #[arg(long)]
+        until: Option<String>,
+    },
+    /// The lane's inbox (ADR 0015): threads on its issues whose latest
+    /// comment is not from the lane's own voice — the questions still
+    /// waiting for an answer. Empty output means nobody is waiting on you.
+    Inbox {
+        /// Only issues of this lane.
+        #[arg(long)]
+        lane: Option<String>,
+    },
+    /// The orchestration flows (ADR 0019): list them, or show one as a
+    /// stage-by-stage text tree. Membership is `dit issue set flows=...`.
+    Flow {
+        #[command(subcommand)]
+        cmd: FlowCmd,
+    },
+    /// Morse (§20): the API scenarios this repository states, and whether
+    /// they still match the specs they were written against. Reads only —
+    /// nothing here sends a request.
+    Morse {
+        #[command(subcommand)]
+        cmd: MorseCmd,
+    },
+    /// The code map (ADR 0025): how the registered code roots connect — what
+    /// a file imports and calls, who uses a file or symbol, the chain between
+    /// two, the most depended-on files. Derived from source at HEAD into the
+    /// index; each command brings it up to date first.
+    Code {
+        #[command(subcommand)]
+        cmd: CodeCmd,
+    },
+    /// Called by git during merges; humans never type this.
+    #[command(hide = true)]
+    MergeDriver {
+        /// %O — the common ancestor version.
+        base: PathBuf,
+        /// %A — the current version; the result is written here.
+        ours: PathBuf,
+        /// %B — the incoming version.
+        theirs: PathBuf,
+        /// %L — conflict marker size.
+        marker_size: String,
+        /// %P — the path being merged (may be empty).
+        #[arg(allow_hyphen_values = true)]
+        label: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum WorkflowCmd {
+    /// Scaffold the coordination plane: lane registry + coordination block
+    /// in workflow.yaml, and the evidence-report template. Idempotent.
+    /// Agent-facing rules live in `dit ai` (ADR 0021).
+    Init {
+        /// Lane ids to register, comma-separated — purely an ordering
+        /// hint; lanes are free-form (ADR 0019) and none is registered by
+        /// default.
+        #[arg(long, value_delimiter = ',')]
+        lanes: Vec<String>,
+    },
+    /// List the registered lanes and the coordination knobs.
+    Lanes,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum AiCmd {
+    /// Write `docs/dit-for-agents.md` and point every agent file this repo
+    /// uses at it. Idempotent — running it again is how you update it.
+    Init {
+        /// Also create agent files for tools this repo does not use yet.
+        #[arg(long)]
+        all: bool,
+        /// Restrict to these tools: agents, claude, cursor, copilot.
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+    },
+    /// Point one named tool's file at the guide, creating that file if the
+    /// repo does not have it yet — naming a tool is the whole request.
+    Add {
+        /// Tools to point: agents, claude, cursor, copilot.
+        #[arg(required = true, value_delimiter = ',')]
+        tools: Vec<String>,
+    },
+    /// Print the specification to stdout, generated by this binary so it
+    /// always matches this binary. Name a topic to go deeper on one subject:
+    /// `issues`, `flow`, `morse`, `code`, `docs`.
+    Spec {
+        /// A topic: issues, flow, morse, code, docs.
+        topic: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CodeCmd {
+    /// What a file — or the file defining a symbol — imports, by the file
+    /// each import reaches.
+    Uses {
+        name: String,
+        /// Also list the calls it makes beyond what its imports name.
+        #[arg(long)]
+        calls: bool,
+    },
+    /// Who imports a file, or uses a symbol (followed through barrels).
+    Users { name: String },
+    /// The shortest import chain from one node to another.
+    Path { from: String, to: String },
+    /// A node, what it defines, whether it is generated, and who uses it.
+    Explain { name: String },
+    /// The most depended-on files.
+    Hubs {
+        /// Only this code root.
+        #[arg(long)]
+        root: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Include generated files (left out by default).
+        #[arg(long)]
+        generated: bool,
+    },
+    /// The files to read for a question: `dit code where token refresh`.
+    /// Ranked by how many words a file answers in its path or the names it
+    /// defines, then by how much of the code imports it.
+    Where {
+        #[arg(required = true, num_args = 1..)]
+        words: Vec<String>,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// Every `dit-map` entry with its verdict: holds, unconfirmed, stale,
+    /// broken. Exits non-zero when an entry is broken or a map cannot be
+    /// read — stale is a prompt to re-read, not a failure.
+    Check,
+    /// Path literals in the code matched against the registered specs:
+    /// orphan calls no spec describes, and operations called but proven
+    /// nowhere. A heuristic over literals — a path built at runtime from
+    /// variables is not seen.
+    Api {
+        /// Every call, including those proven somewhere.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Maps of intent (`dit-map` fences).
+    Map {
+        #[command(subcommand)]
+        cmd: MapCmd,
+    },
+    /// Opt in to refreshing the map in the background after every commit,
+    /// merge, checkout and rebase — so the first question after a pull does
+    /// not wait for the parse.
+    Hook {
+        #[command(subcommand)]
+        cmd: HookCmd,
+    },
+    /// Bring the map up to HEAD and say what changed.
+    Refresh {
+        /// Read every file again, not only those that changed.
+        #[arg(long)]
+        full: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum HookCmd {
+    /// Add the background refresh to this repository's git hooks.
+    Install,
+    /// Take it back out.
+    Uninstall,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum MapCmd {
+    /// You read the map against the code and it still holds: pin every root
+    /// it names to HEAD, in one commit.
+    Confirm { map: String },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum FlowCmd {
+    /// Every flow with its member count.
+    List,
+    /// One flow, stage by stage: the text form of the diagram. `all`
+    /// renders the union of every flow.
+    Show { name: String },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum MorseCmd {
+    /// The registered specs and what each one describes.
+    Specs,
+    /// One spec's operations — the catalogue a scenario draws from.
+    Operations {
+        /// The spec id, as `specs:` in .dit/config.yaml registers it.
+        spec: String,
+    },
+    /// Every scenario with its verdict: fresh, stale, broken, unreadable.
+    /// Exits non-zero when anything is broken or unreadable — stale is a
+    /// fact about the world, not a failure, so it does not fail the check.
+    Check,
+    /// Fire one scenario against a live environment. This is one of the two
+    /// things in DIT that sends a request, and it only ever sends to a host
+    /// this machine allows (§20.5).
+    Run {
+        scenario: String,
+        /// The environment to use, overriding the fence's own `env:`.
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Run a scenario and, only if every step passes, move its `commit:` pin
+    /// to where the spec stands now and record `proven.<env>` in the fence —
+    /// "proven to work at this commit, on this environment" (ADR 0024). Needs
+    /// a live environment, so it cannot run in CI; CI runs `check`, which
+    /// only reads.
+    Sync {
+        scenario: String,
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Fire one operation from a spec, without a scenario — the terminal twin
+    /// of the Send control (ADR 0023). The method and path come from the
+    /// spec, the server from the spec or the environment, and the host must
+    /// be allowed on this machine. Prints the response here; nothing is
+    /// written.
+    Send {
+        /// `<spec>/<operationId>`, e.g. `party/getParty`.
+        operation: String,
+        #[arg(long)]
+        env: Option<String>,
+        /// A path parameter, `name=value` — fills `{name}` in the spec's path.
+        #[arg(long = "param", value_name = "NAME=VALUE")]
+        params: Vec<String>,
+        #[arg(long = "query", value_name = "NAME=VALUE")]
+        query: Vec<String>,
+        /// `Name: value`. Use `{{name}}` for anything secret.
+        #[arg(long = "header", value_name = "NAME: VALUE")]
+        headers: Vec<String>,
+        /// A JSON request body.
+        #[arg(long)]
+        body: Option<String>,
+        /// The status to expect. Without one, any response counts as sent.
+        #[arg(long)]
+        status: Option<u16>,
+    },
+    /// Trust a host on this machine. Written to `.dit/morse.local.yaml`,
+    /// which is gitignored: a scenario arriving in a pull request cannot
+    /// bring its own permission with it. With no host, lists what is
+    /// allowed.
+    Allow { host: Option<String> },
+    /// Convert a curl command, a Postman collection or a Postman environment
+    /// (ADR 0027). Addresses become a spec's server, credentials become
+    /// `{{variables}}`, and scripts are dropped — each listed as it goes.
+    Import {
+        #[command(subcommand)]
+        what: MorseImport,
+    },
+    /// Change this machine's environments in `.dit/morse.local.yaml`. The
+    /// allowlist is not one of them — that is `dit morse allow`.
+    Env {
+        #[command(subcommand)]
+        what: MorseEnv,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum WorkspaceCmd {
+    /// Every registered workspace; `*` marks the default.
+    List,
+    /// The workspace a command here would act on — what an agent checks
+    /// before it writes.
+    Current,
+    /// Make a new workspace by name, under ~/Documents/DIT unless `--at`.
+    New {
+        name: String,
+        #[arg(long)]
+        at: Option<std::path::PathBuf>,
+    },
+    /// Register a folder already on this machine.
+    Add {
+        path: std::path::PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Take a workspace off the list. Its files are not touched.
+    Remove { name: String },
+    /// Make a workspace the default — what `dit ui` opens first.
+    Use { name: String },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum MorseImport {
+    /// One curl command, as a scenario of one step.
+    Curl {
+        /// The command, from `curl` on — quote it, or pass it after `--`.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+        /// The document the scenario goes in.
+        #[arg(long)]
+        doc: String,
+        /// What the scenario is called.
+        #[arg(long, default_value = "imported")]
+        scenario: String,
+        /// The spec a host nothing names goes to.
+        #[arg(long)]
+        spec: Option<String>,
+        /// Show what would be written, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// A Postman collection (v2.1): one scenario per folder.
+    Postman {
+        file: std::path::PathBuf,
+        #[arg(long)]
+        doc: String,
+        /// The spec `{{baseUrl}}` stands for.
+        #[arg(long)]
+        spec: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// A Postman environment, into this machine's local file only.
+    PostmanEnv { file: std::path::PathBuf },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum MorseEnv {
+    /// Create or change an environment. A value given here lands in your
+    /// shell history — for secrets, prefer `dit ui` or editing the file.
+    Set {
+        name: String,
+        /// The server this environment sends to; `--server ''` clears it.
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long = "var", value_name = "NAME=VALUE")]
+        vars: Vec<String>,
+        #[arg(long = "unset", value_name = "NAME")]
+        unset: Vec<String>,
+    },
+    /// Remove an environment and its values.
+    Rm { name: String },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Issue {
+    /// Create an issue.
+    New {
+        /// The title; multiple words are joined into one line.
+        title: Vec<String>,
+        #[arg(short, long, default_value = "task")]
+        kind: Kind,
+        #[arg(short, long)]
+        status: Option<String>,
+        #[arg(short = 'P', long)]
+        priority: Option<Pri>,
+        #[arg(short = 'a', long)]
+        assignee: Vec<String>,
+        #[arg(short, long)]
+        label: Vec<String>,
+        #[arg(long)]
+        estimate: Option<u32>,
+        #[arg(long)]
+        body: Option<String>,
+        /// Seed the body from `.dit/templates/<name>.md` instead of `--body`.
+        #[arg(long)]
+        template: Option<String>,
+        /// The lane this issue is born into (ADR 0015).
+        #[arg(long)]
+        lane: Option<String>,
+        /// The flow(s) this issue joins at birth (ADR 0019).
+        #[arg(long = "flow")]
+        flows: Vec<String>,
+    },
+    /// Show one issue: fields, body, comments, field history.
+    Show { reference: String },
+    /// Change fields, e.g. `dit issue set 01K3MA1 status=done labels=a,b`.
+    Set {
+        reference: String,
+        /// field=value pairs; list fields take comma-separated values.
+        fields: Vec<String>,
+        /// Write a status the workflow does not declare (ADR 0015's escape).
+        #[arg(long)]
+        force: bool,
+    },
+    /// Add a comment, a reply with `--reply <comment ref>`, or an evidence
+    /// report drafted from a template with `--template <name>`.
+    Comment {
+        reference: String,
+        /// The comment text; multiple words are joined into one paragraph.
+        text: Vec<String>,
+        /// The parent comment this replies to: its id or 7-char short form.
+        #[arg(long)]
+        reply: Option<String>,
+        /// Seed the comment from `.dit/templates/<name>.md`, edit it in
+        /// $EDITOR, and post the result (refused if left untouched).
+        #[arg(long)]
+        template: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Kind {
+    Task,
+    Bug,
+    Story,
+    Spike,
+    Chore,
+}
+
+impl From<Kind> for IssueKind {
+    fn from(k: Kind) -> IssueKind {
+        match k {
+            Kind::Task => IssueKind::Task,
+            Kind::Bug => IssueKind::Bug,
+            Kind::Story => IssueKind::Story,
+            Kind::Spike => IssueKind::Spike,
+            Kind::Chore => IssueKind::Chore,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Pri {
+    P0,
+    P1,
+    P2,
+    P3,
+    P4,
+}
+
+impl From<Pri> for Priority {
+    fn from(p: Pri) -> Priority {
+        match p {
+            Pri::P0 => Priority::P0,
+            Pri::P1 => Priority::P1,
+            Pri::P2 => Priority::P2,
+            Pri::P3 => Priority::P3,
+            Pri::P4 => Priority::P4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Mode {
+    All,
+    State,
+    Events,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Templates {
+    /// Print the template names `issue new --template` accepts.
+    List,
+    /// Open a template in $EDITOR.
+    Edit { name: String },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Docs {
+    /// The kinds of document a page can be made from: PRD, FSD, business
+    /// flow and the rest (ADR 0031), plus the workspace's own.
+    Templates,
+    /// Make a page from a document template, placed by its stage:
+    /// `dit docs new prd "Checkout v2"` writes docs/business/checkout-v2.md.
+    New {
+        /// The template id, as `dit docs templates` lists it.
+        kind: String,
+        /// The page's title; its file name is made from it.
+        #[arg(required = true, trailing_var_arg = true)]
+        title: Vec<String>,
+    },
+    /// Regenerate `issues/README.md`, the human-browsable issue index.
+    Build {
+        /// Build the issue index README (the one target, named for the ones
+        /// that follow).
+        #[arg(long)]
+        index: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum LayoutArg {
+    Root,
+    Dotdir,
+}
+
+impl From<LayoutArg> for DataLayout {
+    fn from(l: LayoutArg) -> DataLayout {
+        match l {
+            LayoutArg::Root => DataLayout::Root,
+            LayoutArg::Dotdir => DataLayout::DotDir,
+        }
+    }
+}

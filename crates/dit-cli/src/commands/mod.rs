@@ -1,0 +1,70 @@
+//! One module per context, each holding the commands for it: `issues`,
+//! `docs`, `coordination` (lanes, claims, readiness, sync), `flow`, `morse`,
+//! `code`, `ai`, `workspace` (making, adding and serving workspaces) and
+//! `maintenance` (doctor, reindex, numbering, upgrades). The helpers here
+//! are what every command shares: finding and opening the workspace, and
+//! who the writer is.
+
+use dit_core::{Dit, DitError, IssueId};
+
+pub(crate) mod ai;
+pub(crate) mod code;
+pub(crate) mod coordination;
+pub(crate) mod docs;
+pub(crate) mod flow;
+pub(crate) mod issues;
+pub(crate) mod maintenance;
+pub(crate) mod morse;
+pub(crate) mod workspace;
+
+/// The workspace `--workspace` or `DIT_WORKSPACE` named, resolved once at
+/// start; every command that opens "the workspace" opens this, else the
+/// current directory.
+pub(crate) static NAMED_WORKSPACE: std::sync::OnceLock<std::path::PathBuf> =
+    std::sync::OnceLock::new();
+
+/// Where the workspace a command acts on lives.
+pub(crate) fn workspace_dir() -> Result<std::path::PathBuf, DitError> {
+    match NAMED_WORKSPACE.get() {
+        Some(path) => Ok(path.clone()),
+        None => Ok(std::env::current_dir()?),
+    }
+}
+
+pub(crate) fn registry() -> Result<dit_core::Registry, DitError> {
+    let dir = dit_core::config_dir().ok_or_else(|| {
+        DitError::Refuse("there is no home folder to keep the workspace list in".into())
+    })?;
+    dit_core::Registry::load(&dir)
+}
+
+pub(crate) fn open() -> Result<Dit, DitError> {
+    Dit::open(&workspace_dir()?)
+}
+
+/// Refuse a workspace-only command outside a workspace — before `open`,
+/// which would leave a `.dit-cache/` behind in a repository that is not one.
+pub(crate) fn ensure_workspace() -> Result<(), DitError> {
+    let cwd = workspace_dir()?;
+    if Dit::is_workspace(&cwd)? {
+        Ok(())
+    } else {
+        Err(Dit::not_a_workspace())
+    }
+}
+
+/// The alias writes are attributed to: what the user said, else what this
+/// clone saved (the settings panel's `me`), else the machine's `$USER`.
+pub(crate) fn me_for(dit: &Dit, explicit: Option<&str>) -> String {
+    explicit
+        .map(str::to_owned)
+        .or_else(|| dit.me())
+        .or_else(|| std::env::var("USER").ok())
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+/// Resolve a reference to exactly one issue (ADR 0018): full id, short ref
+/// or `#N`, with ambiguity rejected naming the candidates.
+pub(crate) fn resolve(dit: &Dit, reference: &str) -> Result<IssueId, DitError> {
+    dit.resolve(reference)
+}

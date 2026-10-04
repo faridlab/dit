@@ -163,7 +163,7 @@ documents, so each one is either enforced or corrected.
 
 | Written rule | Reality on 2026-10-04 | Action |
 | --- | --- | --- |
-| `clippy::cognitive_complexity = warn` (§5.4) | Not in the `Cargo.toml` lints | Done (phase 1): in the workspace lints; four functions split, the CLI dispatcher allowed with a reason until W3 |
+| `clippy::cognitive_complexity = warn` (§5.4) | Not in the `Cargo.toml` lints | Done (phase 1): in the workspace lints; four functions split. The CLI dispatcher's allowance went with W3, when every command moved into its own function |
 | `test_forbidden_synonyms` guards the glossary (§5.3) | The test does not exist | Done (phase 1): `forbidden_synonyms_never_ship` in `tests/conventions.rs`; it found "ticket" in three issue templates |
 | Public `dit-core` functions carry a doc comment (§5.4) | 13 of 149 do not | Done (phase 1): all documented, held by `every_public_function_in_dit_core_is_documented`. Not `missing_docs`: it also fires on the ~900 `dit-model` items `dit-core` re-exports |
 | Binaries use `anyhow` (§5.2) | `dit-cli` uses `DitError`, not `anyhow` | Correct the document — the current choice is better (an exit code per kind of error) |

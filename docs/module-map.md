@@ -30,7 +30,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | Morse: scenarios and specs | `crates/dit-model/src/morse.rs`, `dit-parse/src/morse.rs` | `dit-core/src/morse/` (`mod.rs` reads and reindexes, `plan.rs`, `run.rs`, `edit.rs`, `env.rs`, `import.rs`); sending lives only in `dit-morse` (I11) |
 | Morse: sending requests, environments | `crates/dit-morse/src/` (`run.rs`, `template.rs`, `local.rs`) | — |
 | The code map | `crates/dit-code/src/` (extraction per language) | `dit-core/src/code.rs`, `dit-model/src/code.rs` |
-| A CLI command | `crates/dit-cli/src/main.rs` | `dit-cli/tests/cli.rs` |
+| A CLI command | `crates/dit-cli/src/cli.rs` (its arguments and help), then `commands/<context>.rs` (what it does) | `output.rs` for printing several commands share; `dit-cli/tests/cli.rs` |
 | `dit upgrade` | `crates/dit-cli/src/upgrade.rs` | — |
 | An HTTP endpoint | `crates/dit-server/src/routes.rs` | `dit-server/src/dto.rs` (wire types → TypeScript via `ts-rs`), `dit-server/tests/api.rs` |
 | The token, `Host` check or CSP | `crates/dit-server/src/security.rs` | `dit-server/tests/security.rs` — test-first is mandatory here |
