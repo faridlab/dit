@@ -19,7 +19,7 @@
 
 <!-- The decision artifact this spike produces, as one of a small set of
      named outcomes ("drop the feature / ship it as an upload-and-list /
-     write implementation tickets for a generator"). The spike is done when
+     write implementation issues for a generator"). The spike is done when
      one outcome is recommended with evidence, not when time runs out. -->
 
 ## Timebox
@@ -29,7 +29,7 @@
 ## Do not
 
 <!-- What the spike must not do: no implementation, no migrations, nothing
-     a downstream ticket would have to redo. The point is to decide, not to
+     a downstream issue would have to redo. The point is to decide, not to
      build. -->
 
 ## Findings

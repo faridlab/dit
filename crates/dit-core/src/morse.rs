@@ -59,6 +59,7 @@ pub enum ScenarioHealth {
 }
 
 impl ScenarioHealth {
+    /// The one-word name of this state, as screens and the CLI show it.
     pub fn label(&self) -> &'static str {
         match self {
             ScenarioHealth::Fresh => "fresh",

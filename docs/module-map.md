@@ -59,6 +59,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | --- | --- |
 | The eleven invariants | `tests/invariants.rs` |
 | Dependency direction | `tests/architecture.rs` |
+| Conventions: glossary words, doc comments in `dit-core` | `tests/conventions.rs` |
 | A crate's behaviour | `crates/<crate>/tests/` (real git repositories in tempdirs, no mocks) |
 | The CLI end to end | `crates/dit-cli/tests/cli.rs` (runs the real binary with its own config directory) |
 | The HTTP API | `crates/dit-server/tests/api.rs`, `hub.rs`, `security.rs` |

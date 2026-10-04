@@ -82,6 +82,7 @@ pub struct ApiReport {
 }
 
 impl ApiReport {
+    /// Calls whose path matches no operation in any registered spec.
     pub fn orphans(&self) -> impl Iterator<Item = &ApiCall> {
         self.calls.iter().filter(|c| c.operations.is_empty())
     }

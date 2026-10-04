@@ -131,10 +131,12 @@ impl Registry {
         Ok(registry)
     }
 
+    /// Every registered workspace, in the order they were added.
     pub fn workspaces(&self) -> &[WorkspaceEntry] {
         &self.workspaces
     }
 
+    /// The workspace registered under `name`.
     pub fn get(&self, name: &str) -> Option<&WorkspaceEntry> {
         self.workspaces.iter().find(|w| w.name == name)
     }
@@ -247,6 +249,8 @@ impl Registry {
         self.save()
     }
 
+    /// Marks `name` as the default workspace and saves the list. A name
+    /// that is not registered is `Missing`.
     pub fn set_default(&mut self, name: &str) -> Result<(), DitError> {
         if self.get(name).is_none() {
             return Err(DitError::Missing(format!("workspace `{name}`")));

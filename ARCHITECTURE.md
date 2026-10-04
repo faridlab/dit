@@ -251,15 +251,15 @@ Code uses the glossary terms **exactly**. Synonyms are forbidden because they si
 | `source of truth` / `index` | database, storage, repo (ambiguous with git repo) |
 | `workspace` | project, instance |
 
-*Check:* `test_forbidden_synonyms` — greps for forbidden identifiers in `crates/`.
+*Check:* `forbidden_synonyms_never_ship` in `tests/conventions.rs` scans `crates/` and `apps/web/src` for the synonyms that have no second meaning here (ticket, slug_id, audit_log). The rest — task, history, project, index — each have a legitimate meaning in this codebase (a background task, git history, a project document, the SQLite index), so review holds those.
 
 ### 5.4 Length & shape
 
 There is no rigid line limit. What is enforced:
 
 - `rustfmt` defaults, no custom configuration. Arguing about formatting is a waste.
-- `clippy::cognitive_complexity` = warn. The warning gets read, not automatically fixed.
-- Public functions in `dit-core` must have a doc comment that names the **invariant** they protect, rather than restating their parameter names.
+- `clippy::cognitive_complexity` = warn, which CI's `-D warnings` makes an error. The warning gets read, not automatically fixed: split the function, or `#[allow]` it with a `reason` that says why it cannot be split yet.
+- Public functions in `dit-core` must have a doc comment that names the **invariant** they protect, rather than restating their parameter names. *Check:* `every_public_function_in_dit_core_is_documented` in `tests/conventions.rs`.
 
 ### 5.5 Dependencies
 

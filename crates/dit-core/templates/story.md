@@ -17,7 +17,7 @@
 
 <!-- Numbered rules, one per line, each testable on its own. Cover the
      edges that matter: visibility, ordering, who may write, what is
-     derived-at-write-time vs read-time (and why). If another ticket raises
+     derived-at-write-time vs read-time (and why). If another issue raises
      or consumes part of this contract, reference it by number. -->
 
 ## Why on X, rather than derived from Y

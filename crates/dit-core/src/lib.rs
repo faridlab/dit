@@ -612,6 +612,7 @@ impl Dit {
         &self.workflow
     }
 
+    /// This workspace's `.dit/config.yaml`, as loaded when it was opened.
     pub fn config(&self) -> &Config {
         &self.config
     }
@@ -2255,6 +2256,8 @@ impl<'a> Transaction<'a> {
         Ok(())
     }
 
+    /// Stage a field patch on an issue. A status the workflow does not
+    /// know is refused; [`Transaction::set_fields_opts`] can force it.
     pub fn set_fields(&mut self, id: &IssueId, patch: FieldPatch) -> Result<(), DitError> {
         self.set_fields_opts(id, patch, false)
     }
@@ -2339,6 +2342,8 @@ impl<'a> Transaction<'a> {
         }
     }
 
+    /// Stage a comment on an issue, written as `alias` and optionally in
+    /// reply to another comment. Returns the new comment's id.
     pub fn comment(
         &mut self,
         id: &IssueId,

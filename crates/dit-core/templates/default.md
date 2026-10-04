@@ -10,7 +10,7 @@
 
 <!-- What the codebase actually holds right now. A small table works well:
      | Thing | Where | What it is |
-     If inspection corrects the request's premise, say so here — a ticket is
+     If inspection corrects the request's premise, say so here — an issue is
      allowed to correct its own request. Skip this section only when the
      Summary already carries the pointers. -->
 
@@ -45,5 +45,5 @@
 
 ## Do not
 
-<!-- The scope fence: adjacent work this ticket deliberately avoids, and
+<!-- The scope fence: adjacent work this issue deliberately avoids, and
      where that work goes instead (a follow-up issue number when known). -->

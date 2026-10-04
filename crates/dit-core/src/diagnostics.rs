@@ -20,6 +20,7 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    /// A check that passed.
     pub fn ok(code: &'static str, message: impl Into<String>) -> Diagnostic {
         Diagnostic {
             level: DiagnosticLevel::Ok,
@@ -28,6 +29,7 @@ impl Diagnostic {
         }
     }
 
+    /// A finding worth acting on that leaves the workspace usable.
     pub fn warn(code: &'static str, message: impl Into<String>) -> Diagnostic {
         Diagnostic {
             level: DiagnosticLevel::Warn,
@@ -36,6 +38,7 @@ impl Diagnostic {
         }
     }
 
+    /// A finding that breaks the workspace until it is fixed.
     pub fn error(code: &'static str, message: impl Into<String>) -> Diagnostic {
         Diagnostic {
             level: DiagnosticLevel::Error,

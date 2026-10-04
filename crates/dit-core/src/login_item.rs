@@ -30,10 +30,12 @@ impl LoginItem {
         }
     }
 
+    /// Where the agent's plist lives, whether or not it exists yet.
     pub fn file(&self) -> &Path {
         &self.file
     }
 
+    /// Whether the app starts at login: the plist is there.
     pub fn is_enabled(&self) -> bool {
         self.file.is_file()
     }
