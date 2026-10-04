@@ -53,3 +53,29 @@ reaches the constant GitHub address the updater already uses.
 `dit upgrade --check` is pinned on its answer for a newer, same, older and
 unparseable release tag. The app's tests pin the status line, the version item and which
 update action applies. The update itself is verified by hand on macOS.
+
+**Found at the first real update (0.15.0 → 0.16.0):** Homebrew installed the new
+version but left the old app running, and nothing reopened it. Homebrew walks its
+own ancestry and refuses to quit an app it is running inside —
+
+```
+# /opt/homebrew/Library/Homebrew/cask/artifact/abstract_uninstall.rb
+if hosting_brew?(bundle_id)
+  opoo "Skipping quitting application '#{bundle_id}' as `brew` is running inside it."
+```
+
+— and it reopens only an app it quit (`bundle_ids_to_reopen << bundle_id if upgrade
+&& quit_succeeded`). Started as the app's child, `brew` did neither. The app now
+starts it detached — a subshell backgrounds it and exits, so its ancestry runs to
+launchd without passing through the app:
+
+```
+$ /bin/sh -c '( sleep 4 & )'; ps -Ao pid,ppid,command | grep "[s]leep 4"
+30755     1 sleep 4
+```
+
+The quit itself was never the problem: `osascript -e 'tell application id
+"dev.dit.tray" to quit'` quits the running app at once. Homebrew's output and exit
+status go to `~/Library/Logs/DIT/`, the one way a detached process reports back; the
+menu says how it ended if the app is still running when it does.
+

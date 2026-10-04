@@ -302,6 +302,11 @@ fn update_item(update: &UpdateState) -> (String, &'static str, bool) {
         UpdateState::Available(v) => (format!("Update to v{v}…"), "update", true),
         UpdateState::Checking => ("Checking for updates…".into(), "checking", false),
         UpdateState::Updating(v) => (format!("Updating to v{v}…"), "updating", false),
+        UpdateState::Installed(v) => (
+            format!("v{v} is installed — quit DIT and open it again"),
+            "installed",
+            false,
+        ),
         UpdateState::Failed(why) => (format!("Update failed: {why}"), "check-update", true),
         UpdateState::Current | UpdateState::Unknown => {
             ("Check for Updates".into(), "check-update", true)
@@ -482,6 +487,13 @@ mod tests {
         assert_eq!(update_item(&UpdateState::Current).1, "check-update");
         assert!(!update_item(&UpdateState::Checking).2);
         assert!(!update_item(&UpdateState::Updating("0.15.0".into())).2);
+        let installed = update_item(&UpdateState::Installed("0.16.0".into()));
+        assert!(
+            installed.0.contains("quit DIT and open it again"),
+            "{}",
+            installed.0
+        );
+        assert!(!installed.2, "nothing to click: the app must be restarted");
         assert_eq!(
             update_item(&UpdateState::Failed("x".into())).1,
             "check-update"
