@@ -2342,9 +2342,12 @@ impl Dit {
     // Agent onboarding (ADR 0021) — generated from the binary, never parsed back:
     pub fn agent_spec(&self) -> String;                       // what `dit ai spec` prints — incl. every committed CLAUDE.md/AGENTS.md here and in linked repos
     pub fn agent_topic(&self, topic: &str) -> Option<String>; // `dit ai spec <issues|flow|morse>` — one subject in depth
-    // `dit ai init` / `dit ai add` refuse outside a workspace (no `.dit/config.yaml`) and name
-    // `dit init`; `dit init --ai` creates the workspace, then installs the guide. The pointer a
-    // tool file gets carries the four rules whose breach costs someone else their work.
+    // `dit ai add` refuses outside a workspace (no `.dit/config.yaml`) and names `dit init`;
+    // `dit init --ai` creates the workspace, then installs the guide. The pointer a tool file
+    // gets carries the four rules whose breach costs someone else their work. `dit ai init` in
+    // a code repository that is not a workspace points it at the named or default workspace
+    // instead (ADR 0034): a marked block in the personal `CLAUDE.local.md`, never committed.
+    pub fn point_code_repo(&self, code: &Path, name: &str) -> Result<CodeRepoPointer>;
     // Readiness with proof applied (ADR 0024): held back until the seam is proven.
     pub fn unproven(&self, lane: Option<&str>) -> Result<Vec<ReadyIssue>>;
     pub fn write_agent_docs(&self, opts: &AgentDocOptions) -> Result<AgentDocReport>;

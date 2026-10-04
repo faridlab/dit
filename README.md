@@ -102,7 +102,7 @@ finish, never a corrupt file.
 | **Code** | `dit code users <file\|symbol>` | Who imports it — in any git repository, no setup ([docs/code-map.md](docs/code-map.md)). |
 |  | `dit code uses \| path \| where \| hubs \| explain` | What it depends on, how two files connect, which files answer a question. |
 | **UI** | `dit ui [--all]` | Serve this workspace — or, with `--all`, every workspace on this machine — to the browser. |
-| **AI agents** | `dit ai init`, `dit ai spec [topic]` | Write the agent guide into a workspace; print it, or one topic of it. |
+| **AI agents** | `dit ai init`, `dit ai spec [topic]` | Write the agent guide into a workspace, or point a code repository's agents at one (`dit -W <name> ai init`); print the guide, or one topic of it. |
 | **Install** | `dit upgrade [--check]` | Update a binary installed by the script; a Homebrew install updates with `brew upgrade --cask dit`. |
 
 `dit ui` serves on 127.0.0.1, authenticates with a per-session token it

@@ -59,6 +59,7 @@ edited to change its decision; a new record supersedes it. Start a new one from
 | [0021](0021-dit-ai-one-canonical-agent-document.md) | One canonical agent document, thin pointers, the spec printed by the binary |
 | [0025](0025-code-map-derived-graph-and-pinned-intent.md) | The import graph is derived into the index; the intent behind it is authored |
 | [0033](0033-issue-relations-backlinks-and-the-dependency-graph.md) | Issue relations: indexed backlinks, a neighbourhood, and a dependency graph agents can walk |
+| [0034](0034-pointing-a-code-repository-at-its-workspace.md) | `dit -W <name> ai init` in a code repository points its agents at the workspace, in the personal `CLAUDE.local.md` |
 
 ## Delivery, installing and the UI
 
