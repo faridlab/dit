@@ -10,7 +10,7 @@
 //! Nothing here is executed or fetched by DIT. The document tells a human or
 //! an agent what to run; DIT never runs it (I7).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dit_store::atomic;
 
@@ -24,6 +24,15 @@ const SPEC_START: &str = "<!-- dit:agent-spec -->";
 const SPEC_END: &str = "<!-- /dit:agent-spec -->";
 const POINTER_START: &str = "<!-- dit:agent-pointer -->";
 const POINTER_END: &str = "<!-- /dit:agent-pointer -->";
+/// The pointer a code repository gets to the workspace that tracks it
+/// (ADR 0034), in the person's own agent file.
+const WORKSPACE_POINTER_START: &str = "<!-- dit:workspace-pointer -->";
+const WORKSPACE_POINTER_END: &str = "<!-- /dit:workspace-pointer -->";
+/// The file Claude Code loads beside `CLAUDE.md` and that, by its
+/// convention, stays out of git: which workspace tracks a person's work is
+/// their own setup, never the team's file.
+pub const PERSONAL_AGENT_FILE: &str = "CLAUDE.local.md";
+
 /// The block ADR 0021 absorbs. Recognised so an older workspace upgrades
 /// instead of carrying two overlapping sections.
 const LEGACY_START: &str = "<!-- dit:workflow-protocol -->";
@@ -117,6 +126,44 @@ fn remove_marked_block(existing: &str, start: &str, end: &str) -> Option<String>
     out.push_str(&existing[..a]);
     out.push_str(existing[b + end.len()..].trim_start_matches('\n'));
     Some(out)
+}
+
+/// What pointing a code repository at a workspace did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeRepoPointer {
+    /// The personal agent file that carries the pointer.
+    pub file: PathBuf,
+    /// False on a second, identical run.
+    pub changed: bool,
+    /// Whether git ignores the file — when it does not, the pointer could
+    /// reach the team's history, and the caller should say so.
+    pub ignored: bool,
+}
+
+/// The block a code repository's personal agent file gets: which workspace
+/// tracks this code, where its guide is, and the handful of commands that
+/// matter from a repository that is not the workspace itself.
+fn workspace_pointer_body(name: &str, root: &Path) -> String {
+    let root = root.display();
+    format!(
+        "## Issues for this code live in the DIT workspace `{name}`\n\
+         \n\
+         This repository holds code; its project management — issues, flows, API scenarios —\n\
+         is the DIT workspace `{name}`, at `{root}` on this machine. Before the first `dit`\n\
+         command of a session, read its guide: `dit -W {name} ai spec` prints it (it is also\n\
+         `{root}/{AGENT_DOC_PATH}`), and `dit -W {name} ai spec <topic>` goes deeper.\n\
+         \n\
+         - Run every `dit` command with `-W {name}`, or `export DIT_WORKSPACE={name}` once.\n\
+         - **Find before you create:** `dit -W {name} list '~ \"<words>\"'`.\n\
+         - **Read an issue's relations before changing it:** `dit -W {name} issue show '#<n>'`,\n\
+         \x20 `dit -W {name} issue related '#<n>'`.\n\
+         - **Track the work as you go**, as the guide says: claim it, move it to `in_progress`,\n\
+         \x20 `review` while a gate is pending, `done` only with evidence in a comment.\n\
+         - `dit code …` needs no `-W`: run here, it maps this repository.\n\
+         \n\
+         _Written by DIT {version}; `dit -W {name} ai init` run here refreshes it._",
+        version = env!("CARGO_PKG_VERSION"),
+    )
 }
 
 /// The pointer every agent file gets: short enough that it costs an agent
@@ -254,6 +301,11 @@ One machine can hold several DIT workspaces. Before writing anything, run
 another one without changing directory, name it: `dit --workspace <name> …` (or `-W`), or
 set `DIT_WORKSPACE=<name>` for the whole session. With neither, the repository the current
 directory is in decides. `dit workspace list` shows the workspaces on this machine.
+
+When the issues for a code repository live in a separate workspace, `dit -W <name> ai init`
+run inside the code repository tells its agents so: it writes a short block to that
+repository's `CLAUDE.local.md` — personal, never committed — naming the workspace and
+pointing at this guide.
 
 ## Rules that carry consequences
 
@@ -989,6 +1041,46 @@ impl Dit {
             }
         }
         out
+    }
+
+    /// Point a code repository's agents at this workspace (ADR 0034): a
+    /// marked block in its personal `CLAUDE.local.md` naming the workspace,
+    /// its guide and the commands to use from there. Everything else in the
+    /// file stays as it was; nothing is committed — the repository is the
+    /// person's code, not DIT's. A repository that is itself a workspace is
+    /// refused: `dit ai init` there installs the guide instead.
+    pub fn point_code_repo(&self, code: &Path, name: &str) -> Result<CodeRepoPointer, DitError> {
+        let repo = dit_vcs::Repo::open(code)?;
+        let root = repo.root().to_path_buf();
+        let same_repo =
+            std::fs::canonicalize(&root).ok() == std::fs::canonicalize(self.root()).ok();
+        if same_repo || Dit::is_workspace(&root)? {
+            return Err(DitError::Refuse(format!(
+                "{} is a DIT workspace itself — run `dit ai init` there to install its guide",
+                root.display()
+            )));
+        }
+        let file = root.join(PERSONAL_AGENT_FILE);
+        let existing = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let updated = upsert_marked_block(
+            &existing,
+            WORKSPACE_POINTER_START,
+            WORKSPACE_POINTER_END,
+            &workspace_pointer_body(name, self.root()),
+        );
+        let changed = updated != existing;
+        if changed {
+            dit_store::atomic::write(&file, &updated)?;
+        }
+        Ok(CodeRepoPointer {
+            ignored: repo.is_ignored(PERSONAL_AGENT_FILE)?,
+            file,
+            changed,
+        })
     }
 
     /// Install the agent document and point every agent file at it (ADR

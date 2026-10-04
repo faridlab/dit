@@ -1,6 +1,6 @@
 //! The agent guide (ADR 0021): one canonical document and the pointers to it.
 
-use dit_core::Dit;
+use dit_core::{Dit, DitError};
 use dit_vcs::Repo;
 
 use crate::{ai_workspace, workspace};
@@ -303,4 +303,68 @@ fn the_agent_spec_teaches_finding_issues_and_walking_their_relations() {
             "the issues topic answers `{question}`"
         );
     }
+}
+
+/// A code repository that is not a workspace gets a pointer to the
+/// workspace that tracks it (ADR 0034): in the personal CLAUDE.local.md,
+/// beside whatever the person wrote, never committed.
+#[test]
+fn a_code_repository_is_pointed_at_its_workspace_without_a_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let dit = workspace(&ws);
+    let code = tmp.path().join("code");
+    std::fs::create_dir_all(&code).unwrap();
+    let repo = dit_vcs::Repo::init(&code).unwrap();
+    repo.set_identity("Dev", "dev@example.com").unwrap();
+    std::fs::write(code.join("README.md"), "# code\n").unwrap();
+    repo.add("README.md").unwrap();
+    repo.commit("start").unwrap();
+    std::fs::write(code.join("CLAUDE.local.md"), "# Mine\n\nKeep this.\n").unwrap();
+    let head = repo.head().unwrap();
+
+    let report = dit.point_code_repo(&code, "acme").unwrap();
+    assert!(report.changed);
+    assert!(
+        !report.ignored,
+        "nothing ignores it yet, and the report says so"
+    );
+    assert_eq!(
+        report.file,
+        std::fs::canonicalize(&code)
+            .unwrap()
+            .join("CLAUDE.local.md")
+    );
+    let text = std::fs::read_to_string(&report.file).unwrap();
+    assert!(
+        text.starts_with("# Mine\n\nKeep this.\n"),
+        "the person's text stays first: {text}"
+    );
+    for needle in [
+        "`acme`",
+        "dit -W acme ai spec",
+        "DIT_WORKSPACE=acme",
+        "dit -W acme list",
+    ] {
+        assert!(
+            text.contains(needle),
+            "the pointer names `{needle}`: {text}"
+        );
+    }
+
+    let again = dit.point_code_repo(&code, "acme").unwrap();
+    assert!(!again.changed, "a second run is a no-op");
+    assert_eq!(std::fs::read_to_string(&again.file).unwrap(), text);
+
+    std::fs::write(code.join(".gitignore"), "CLAUDE.local.md\n").unwrap();
+    assert!(dit.point_code_repo(&code, "acme").unwrap().ignored);
+    assert_eq!(
+        repo.head().unwrap(),
+        head,
+        "nothing is committed in someone's code repo"
+    );
+
+    let refused = dit.point_code_repo(&ws, "acme");
+    assert!(matches!(refused, Err(DitError::Refuse(_))), "{refused:?}");
 }

@@ -65,7 +65,10 @@ pub use error::DitError;
 // Types from below the facade that appear in its signatures. Callers
 // construct arguments out of these, so they must be reachable without a
 // second dependency — the facade is the only crate delivery names.
-pub use agent::{AgentDocOptions, AgentDocReport, AGENT_DOC_PATH, AGENT_TOPICS};
+pub use agent::{
+    AgentDocOptions, AgentDocReport, CodeRepoPointer, AGENT_DOC_PATH, AGENT_TOPICS,
+    PERSONAL_AGENT_FILE,
+};
 pub use attachment::{AttachTarget, Attached, AttachmentBytes};
 pub use dit_index::{IndexedIssue, IndexedRelease, WorkspaceComment};
 pub use dit_model::{
