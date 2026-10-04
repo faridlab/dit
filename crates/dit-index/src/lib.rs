@@ -36,6 +36,7 @@ mod flows;
 mod issues;
 mod links;
 mod morse;
+mod relations;
 mod releases;
 mod schema;
 mod state;
@@ -49,6 +50,7 @@ pub use flows::StoredFlowShape;
 pub use issues::{IndexedIssue, DEFAULT_LIMIT};
 pub use links::StoredLink;
 pub use morse::{StoredMorseProof, StoredMorseRun, StoredMorseScenario, StoredMorseSpec};
+pub use relations::DependencyEdge;
 pub use releases::IndexedRelease;
 
 #[derive(Debug, thiserror::Error)]

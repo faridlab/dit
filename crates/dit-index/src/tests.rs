@@ -1,8 +1,8 @@
 //! The index's own tests: every table round-trips what the read path needs.
 
 use dit_model::{
-    Comment, DayCount, EventSource, FieldEvent, Issue, IssueId, IssueKind, LinkSource, Priority,
-    Release, ReleaseStatus,
+    Comment, DayCount, DependencyKind, EventSource, FieldEvent, Issue, IssueId, IssueKind,
+    LinkSource, Priority, Release, ReleaseStatus,
 };
 use dit_query::{Compiled, Query};
 use time::OffsetDateTime;
@@ -1381,4 +1381,84 @@ fn every_rebuild_starts_the_links_over() {
         .unwrap();
     idx.wipe().unwrap();
     assert!(idx.links_to("MCZTEC0").unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Relations (ADR 0033): the dependency edges, an epic's children, statuses
+// ---------------------------------------------------------------------------
+
+const A: &str = "01K3MB00000000000000000001";
+const B: &str = "01K3MB00000000000000000002";
+const C: &str = "01K3MB00000000000000000003";
+
+#[test]
+fn every_dependency_edge_is_listed_with_its_kind() {
+    let mut idx = Index::in_memory().unwrap();
+    let mut a = sample_issue(A, "todo");
+    a.blocked_by = vec![IssueId::parse(B).unwrap()];
+    a.fed_by = vec![IssueId::parse(C).unwrap()];
+    idx.upsert_issue(&a, "a", "s").unwrap();
+    idx.upsert_issue(&sample_issue(B, "done"), "b", "s")
+        .unwrap();
+
+    let mut edges: Vec<(String, String, DependencyKind)> = idx
+        .dependency_edges()
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.issue, e.on, e.kind))
+        .collect();
+    edges.sort();
+    assert_eq!(
+        edges,
+        [
+            (A.to_owned(), B.to_owned(), DependencyKind::BlockedBy),
+            (A.to_owned(), C.to_owned(), DependencyKind::FedBy),
+        ]
+    );
+}
+
+#[test]
+fn an_epic_s_children_are_the_issues_that_name_it() {
+    let mut idx = Index::in_memory().unwrap();
+    idx.upsert_issue(&sample_issue(A, "todo"), "a", "s")
+        .unwrap();
+    for id in [B, C] {
+        let mut child = sample_issue(id, "todo");
+        child.epic = Some(IssueId::parse(A).unwrap());
+        idx.upsert_issue(&child, id, "s").unwrap();
+    }
+    let children: Vec<String> = idx
+        .epic_children(&IssueId::parse(A).unwrap())
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    assert_eq!(children, [B, C]);
+    assert!(idx
+        .epic_children(&IssueId::parse(B).unwrap())
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn every_issue_s_status_is_one_read() {
+    let mut idx = Index::in_memory().unwrap();
+    idx.upsert_issue(&sample_issue(A, "todo"), "a", "s")
+        .unwrap();
+    idx.upsert_issue(&sample_issue(B, "done"), "b", "s")
+        .unwrap();
+    let mut statuses: Vec<(String, String)> = idx
+        .issue_statuses()
+        .unwrap()
+        .into_iter()
+        .map(|(id, s)| (id.as_str().to_owned(), s))
+        .collect();
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [
+            (A.to_owned(), "todo".to_owned()),
+            (B.to_owned(), "done".to_owned())
+        ]
+    );
 }
