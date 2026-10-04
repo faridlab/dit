@@ -23,6 +23,7 @@ mod flowshape;
 mod ids;
 mod issue;
 mod layout;
+mod link;
 mod morse;
 mod openapi;
 mod readiness;
@@ -54,6 +55,7 @@ pub use layout::{
     looks_like_issue_body, release_version_from_path, DataLayout, CONTENT_ROOTS,
     GENERATED_INDEX_MARKER, ISSUE_BODY_FILE, LEGACY_ISSUE_BODY_FILE, RELEASES_DIR, RELEASE_FILE,
 };
+pub use link::LinkSource;
 pub use morse::{
     is_media_type, morse_file_path_problem, path_params, variables_in, Capture, Expect, ExpectRule,
     InlineRequest, JsonCheck, MorseScenario, MorseStep, MorseValue, MultipartPart, OperationRef,

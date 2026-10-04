@@ -329,6 +329,13 @@ impl Index {
             issue.id.as_str(),
             &issue.proves,
         )?;
+        crate::links::replace_links(
+            &tx,
+            dit_model::LinkSource::Issue,
+            issue.id.as_str(),
+            Some(issue.id.as_str()),
+            &dit_parse::wiki_links(&issue.body),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -367,6 +374,10 @@ impl Index {
         )?;
         tx.execute(
             "DELETE FROM comments WHERE issue_id = ?1",
+            params![id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM links WHERE source_kind = 'issue' AND source = ?1",
             params![id.as_str()],
         )?;
         tx.commit()?;

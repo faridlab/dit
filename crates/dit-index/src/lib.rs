@@ -34,6 +34,7 @@ mod comments;
 mod events;
 mod flows;
 mod issues;
+mod links;
 mod morse;
 mod releases;
 mod schema;
@@ -46,6 +47,7 @@ pub use code::{
 pub use comments::WorkspaceComment;
 pub use flows::StoredFlowShape;
 pub use issues::{IndexedIssue, DEFAULT_LIMIT};
+pub use links::StoredLink;
 pub use morse::{StoredMorseProof, StoredMorseRun, StoredMorseScenario, StoredMorseSpec};
 pub use releases::IndexedRelease;
 
@@ -167,6 +169,7 @@ impl Index {
                  DROP TABLE IF EXISTS code_consts;
                  DROP TABLE IF EXISTS code_type_refs;
                  DROP TABLE IF EXISTS code_blob_cache;
+                 DROP TABLE IF EXISTS links;
                  DROP TABLE IF EXISTS issues;",
             )?;
         }
@@ -192,6 +195,7 @@ impl Index {
             "releases",
             "release_includes",
             "comments",
+            "links",
             "field_events",
             "state",
         ] {
@@ -216,6 +220,7 @@ impl Index {
             "releases",
             "release_includes",
             "comments",
+            "links",
         ] {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }

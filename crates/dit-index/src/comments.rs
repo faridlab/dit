@@ -26,7 +26,8 @@ impl Index {
         issue_id: &IssueId,
         comment: &Comment,
     ) -> Result<(), IndexError> {
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO comments (id, issue_id, author, at, reply_to, body) \
              VALUES (?1,?2,?3,?4,?5,?6) \
              ON CONFLICT(id) DO UPDATE SET author=?3, at=?4, reply_to=?5, body=?6",
@@ -39,14 +40,28 @@ impl Index {
                 comment.body
             ],
         )?;
+        crate::links::replace_links(
+            &tx,
+            dit_model::LinkSource::Comment,
+            comment.id.as_str(),
+            Some(issue_id.as_str()),
+            &dit_parse::wiki_links(&comment.body),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn remove_comment(&mut self, comment_id: &IssueId) -> Result<(), IndexError> {
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "DELETE FROM comments WHERE id = ?1",
             params![comment_id.as_str()],
         )?;
+        tx.execute(
+            "DELETE FROM links WHERE source_kind = 'comment' AND source = ?1",
+            params![comment_id.as_str()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

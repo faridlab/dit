@@ -1,8 +1,8 @@
 //! The index's own tests: every table round-trips what the read path needs.
 
 use dit_model::{
-    Comment, DayCount, EventSource, FieldEvent, Issue, IssueId, IssueKind, Priority, Release,
-    ReleaseStatus,
+    Comment, DayCount, EventSource, FieldEvent, Issue, IssueId, IssueKind, LinkSource, Priority,
+    Release, ReleaseStatus,
 };
 use dit_query::{Compiled, Query};
 use time::OffsetDateTime;
@@ -1265,4 +1265,120 @@ fn a_falsely_stamped_index_is_detected_by_shape_not_stamp() {
     issue.number = Some(3);
     idx.upsert_issue(&issue, "p", "s").unwrap();
     assert_eq!(idx.max_number().unwrap(), Some(3));
+}
+
+// ---------------------------------------------------------------------------
+// Wiki links (ADR 0033): derived from bodies, comments and doc pages
+// ---------------------------------------------------------------------------
+
+fn with_body(id: &str, body: &str) -> Issue {
+    let mut issue = sample_issue(id, "todo");
+    issue.body = body.into();
+    issue
+}
+
+fn targets(links: &[StoredLink]) -> Vec<&str> {
+    links.iter().map(|l| l.target.as_str()).collect()
+}
+
+#[test]
+fn an_issue_body_s_links_are_indexed_and_replaced_with_it() {
+    let mut idx = Index::in_memory().unwrap();
+    let issue = with_body(ID, "Depends on [[MCZTEC0]], see [[docs/flows/auth]].");
+    idx.upsert_issue(&issue, "p", "s").unwrap();
+    assert_eq!(
+        targets(&idx.links_from_issue(&issue.id).unwrap()),
+        ["MCZTEC0", "docs/flows/auth"]
+    );
+
+    let issue = with_body(ID, "Only [[TF8QWTJ]] now; `[[MCZTEC0]]` is an example.");
+    idx.upsert_issue(&issue, "p", "s").unwrap();
+    assert_eq!(
+        targets(&idx.links_from_issue(&issue.id).unwrap()),
+        ["TF8QWTJ"]
+    );
+}
+
+#[test]
+fn links_to_an_issue_come_from_bodies_comments_and_pages() {
+    let mut idx = Index::in_memory().unwrap();
+    let issue = with_body(ID, "Blocked until [[MCZTEC0]] lands.");
+    idx.upsert_issue(&issue, "p", "s").unwrap();
+    let comment_id = IssueId::parse("01K3MA1F7XQW8N2V5RTGBCDEFH").unwrap();
+    idx.upsert_comment(
+        &issue.id,
+        &Comment {
+            id: comment_id,
+            author: "farid".into(),
+            created: "2026-10-04T10:00:00Z".into(),
+            reply_to: None,
+            body: "Same root cause as [[MCZTEC0]].".into(),
+        },
+    )
+    .unwrap();
+    idx.replace_doc_links("docs/guides/login.md", &["MCZTEC0".to_owned()])
+        .unwrap();
+
+    let into = idx.links_to("MCZTEC0").unwrap();
+    let mut seen: Vec<(LinkSource, &str, Option<&str>)> = into
+        .iter()
+        .map(|l| (l.source_kind, l.source.as_str(), l.issue_id.as_deref()))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            (LinkSource::Issue, ID, Some(ID)),
+            (LinkSource::Comment, comment_id.as_str(), Some(ID)),
+            (LinkSource::Doc, "docs/guides/login.md", None),
+        ]
+    );
+    // A comment's links count as links the issue makes.
+    assert_eq!(
+        targets(&idx.links_from_issue(&issue.id).unwrap()),
+        ["MCZTEC0", "MCZTEC0"]
+    );
+}
+
+#[test]
+fn removing_a_source_removes_its_links() {
+    let mut idx = Index::in_memory().unwrap();
+    let issue = with_body(ID, "[[MCZTEC0]]");
+    idx.upsert_issue(&issue, "p", "s").unwrap();
+    let comment_id = IssueId::parse("01K3MA1F7XQW8N2V5RTGBCDEFH").unwrap();
+    idx.upsert_comment(
+        &issue.id,
+        &Comment {
+            id: comment_id,
+            author: "farid".into(),
+            created: "2026-10-04T10:00:00Z".into(),
+            reply_to: None,
+            body: "[[MCZTEC0]]".into(),
+        },
+    )
+    .unwrap();
+    idx.replace_doc_links("docs/a.md", &["MCZTEC0".to_owned()])
+        .unwrap();
+
+    idx.remove_comment(&comment_id).unwrap();
+    idx.remove_doc_links("docs/a.md").unwrap();
+    assert_eq!(idx.links_to("MCZTEC0").unwrap().len(), 1);
+    idx.remove_issue(&issue.id).unwrap();
+    assert!(idx.links_to("MCZTEC0").unwrap().is_empty());
+}
+
+#[test]
+fn every_rebuild_starts_the_links_over() {
+    let mut idx = Index::in_memory().unwrap();
+    idx.upsert_issue(&with_body(ID, "[[MCZTEC0]]"), "p", "s")
+        .unwrap();
+    idx.replace_doc_links("docs/a.md", &["MCZTEC0".to_owned()])
+        .unwrap();
+    idx.wipe_state().unwrap();
+    assert!(idx.links_to("MCZTEC0").unwrap().is_empty());
+
+    idx.upsert_issue(&with_body(ID, "[[MCZTEC0]]"), "p", "s")
+        .unwrap();
+    idx.wipe().unwrap();
+    assert!(idx.links_to("MCZTEC0").unwrap().is_empty());
 }

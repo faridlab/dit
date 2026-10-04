@@ -329,9 +329,24 @@ CREATE TRIGGER IF NOT EXISTS issues_fts_au AFTER UPDATE OF title, body ON issues
     VALUES ('delete', old.rowid, old.title, old.body);
   INSERT INTO issues_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
 END;
+
+-- Wiki links (ADR 0033), derived from issue bodies, comments and doc pages.
+-- `source` is the issue id, comment id or page path; `issue_id` the issue a
+-- body or comment belongs to (NULL for a page). The target is kept as
+-- written and resolved by joining on `issues.short_ref` when read.
+CREATE TABLE IF NOT EXISTS links (
+  source_kind TEXT NOT NULL,
+  source      TEXT NOT NULL,
+  issue_id    TEXT,
+  target      TEXT NOT NULL,
+  seq         INTEGER NOT NULL,
+  PRIMARY KEY (source_kind, source, target)
+);
+CREATE INDEX IF NOT EXISTS idx_links_target ON links(target);
+CREATE INDEX IF NOT EXISTS idx_links_issue ON links(issue_id);
 "#;
 
 /// Bumped whenever the schema below changes shape. The index is disposable —
 /// an on-disk file stamped with an older version is dropped and rebuilt from
 /// git rather than migrated in place (§6: SQLite is only an index).
-pub(crate) const INDEX_VERSION: i64 = 11;
+pub(crate) const INDEX_VERSION: i64 = 12;

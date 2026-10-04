@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 dit-model = { workspace = true }
+# Reads the wiki links a body or comment makes as it is indexed (ADR 0033).
+dit-parse = { workspace = true }
 dit-query = { workspace = true }
 thiserror = { workspace = true }
 time      = { workspace = true }
