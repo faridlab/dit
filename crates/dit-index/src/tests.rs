@@ -1462,3 +1462,27 @@ fn every_issue_s_status_is_one_read() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// Every issue, without the page a person reads
+// ---------------------------------------------------------------------------
+
+#[test]
+fn all_issues_is_unbounded_where_a_listing_pages() {
+    let mut idx = Index::in_memory().unwrap();
+    let total = DEFAULT_LIMIT as usize + 1;
+    for n in 0..total {
+        let id = format!("01K3MC{n:020}");
+        idx.upsert_issue(&sample_issue(&id, "todo"), &id, "s")
+            .unwrap();
+    }
+    let listed = idx
+        .list_issues(&dit_query::compile_str("", None, OffsetDateTime::now_utc()).unwrap())
+        .unwrap();
+    assert_eq!(listed.len(), DEFAULT_LIMIT as usize, "a listing is a page");
+    assert_eq!(
+        idx.all_issues().unwrap().len(),
+        total,
+        "every issue, past the page"
+    );
+}

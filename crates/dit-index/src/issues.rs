@@ -431,7 +431,24 @@ impl Index {
     /// Every issue matching a compiled DQL query. Reads never touch the
     /// filesystem — this method is the whole read path.
     pub fn list_issues(&self, compiled: &Compiled) -> Result<Vec<IndexedIssue>, IndexError> {
-        let limit = compiled.limit.unwrap_or(DEFAULT_LIMIT) as i64;
+        self.issues_matching(compiled, Some(compiled.limit.unwrap_or(DEFAULT_LIMIT)))
+    }
+
+    /// Every issue in the workspace, unpaged. What a person reads is a page
+    /// ([`DEFAULT_LIMIT`]); what a derivation reads — a flow, a lane, the
+    /// generated index, readiness — must be the whole set, or it silently
+    /// leaves out every issue past the page.
+    pub fn all_issues(&self) -> Result<Vec<IndexedIssue>, IndexError> {
+        let everything = dit_query::compile_str("", None, time::OffsetDateTime::now_utc())
+            .map_err(|e| IndexError::Corrupt(format!("the empty query did not compile: {e}")))?;
+        self.issues_matching(&everything, None)
+    }
+
+    fn issues_matching(
+        &self,
+        compiled: &Compiled,
+        limit: Option<u32>,
+    ) -> Result<Vec<IndexedIssue>, IndexError> {
         let mut sql = format!(
             "SELECT id, {ISSUE_SELECT} FROM issues WHERE {}",
             compiled.where_sql
@@ -446,7 +463,9 @@ impl Index {
             // column holds equal values.
             sql.push_str(", issues.id");
         }
-        sql.push_str(&format!(" LIMIT {limit}"));
+        if let Some(limit) = limit {
+            sql.push_str(&format!(" LIMIT {limit}"));
+        }
 
         let mut stmt = self.conn.prepare(&sql)?;
         let binds = bindable(&compiled.params);
