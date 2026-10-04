@@ -473,3 +473,44 @@ fn an_issue_titled_with_an_apostrophe_is_indexed_and_found() {
         "Work plan's away lane showed no leave"
     );
 }
+
+#[test]
+fn a_count_says_how_many_match_and_a_page_says_which() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let mut tx = dit.transaction("farid").unwrap();
+    for n in 0..5 {
+        tx.create_issue(draft(&format!("Issue {n}"))).unwrap();
+    }
+    tx.commit("five").unwrap();
+
+    assert_eq!(dit.count("", None).unwrap(), 5);
+    assert_eq!(
+        dit.count("LIMIT 2", None).unwrap(),
+        5,
+        "a count is of matches"
+    );
+    assert_eq!(dit.query("LIMIT 2", None).unwrap().len(), 2);
+
+    let first = dit.query_page("", None, 0, 2).unwrap();
+    let rest = dit.query_page("", None, 2, 10).unwrap();
+    assert_eq!((first.total, first.issues.len()), (5, 2));
+    assert_eq!((rest.total, rest.issues.len()), (5, 3));
+    let whole: Vec<_> = dit
+        .query("", None)
+        .unwrap()
+        .into_iter()
+        .map(|h| h.issue.id)
+        .collect();
+    let paged: Vec<_> = first
+        .issues
+        .iter()
+        .chain(&rest.issues)
+        .map(|h| h.issue.id)
+        .collect();
+    assert_eq!(paged, whole, "pages laid end to end are the listing");
+
+    // A query's own LIMIT caps the set the pages are cut from.
+    let capped = dit.query_page("LIMIT 3", None, 2, 10).unwrap();
+    assert_eq!((capped.total, capped.issues.len()), (3, 1));
+}

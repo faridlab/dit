@@ -110,6 +110,7 @@ pub use coordination::{
 pub use dit_model::{DependencyKind, LinkSource};
 pub use dit_morse::{RunOutcome, StepOutcome};
 pub use flow::FlowShapeRef;
+pub use issues::IssuePage;
 pub use maintenance::{run_merge_driver, IndexReport, MigrationReport, ReindexMode, SkippedFile};
 pub use relations::{
     DependencyHop, DependencyHub, IssueBrief, IssueNeighbourhood, IssueRelations, LinkIn, LinkOut,

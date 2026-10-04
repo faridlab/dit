@@ -23,6 +23,13 @@ fn ambiguous(needle: &str, candidates: Vec<(String, String)>) -> DitError {
     }
 }
 
+/// One page of a query's matches, and how many there are in all.
+#[derive(Debug, Clone)]
+pub struct IssuePage {
+    pub total: usize,
+    pub issues: Vec<IndexedIssue>,
+}
+
 impl Dit {
     /// The workspace's issue-template names, alphabetical — what `dit
     /// templates list` shows and the UI offers.
@@ -105,6 +112,39 @@ impl Dit {
     pub fn query(&self, dql: &str, me: Option<&str>) -> Result<Vec<IndexedIssue>, DitError> {
         let compiled = dit_query::compile_str(dql, me, OffsetDateTime::now_utc())?;
         Ok(self.index.list_issues(&compiled)?)
+    }
+
+    /// How many issues the query matches — all of them, whatever page or
+    /// `LIMIT` a listing of them stops at.
+    pub fn count(&self, dql: &str, me: Option<&str>) -> Result<usize, DitError> {
+        let compiled = dit_query::compile_str(dql, me, OffsetDateTime::now_utc())?;
+        Ok(self.index.count_issues(&compiled)?)
+    }
+
+    /// One page of a query's matches — `limit` from `offset`, in the
+    /// listing's order — with how many there are in all. A `LIMIT` in the
+    /// query caps the set the pages are cut from.
+    pub fn query_page(
+        &self,
+        dql: &str,
+        me: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<IssuePage, DitError> {
+        let compiled = dit_query::compile_str(dql, me, OffsetDateTime::now_utc())?;
+        let matches = self.index.count_issues(&compiled)?;
+        let total = compiled
+            .limit
+            .map_or(matches, |cap| matches.min(cap as usize));
+        let end = offset.saturating_add(limit).min(total);
+        let issues = if offset >= end {
+            Vec::new()
+        } else {
+            let at = u32::try_from(offset).unwrap_or(u32::MAX);
+            let len = u32::try_from(end - offset).unwrap_or(u32::MAX);
+            self.index.issues_page(&compiled, at, len)?
+        };
+        Ok(IssuePage { total, issues })
     }
 
     /// Every issue in the workspace, unpaged. A listing a person reads is a
