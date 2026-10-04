@@ -8,7 +8,7 @@ The rules here come with one condition: **every rule must be machine-checkable, 
 
 ## Table of Contents
 
-1. [Ten non-negotiable invariants](#1-ten-non-negotiable-invariants)
+1. [Eleven non-negotiable invariants](#1-eleven-non-negotiable-invariants)
 2. [Dependency direction](#2-dependency-direction)
 3. [DDD — what we take and what we reject](#3-ddd--what-we-take-and-what-we-reject)
 4. [SOLID in Rust — the honest version](#4-solid-in-rust--the-honest-version)
@@ -20,22 +20,22 @@ The rules here come with one condition: **every rule must be machine-checkable, 
 
 ---
 
-## 1. Ten non-negotiable invariants
+## 1. Eleven non-negotiable invariants
 
 These matter more than any methodology in this document. Methodology makes code pleasant to maintain; violating these invariants **breaks the product** — some of them silently, and you only find out once someone else's data is involved.
 
 | # | Invariant | Why | Check |
 |---|---|---|---|
-| **I1** | Every write to disk goes through `Transaction` **and** `dit fmt`. There is no other way. | A second serializer = a fake commit every time you open an issue in the UI. `DESIGN.md` §12.1 | `test_no_direct_fs_write`: greps `std::fs::write`/`File::create` outside `dit-store::atomic` |
-| **I2** | Reads never touch files on disk — only the index. | Two read paths will diverge. §16.2 | `test_reads_survive_worktree_wipe`: fill the index, delete the entire working tree, verify every read API still returns the same results |
-| **I3** | No code outside `dit-vcs` calls the `git` binary or `gix`. | Anti-corruption layer. Without it, git behavior is scattered everywhere and can't be mocked or fixtured. | `test_git_access_is_contained` |
-| **I4** | `dit-model`, `dit-parse`, `dit-query` compile to `wasm32-unknown-unknown` with **zero I/O dependencies**. | §6.4. This is what makes WASM work rather than an aspiration. | CI job `cargo check --target wasm32-unknown-unknown -p dit-model -p dit-parse -p dit-query` |
-| **I5** | Derived data is never written to the source of truth. | Principle 3. Stored derived data = conflicts + lies. | `test_frontmatter_has_no_derived_fields` (list of forbidden fields) |
-| **I6** | The merge driver **never** leaves `%A` as-is when it fails. Even a panic must write diff3 conflict markers. | Risk #0 — the only path that can silently erase someone's work. | `test_merge_driver_failsafe` — **mandatory in `just check`**, not nightly. Table of injected failures: missing binary, panic, corrupt `fields.yaml`, unparseable YAML, OOM, timeout. Assert: `%A` always contains markers. Fuzz `merge_driver_never_silently_resolves` as a second layer. |
-| **I7** | Not one field in a DIT file names anything DIT executes or fetches **of its own accord** — an executable, a shell command, a binary path, or a URL it would reach without being asked. A URL a person selects and fires, against a host allowed in local gitignored config, is on the other side of the line (§20, ADR 0022). | RCE via pull request. §17.3 | `test_no_executable_fields_in_schema` — note its reach: it inspects the strings `write_workflow` and `write_config` emit, and nothing else. Any new writer has to be added to it. |
-| **I8** | Unknown frontmatter fields are **preserved as-is** across a round-trip. | Cross-version compatibility. An old client must not delete a new client's data. §18.2 | Property test `unknown_fields_survive_roundtrip` |
-| **I9** | `field_events` is ordered by `seq` (topological), never by `ts` (wall clock). | `ts` produces contradictory duplicate rows — verified. §14.1 | `test_no_order_by_ts` (grep SQL) + backward-clock fixture |
-| **I10** | comrak's `render.unsafe_` is never enabled; strict CSP in `dit-server`. | XSS → CSRF against a local API that has full filesystem access. §17.2 | `test_comrak_unsafe_disabled` + `test_csp_header_present` |
+| **I1** | Every write to disk goes through `Transaction` **and** `dit fmt`. There is no other way. | A second serializer = a fake commit every time you open an issue in the UI. `DESIGN.md` §12.1 | `i1_no_direct_filesystem_writes`: greps `std::fs::write`/`File::create`/`fs::OpenOptions` outside `dit-store::atomic` and a short allowlist |
+| **I2** | Reads never touch files on disk — only the index. | Two read paths will diverge. §16.2 | `i2_reads_survive_worktree_wipe`: fill the index, delete the entire working tree, verify every read API still returns the same results |
+| **I3** | No code outside `dit-vcs` calls the `git` binary or `gix`. | Anti-corruption layer. Without it, git behavior is scattered everywhere and can't be mocked or fixtured. | `i3_git_access_is_contained` |
+| **I4** | `dit-model`, `dit-parse`, `dit-query` compile to `wasm32-unknown-unknown` with **zero I/O dependencies**. | §6.4. This is what makes WASM work rather than an aspiration. | `just wasm` (in `just check` and CI): `cargo check --target wasm32-unknown-unknown -p dit-model -p dit-parse -p dit-query -p dit-wasm` |
+| **I5** | Derived data is never written to the source of truth. | Principle 3. Stored derived data = conflicts + lies. | `i5_frontmatter_has_no_derived_fields` (list of forbidden fields) |
+| **I6** | The merge driver **never** leaves `%A` as-is when it fails. Even a panic must write diff3 conflict markers. | Risk #0 — the only path that can silently erase someone's work. | `i6_merge_driver_failsafe` — **mandatory in `just check`**, not nightly. Table of injected failures: missing binary, panic, corrupt `fields.yaml`, unparseable YAML, OOM, timeout. Assert: `%A` always contains markers. Fuzz `merge_driver_never_silently_resolves` as a second layer. |
+| **I7** | Not one field in a DIT file names anything DIT executes or fetches **of its own accord** — an executable, a shell command, a binary path, or a URL it would reach without being asked. A URL a person selects and fires, against a host allowed in local gitignored config, is on the other side of the line (§20, ADR 0022). | RCE via pull request. §17.3 | `i7_no_executable_fields_in_schema` — note its reach: it inspects the strings `write_workflow` and `write_config` emit, and nothing else. Any new writer has to be added to it. |
+| **I8** | Unknown frontmatter fields are **preserved as-is** across a round-trip. | Cross-version compatibility. An old client must not delete a new client's data. §18.2 | `i8_unknown_fields_survive_roundtrip` |
+| **I9** | `field_events` is ordered by `seq` (topological), never by `ts` (wall clock). | `ts` produces contradictory duplicate rows — verified. §14.1 | `i9_field_events_never_ordered_by_ts` (grep SQL); a backward-clock fixture is still to be written |
+| **I10** | comrak's `render.unsafe_` is never enabled; strict CSP in `dit-server`. | XSS → CSRF against a local API that has full filesystem access. §17.2 | `i10_comrak_unsafe_is_never_enabled` + `every_api_response_carries_the_security_headers` (`dit-server/tests/security.rs`) |
 | **I11** | Only `dit-morse` makes an outbound request whose destination came from repo content, and no read path can reach it — not reindex, the watcher, `doctor`, `validate`, or a server read handler. | §20.5. Morse is the first egress DIT does not choose at compile time; a request fired by indexing is RCE-adjacent and, unlike I7, cannot be caught by reading a file. | `i11_egress_is_contained` (crate containment, mirroring I3; no read-path crate depends on `dit-morse`) + `i11_no_read_path_reaches_egress` (no server handler serving through `read_dit` calls `morse_run`, `morse_send` or `morse_sync`) |
 
 **If a change needs to violate one of these invariants, it isn't a code change — it's a design change.** Write an ADR, change `DESIGN.md` first.
@@ -50,13 +50,16 @@ This is the substance of Clean Architecture that we take. What we reject is its 
         ┌──────────────────────────────────────────────┐
         │  PURE CORE — no I/O, compiles to wasm32      │
         │                                              │
-        │   dit-model ◄── dit-parse ◄── dit-query      │
+        │   dit-model ◄── dit-parse                    │
+        │       ▲                                      │
+        │       └────── dit-query                      │
         └──────────────────────────────────────────────┘
                           ▲
         ┌─────────────────┴────────────────────────────┐
         │  ADAPTERS — touch the outside world          │
         │                                              │
         │   dit-store   dit-index   dit-vcs   dit-ai   │
+        │   dit-morse   dit-code                       │
         └──────────────────────────────────────────────┘
                           ▲
         ┌─────────────────┴────────────────────────────┐
@@ -66,7 +69,8 @@ This is the substance of Clean Architecture that we take. What we reject is its 
                           ▲
         ┌─────────────────┴────────────────────────────┐
         │  DELIVERY                                    │
-        │   dit-cli    dit-server    dit-wasm          │
+        │   dit-cli    dit-server    dit-tray          │
+        │   dit-wasm (the pure core only, for the UI)  │
         └──────────────────────────────────────────────┘
 ```
 
@@ -87,15 +91,19 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("dit-query",  &["dit-model"]),
     ("dit-store",  &["dit-model", "dit-parse"]),
     ("dit-index",  &["dit-model", "dit-parse", "dit-query"]),
-    ("dit-vcs",    &["dit-model"]),
+    ("dit-vcs",    &["dit-model", "dit-parse"]),
     ("dit-ai",     &["dit-model"]),
+    ("dit-morse",  &["dit-model", "dit-parse"]),
+    ("dit-code",   &["dit-model"]),
     ("dit-core",   &["dit-model", "dit-parse", "dit-query",
-                     "dit-store", "dit-index", "dit-vcs", "dit-ai"]),
+                     "dit-store", "dit-index", "dit-vcs", "dit-ai",
+                     "dit-morse", "dit-code"]),
     ("dit-cli",    &["dit-core", "dit-server"]),
     //                      ^^^^^^^^^^ `dit ui` runs the server's router
     // in-process: delivery calling delivery, never an adapter. Without it,
     // "one binary, no separate installation" (DESIGN.md §6.5) dies.
     ("dit-server", &["dit-core"]),
+    ("dit-tray",   &["dit-core"]),   // starts `dit ui` as a child process (ADR 0029)
     ("dit-wasm",   &["dit-model", "dit-parse", "dit-query"]),
 ];
 
@@ -143,7 +151,7 @@ The practical consequence for whoever writes the code: **never add an event bus.
 | **A trait for every adapter "for testability"** | See §4.5. A trait with one implementor is cost without benefit. |
 | **Event sourcing as the write mechanism** | Git **already is** event sourcing. Adding a second layer on top of it is duplication. |
 | **CQRS as a framework** | The read/write split already exists naturally (index vs git). It doesn't need the name or the infrastructure. |
-| **A DTO layer separate from the domain model** | `serde` + newtypes are enough. An extra DTO means every field gets written three times. |
+| **A DTO layer separate from the domain model** | `serde` + newtypes are enough inside the crates. The one exception is the wire: `dit-server/src/dto.rs` shapes what the HTTP API sends, and `ts-rs` generates the web app's TypeScript types from it — so a DTO exists only at that boundary, never between crates. |
 | **Specification pattern** | DQL is our query language. We don't need a second one. |
 
 ---
@@ -226,7 +234,7 @@ print_stdout  = "deny"     # libraries use tracing; only dit-cli may print
 ### 5.2 Errors
 
 - **Library crates** → `thiserror`, error types that mean something in the domain.
-- **Binaries** (`dit-cli`) → `anyhow`, at the outermost layer only.
+- **Binaries** (`dit-cli`) → `DitError` all the way out, mapped to an exit code per kind of error (2 = not found, 3 = busy) so scripts can tell them apart.
 - **A conflict is not an error.** It is a field in `SyncReport`, not an `Err` variant (§16.5). This one is enforced in review, and it matters.
 - Every user-visible `Err` must state **what can be done about it**, not just what failed.
 
@@ -434,13 +442,14 @@ One file, `tests/invariants.rs`, so that no invariant loses its guard unnoticed 
 
 | Invariant | Test | Form |
 |---|---|---|
-| I1 | `test_no_direct_fs_write` | Source grep |
-| I2 | `test_reads_survive_worktree_wipe` | Fixture: delete the working tree, reads still work |
-| I3 | `test_git_access_is_contained` | Source grep |
+| I1 | `i1_no_direct_filesystem_writes` | Source grep |
+| I2 | `i2_reads_survive_worktree_wipe` | Fixture: delete the working tree, reads still work |
+| I3 | `i3_git_access_is_contained` | Source grep |
 | I4 | (separate CI job) | `cargo check --target wasm32` |
-| I5 | `test_frontmatter_has_no_derived_fields` | List of forbidden fields |
-| I6 | `test_merge_driver_failsafe` | Table of injected failures |
-| I7 | `test_no_executable_fields_in_schema` | Schema grep |
-| I8 | `unknown_fields_survive_roundtrip` | `proptest` |
-| I9 | `test_no_order_by_ts` + `test_clock_skew_fixture` | Grep SQL + fixture |
-| I10 | `test_comrak_unsafe_disabled`, `test_csp_header_present` | Config assertion |
+| I5 | `i5_frontmatter_has_no_derived_fields` | List of forbidden fields |
+| I6 | `i6_merge_driver_failsafe` | Table of injected failures |
+| I7 | `i7_no_executable_fields_in_schema` | Schema grep |
+| I8 | `i8_unknown_fields_survive_roundtrip` | Round-trip of unknown fields |
+| I9 | `i9_field_events_never_ordered_by_ts` | Grep SQL (a backward-clock fixture is still to be written) |
+| I10 | `i10_comrak_unsafe_is_never_enabled`, `every_api_response_carries_the_security_headers` | Config assertion |
+| I11 | `i11_egress_is_contained`, `i11_no_read_path_reaches_egress` | Crate containment + read-path grep |

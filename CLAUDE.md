@@ -5,8 +5,11 @@ Instructions for Claude Code in the DIT repo. Read this in full before changing 
 **DIT (Done in Git)** — a local-first project management tool. The source of truth is Markdown files inside a git repo; SQLite is only a disposable index. Rust + React, running as a local server accessed through the browser.
 
 Reference documents:
-- `DESIGN.md` — what is being built and why (19 sections, with a table of contents & glossary)
+- `DESIGN.md` — what is being built and why (with a table of contents & glossary)
 - `ARCHITECTURE.md` — the complete rules and the reasoning behind them
+- `CONTRIBUTING.md` — setup, the checks, commits and pull requests
+- `docs/module-map.md` — where a change belongs
+- `docs/plans/contributor-ready-codebase.md` — the refactor in progress; new code follows its target layout
 
 ---
 
@@ -16,7 +19,7 @@ Reference documents:
 just check
 ```
 
-One command, every gate: fmt, clippy, test, architecture check, wasm32 target, `cargo deny`, JS licenses.
+One command for every Rust gate: fmt, clippy, tests, dependency direction, invariants, wasm32 purity. Web changes also need `just web-test`; CI additionally runs `just deny`, `just web-license` and `just web-size`.
 
 **Never report work as done without a green `just check`.**
 
@@ -46,11 +49,11 @@ Before writing code, check whether the change touches any of these:
 
 ```
 1. Read the relevant DESIGN.md section
-2. Check invariants 1–10
+2. Check invariants 1–11
 3. Write a FAILING test — make sure it fails for the right reason
 4. Implement the minimum needed to turn it green
 5. just check
-6. Commit: conventional commit + trailer "Closes: #<ref>"
+6. Commit: one reason per commit, a plain one-line message saying what changed and why (CONTRIBUTING.md)
 ```
 
 ### TDD: where it is mandatory
@@ -71,14 +74,17 @@ Before writing code, check whether the change touches any of these:
 ## Dependency direction
 
 ```
-dit-model ← dit-parse ← dit-query            (pure, wasm, no I/O)
+dit-model ← dit-parse, dit-query                             (pure, wasm, no I/O)
       ↑
-dit-store, dit-index, dit-vcs, dit-ai        (adapters)
+dit-store, dit-index, dit-vcs, dit-ai, dit-morse, dit-code   (adapters)
       ↑
-dit-core                                     (facade — the only public API)
+dit-core                                                     (facade — the only public API)
       ↑
-dit-cli, dit-server, dit-wasm                (delivery)
+dit-cli, dit-server, dit-tray                                (delivery; dit-cli also serves dit-server's router)
+dit-wasm                                                     (delivery to the browser: the pure crates only)
 ```
+
+`tests/architecture.rs` holds the exact list of allowed edges.
 
 Dependencies only point upward. Delivery must never call an adapter directly — always through `dit-core`. Adding an edge means editing the list in `tests/architecture.rs`, and that is meant to be discussed.
 
