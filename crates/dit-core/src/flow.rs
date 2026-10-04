@@ -10,9 +10,9 @@ use dit_index::IndexedIssue;
 use dit_model::{
     ClaimLiveness, FlowGroup, FlowPhase, FlowShape, IssueId, Priority, Readiness, StatusCategory,
 };
+use time::OffsetDateTime;
 
 use crate::{Dit, DitError};
-use time::OffsetDateTime;
 
 /// One known flow, by name, with how many issues carry it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -742,4 +742,92 @@ fn best_chain(
     }
     memo.insert(id, best);
     best
+}
+
+/// A flow's authored shape as the workspace holds it, with where it came
+/// from — so a fence that does not parse can be named rather than ignored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowShapeRef {
+    /// The document the fence was found in.
+    pub path: String,
+    /// The fence's opening line.
+    pub line: usize,
+    /// Why the fence could not be used, if it could not.
+    pub problem: Option<String>,
+    /// The parsed shape; `None` exactly when `problem` is set.
+    pub shape: Option<dit_model::FlowShape>,
+}
+
+/// Whether a path is a document page — the only files a `dit-flow` fence
+/// can live in. Deliberately loose: a fence is found by its info string,
+/// not by where someone filed the page.
+pub(crate) fn is_doc_path(path: &str) -> bool {
+    path.ends_with(".md")
+        && dit_model::DOC_ROOTS
+            .iter()
+            .any(|root| path == *root || path.contains(&format!("{root}/")))
+}
+
+/// The flow a fence names, read without parsing the rest. A fence that fails
+/// on line nine still knows which diagram it was shaping on line one, and
+/// that is what lets the screen report the failure instead of swallowing it.
+fn name_in_fence(body: &str) -> Option<String> {
+    body.lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("flow:"))
+        .map(|name| name.trim().trim_matches('"').trim_matches('\'').to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+impl Dit {
+    /// One flow's authored shape, as stored at reindex (ADR 0020). `None`
+    /// means the flow has no fence and the board falls back to computed
+    /// stages; a shape carrying a `problem` means the fence is there but
+    /// unreadable, and the screen says which document and line to fix.
+    pub fn flow_shape(&self, flow: &str) -> Result<Option<FlowShapeRef>, DitError> {
+        let Some(stored) = self.index.flow_shape(flow)? else {
+            return Ok(None);
+        };
+        let shape = match &stored.problem {
+            Some(_) => None,
+            None => dit_parse::parse_flow_shape(&stored.shape).ok(),
+        };
+        Ok(Some(FlowShapeRef {
+            path: stored.path,
+            line: stored.line,
+            problem: stored.problem,
+            shape,
+        }))
+    }
+
+    /// Read one document's `dit-flow` fences into the index. Returns how
+    /// many were passed over: a fence too broken to even name its flow has
+    /// nowhere to report itself, and a second fence for a flow another
+    /// document already shapes is a warning, not a merge.
+    pub(crate) fn absorb_flow_fences(&mut self, path: &str, text: &str) -> Result<usize, DitError> {
+        let mut skipped = 0;
+        for fence in dit_parse::flow_fences(text) {
+            let (flow, problem) = match dit_parse::parse_flow_shape(&fence.body) {
+                Ok(shape) => (shape.flow, None),
+                Err(err) => match name_in_fence(&fence.body) {
+                    Some(flow) => (flow, Some(err.to_string())),
+                    None => {
+                        skipped += 1;
+                        continue;
+                    }
+                },
+            };
+            let kept = self.index.upsert_flow_shape(
+                &flow,
+                path,
+                fence.line,
+                &fence.body,
+                problem.as_deref(),
+            )?;
+            if !kept {
+                skipped += 1;
+            }
+        }
+        Ok(skipped)
+    }
 }

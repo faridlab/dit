@@ -12,6 +12,10 @@
 
 use std::path::Path;
 
+use dit_store::atomic;
+
+use crate::{Dit, DitError};
+
 /// Where the canonical document lives: under `docs/`, so it is visible in the
 /// tree, reviewed in pull requests, and reachable from DIT's own Docs screen.
 pub const AGENT_DOC_PATH: &str = "docs/dit-for-agents.md";
@@ -828,6 +832,190 @@ pub(crate) fn render_pointer(existing: &str) -> (String, bool) {
         upsert_marked_block(&base, POINTER_START, POINTER_END, &pointer_body()),
         had_legacy,
     )
+}
+
+impl Dit {
+    /// The specification an agent needs to work in this workspace (ADR
+    /// 0021): generated from this binary, so it can never disagree with the
+    /// binary, and filled in with this workspace's own statuses and lanes.
+    pub fn agent_spec(&self) -> String {
+        self.agent_spec_with(&[])
+    }
+
+    /// One topic of the agent guide (`dit ai spec <topic>`), or `None` for a
+    /// name that is not one.
+    pub fn agent_topic(&self, topic: &str) -> Option<String> {
+        agent_topic(topic, &self.agent_context(&[]))
+    }
+
+    /// The spec, counting `pending` rules files too: the pointer files an
+    /// install is about to commit alongside the document. Without them the
+    /// first run would list only what HEAD already holds, and the second run
+    /// — after the commit — would list more, so `dit ai init` would never
+    /// settle.
+    fn agent_spec_with(&self, pending: &[String]) -> String {
+        let statuses: Vec<String> = self
+            .workflow
+            .statuses
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        let lanes: Vec<String> = self.workflow.lanes.iter().map(|l| l.id.clone()).collect();
+        let context = self.agent_context(pending);
+        agent_spec(env!("CARGO_PKG_VERSION"), &statuses, &lanes, &context)
+    }
+
+    /// What the guide says about this workspace in particular: its rules
+    /// files (plus `pending` ones an install is committing), its registered
+    /// specs, and whether readiness asks for proof.
+    fn agent_context(&self, pending: &[String]) -> AgentContext {
+        let mut rule_files = self.rule_files();
+        for path in pending {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            let known = rule_files
+                .iter()
+                .any(|f| f.repo.is_none() && &f.path == path);
+            if RULE_FILE_NAMES.contains(&name) && !known {
+                rule_files.push(RuleFile {
+                    repo: None,
+                    path: path.clone(),
+                });
+            }
+        }
+        AgentContext {
+            rule_files,
+            specs: self.config.specs.iter().map(|s| s.id.clone()).collect(),
+            proof_required: self.workflow.coordination.readiness.proof
+                == dit_model::ProofMode::Required,
+            code_roots: self
+                .config
+                .code
+                .iter()
+                .map(|r| {
+                    let mut line = format!("`{}`", r.id);
+                    let mut parts = Vec::new();
+                    if let Some(repo) = &r.repo {
+                        parts.push(format!("in {repo}"));
+                    }
+                    if !r.include.is_empty() {
+                        parts.push(r.include.join(", "));
+                    }
+                    if !r.generated.is_empty() {
+                        parts.push(format!("generated {}", r.generated.join(", ")));
+                    }
+                    if !parts.is_empty() {
+                        line.push_str(&format!(" ({})", parts.join("; ")));
+                    }
+                    line
+                })
+                .collect(),
+        }
+    }
+
+    /// Every committed rules file an agent should read: this workspace's own
+    /// and each linked code repository's, read at HEAD through git and never
+    /// checked out. A linked repo that is not a local checkout is skipped —
+    /// its rules cannot be read from here, and guessing would be worse.
+    fn rule_files(&self) -> Vec<RuleFile> {
+        let is_rules = |path: &str| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            RULE_FILE_NAMES.contains(&name)
+        };
+        let mut out = Vec::new();
+        if let Ok(files) = self.repo.ls_tree(".") {
+            for (path, _) in files {
+                if is_rules(&path) {
+                    out.push(RuleFile { repo: None, path });
+                }
+            }
+        }
+        for link in &self.config.repos {
+            let dir = std::path::Path::new(&link.remote);
+            if !dir.is_dir() {
+                continue;
+            }
+            let Ok(linked) = dit_vcs::Repo::open(dir) else {
+                continue;
+            };
+            if let Ok(files) = linked.ls_tree(".") {
+                for (path, _) in files {
+                    if is_rules(&path) {
+                        out.push(RuleFile {
+                            repo: Some(link.name.clone()),
+                            path,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Install the agent document and point every agent file at it (ADR
+    /// 0021). Idempotent — a second run writes nothing and reports
+    /// `changed: false`. Only the marked blocks are ever touched, so
+    /// hand-written rules in the same files survive byte-for-byte.
+    pub fn write_agent_docs(&mut self, opts: &AgentDocOptions) -> Result<AgentDocReport, DitError> {
+        let unknown = unknown_tools(opts);
+        if !unknown.is_empty() {
+            return Err(DitError::Refuse(format!(
+                "no agent file is known for {} — the tools DIT can point are {}",
+                unknown.join(", "),
+                tool_keys().join(", ")
+            )));
+        }
+        let root = self.repo.root().to_owned();
+        // A guide to a workspace that does not exist sends agents after
+        // issues no command can create.
+        if !root.join(".dit").join("config.yaml").exists() {
+            return Err(Self::not_a_workspace());
+        }
+        let mut report = AgentDocReport::default();
+
+        // The agent files this install points — decided first, because the
+        // document lists the rules files and these are committed with it.
+        let targets = targets(&root, opts);
+
+        // 1. The canonical document.
+        let doc_path = root.join(AGENT_DOC_PATH);
+        let existing = std::fs::read_to_string(&doc_path).unwrap_or_default();
+        let updated = render_document(&existing, &self.agent_spec_with(&targets));
+        if updated != existing {
+            let parent = doc_path.parent().ok_or_else(|| {
+                DitError::Refuse("the agent document must live inside a directory".into())
+            })?;
+            std::fs::create_dir_all(parent)?;
+            atomic::write(&doc_path, &updated)?;
+            self.repo.add(AGENT_DOC_PATH)?;
+            report.document_written = true;
+            report.changed = true;
+        }
+
+        // 2. A pointer in each agent file this repo actually uses.
+        for rel in targets {
+            let path = root.join(&rel);
+            let existing = std::fs::read_to_string(&path).unwrap_or_default();
+            let (updated, had_legacy) = render_pointer(&existing);
+            if had_legacy {
+                report.legacy_replaced.push(rel.clone());
+            }
+            if updated != existing {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                atomic::write(&path, &updated)?;
+                self.repo.add(&rel)?;
+                report.changed = true;
+            }
+            report.pointers.push(rel);
+        }
+
+        if report.changed {
+            self.repo
+                .commit("install the DIT agent guide and point the agent files at it")?;
+        }
+        Ok(report)
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,684 @@
+//! Coordination between parallel actors (ADR 0015): lanes and their inbox,
+//! derived readiness and the proof that gates it (ADR 0024), claims, setting
+//! up the coordination plane in `workflow.yaml`, and sync with the remote.
+//! Readiness and the inbox are computed at read time from the index; a claim
+//! is the only coordination fact that is written.
+
+use dit_index::IndexedIssue;
+use dit_model::{
+    claim_liveness, ClaimLiveness, ClearableField, Comment, FieldPatch, Gate, IssueId, Readiness,
+    Workflow,
+};
+use dit_store::atomic;
+use dit_vcs::{SyncOptions, SyncReport};
+use time::OffsetDateTime;
+
+use crate::{rel_to_root, Dit, DitError, ReindexMode};
+
+impl Dit {
+    /// Lanes in use across the data, registry order first, then any
+    /// free-form lanes alphabetically, Unlaned last (ADR 0019). A lane
+    /// "in use" is any non-empty `lane:` value on any issue.
+    pub fn lane_counts(&self) -> Result<Vec<(String, usize)>, DitError> {
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for hit in self.query("", None)? {
+            if let Some(lane) = hit.issue.lane.as_deref().filter(|l| !l.is_empty()) {
+                *counts.entry(lane.to_owned()).or_default() += 1;
+            }
+        }
+        let registry: Vec<String> = self.workflow.lanes.iter().map(|l| l.id.clone()).collect();
+        let mut out: Vec<(String, usize)> = Vec::new();
+        let mut remaining = counts.clone();
+        for id in registry {
+            if let Some(n) = remaining.remove(&id) {
+                out.push((id, n));
+            }
+        }
+        let mut rest: Vec<(String, usize)> = remaining.into_iter().collect();
+        rest.sort();
+        out.extend(rest);
+        Ok(out)
+    }
+
+    /// The registry's label and owners for a lane, when it declares any.
+    pub fn lane_meta(&self, lane: &str) -> Option<(String, Vec<String>)> {
+        self.workflow
+            .lane(lane)
+            .map(|l| (l.label.clone(), l.owners.clone()))
+    }
+
+    /// The claim TTL this workspace runs with, in minutes.
+    pub fn claim_ttl_minutes(&self) -> u32 {
+        self.workflow.coordination.claim_ttl_minutes
+    }
+
+    /// The lane's inbox (ADR 0015, phase 2): threads on this lane's issues
+    /// whose latest comment is not from the lane's own voice — the questions
+    /// still waiting for an answer. The lane's voice is its registered
+    /// `owners`; a lane without owners falls back to the issue's assignees
+    /// plus its current claimant, so an inbox still works before anyone has
+    /// curated the registry. Newest activity first.
+    pub fn inbox(&self, lane: Option<&str>) -> Result<Vec<InboxItem>, DitError> {
+        let mut items = Vec::new();
+        for hit in self.query("", None)? {
+            let issue = &hit.issue;
+            if let Some(want) = lane {
+                if issue.lane.as_deref() != Some(want) {
+                    continue;
+                }
+            }
+            let comments = self.comments(&issue.id)?;
+            if comments.is_empty() {
+                continue;
+            }
+            let voice = self.voice_of(issue);
+            for (root, thread) in threads(&comments) {
+                // The thread's pulse is its newest comment, by `created`
+                // then id — the same order the index lists them in.
+                let last = thread.last().unwrap_or(&root);
+                if voice.contains(last.author.as_str()) {
+                    continue;
+                }
+                items.push(InboxItem {
+                    issue: hit.clone(),
+                    root: root.clone(),
+                    last_author: last.author.clone(),
+                    last_at: last.created.clone(),
+                    replies: thread.len().saturating_sub(1),
+                });
+            }
+        }
+        items.sort_by(|a, b| {
+            b.last_at
+                .cmp(&a.last_at)
+                .then_with(|| b.root.id.cmp(&a.root.id))
+        });
+        Ok(items)
+    }
+
+    /// Who speaks for this issue's lane: the registered owners, or — before
+    /// anyone registered any — the issue's assignees plus its claimant.
+    fn voice_of(&self, issue: &dit_model::Issue) -> std::collections::BTreeSet<String> {
+        let mut voice: std::collections::BTreeSet<String> = self
+            .workflow
+            .lane(issue.lane.as_deref().unwrap_or(""))
+            .map(|l| l.owners.iter().cloned().collect())
+            .unwrap_or_default();
+        if voice.is_empty() {
+            voice.extend(issue.assignees.iter().cloned());
+            if let Some(claimant) = &issue.claimed_by {
+                voice.insert(claimant.clone());
+            }
+        }
+        voice
+    }
+}
+
+/// One unanswered thread: the root comment, who spoke last and when, and how
+/// many replies the thread carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InboxItem {
+    pub issue: IndexedIssue,
+    pub root: Comment,
+    pub last_author: String,
+    /// RFC3339 — for sorting and display only, never ordering semantics.
+    pub last_at: String,
+    pub replies: usize,
+}
+
+/// Group comments into threads. Returns (root, whole thread including the
+/// root, in index order). A reply whose parent is missing from the set
+/// becomes its own root — an orphan is still a conversation, not noise to
+/// drop.
+fn threads(comments: &[Comment]) -> Vec<(Comment, Vec<Comment>)> {
+    fn root_of(
+        comments: &[Comment],
+        c: &Comment,
+        by_id: &std::collections::HashMap<IssueId, usize>,
+    ) -> IssueId {
+        let mut current = c.id;
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            if guard > 64 {
+                // A reply cycle cannot happen through the write path (a reply
+                // must target an existing comment), but a hand-edited file
+                // could; break it by treating where we stand as the root.
+                return current;
+            }
+            match by_id.get(&current) {
+                Some(&ix) => match comments[ix].reply_to {
+                    Some(parent) if by_id.contains_key(&parent) => current = parent,
+                    _ => return current,
+                },
+                None => return current,
+            }
+        }
+    }
+
+    let by_id: std::collections::HashMap<IssueId, usize> = comments
+        .iter()
+        .enumerate()
+        .map(|(ix, c)| (c.id, ix))
+        .collect();
+    let mut order: Vec<IssueId> = Vec::new();
+    let mut grouped: std::collections::HashMap<IssueId, Vec<Comment>> =
+        std::collections::HashMap::new();
+    for c in comments {
+        let root = if c.reply_to.is_some() {
+            root_of(comments, c, &by_id)
+        } else {
+            c.id
+        };
+        if !grouped.contains_key(&root) {
+            order.push(root);
+        }
+        grouped.entry(root).or_default().push(c.clone());
+    }
+    order
+        .into_iter()
+        .filter_map(|root_id| {
+            let thread = grouped.remove(&root_id)?;
+            let root = comments[*by_id.get(&root_id)?].clone();
+            Some((root, thread))
+        })
+        .collect()
+}
+
+/// One ready issue with its derived readiness (ADR 0015).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadyIssue {
+    pub issue: IndexedIssue,
+    pub readiness: Readiness,
+}
+
+/// What kind of claim operation to run (ADR 0015). The flags are mutually
+/// exclusive at the CLI edge; the facade treats `release` first, then
+/// `renew`, as the plain claim.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClaimOptions {
+    /// Skip the readiness guard and refresh an existing claim's timestamp.
+    pub renew: bool,
+    /// Take the issue over from another actor's live claim.
+    pub takeover: bool,
+    /// Clear the claim pair entirely.
+    pub release: bool,
+    /// The human escape hatch: write the claim regardless of any guard.
+    pub force: bool,
+}
+
+/// What `claim` did — `wrote: false` means no commit was needed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimReport {
+    pub wrote: bool,
+    pub note: String,
+}
+
+/// One lane for `init_workflow` to register: id (charset-checked like a
+/// status id), display label, and the advisory owner aliases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneSpec {
+    pub id: String,
+    pub label: String,
+    pub owners: Vec<String>,
+}
+
+/// What `init_workflow` wrote. A second run reports all-false and writes
+/// nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkflowInitReport {
+    pub schema_created: bool,
+    pub lanes_written: bool,
+    pub coordination_written: bool,
+    pub report_template_written: bool,
+}
+
+/// Split `write_workflow` output into (lanes block, coordination block) so
+/// `init_workflow` can append exactly those sections to an existing file.
+/// Blocks absent from the input come back empty.
+fn split_coordination_blocks(text: &str) -> (String, String) {
+    let mut lanes = String::new();
+    let mut coordination = String::new();
+    let mut target: Option<&mut String> = None;
+    for line in text.lines() {
+        if line.starts_with("lanes:") {
+            lanes.push_str("lanes:\n");
+            target = Some(&mut lanes);
+            continue;
+        }
+        if line.starts_with("coordination:") {
+            coordination.push_str("coordination:\n");
+            target = Some(&mut coordination);
+            continue;
+        }
+        if let Some(t) = target.as_deref_mut() {
+            if line.starts_with(' ') {
+                t.push_str(line);
+                t.push('\n');
+            } else {
+                target = None;
+            }
+        }
+    }
+    (lanes, coordination)
+}
+
+/// The coordination block `init_workflow` scaffolds when the workspace's
+/// settings are still the defaults. The canonical emitter skips a default
+/// block (byte-stable round-trips), but scaffolding exists to be read by
+/// humans — the knobs should be visible, not implied. Pinned to parse back
+/// to `Coordination::default()` by the core tests.
+const DEFAULT_COORDINATION_BLOCK: &str = "\
+coordination:
+  claim_ttl_minutes: 15
+  readiness:
+    pick_from: todo
+    gate: terminal
+";
+
+/// The evidence report a waiting actor posts on the blocker's issue (ADR
+/// 0015's phase 2): expectation vs actual, with the request and the response
+/// verbatim. Seeded by `dit workflow init`, not `dit init` — it belongs to
+/// the coordination plane, not to issue authoring.
+const TEMPLATE_INTEGRATION_REPORT: &str = include_str!("../templates/integration-report.md");
+
+impl Dit {
+    /// Issues this actor may pick up right now (ADR 0015): `pick_from`
+    /// status, lane-matching, every blocker through the gate. `until`
+    /// overrides the configured gate for this call only ("review-or-later"),
+    /// never writing anything back. Readiness is derived — nothing here
+    /// touches a file.
+    pub fn ready(
+        &self,
+        lane: Option<&str>,
+        until: Option<&str>,
+    ) -> Result<Vec<ReadyIssue>, DitError> {
+        Ok(self
+            .judge_readiness(lane, until)?
+            .into_iter()
+            .filter(|r| matches!(r.readiness, Readiness::Ready))
+            .collect())
+    }
+
+    /// Issues whose blockers are through the gate but which the workflow
+    /// holds back until what they need is proven (ADR 0024) — each with the
+    /// scenarios that do not yet hold for its `env`. Empty when the workflow
+    /// does not ask for proof.
+    pub fn unproven(&self, lane: Option<&str>) -> Result<Vec<ReadyIssue>, DitError> {
+        Ok(self
+            .judge_readiness(lane, None)?
+            .into_iter()
+            .filter(|r| matches!(r.readiness, Readiness::Unproven { .. }))
+            .collect())
+    }
+
+    /// Readiness for every issue in the lane, with proof applied when the
+    /// workflow asks for it. Reads the index only (I2): proofs were judged
+    /// at reindex, so nothing here reaches the network or the spec's repo.
+    fn judge_readiness(
+        &self,
+        lane: Option<&str>,
+        until: Option<&str>,
+    ) -> Result<Vec<ReadyIssue>, DitError> {
+        let gate = match until {
+            Some(s) => {
+                if !self.workflow.contains_status(s) {
+                    return Err(DitError::Refuse(format!(
+                        "`{s}` is not one of this workflow's statuses — --until takes a status id"
+                    )));
+                }
+                Some(Gate::Until(s.to_owned()))
+            }
+            None => None,
+        };
+        let proof = self.workflow.coordination.readiness.proof;
+        let holding: std::collections::HashSet<(String, String)> =
+            if proof == dit_model::ProofMode::Off {
+                std::collections::HashSet::new()
+            } else {
+                self.index
+                    .morse_proofs()?
+                    .into_iter()
+                    .filter(|p| p.broken.is_none() && p.stale_by == Some(0))
+                    .map(|p| (p.scenario, p.env))
+                    .collect()
+            };
+        let all = self.query("", None)?;
+        let by_id: std::collections::HashMap<IssueId, &str> = all
+            .iter()
+            .map(|h| (h.issue.id, h.issue.status.as_str()))
+            .collect();
+        let mut out = Vec::new();
+        for hit in &all {
+            if let Some(want) = lane {
+                if hit.issue.lane.as_deref() != Some(want) {
+                    continue;
+                }
+            }
+            let blockers: Vec<(IssueId, String)> = hit
+                .issue
+                .blocked_by
+                .iter()
+                .map(|b| {
+                    // A blocker that is not in the index (deleted) is broken:
+                    // the dependency needs a human to re-point it, not a
+                    // silent unblock.
+                    let status = by_id
+                        .get(b)
+                        .map(|s| (*s).to_owned())
+                        .unwrap_or_else(|| "cancelled".to_owned());
+                    (*b, status)
+                })
+                .collect();
+            let r =
+                dit_model::readiness(&hit.issue.status, &blockers, &self.workflow, gate.as_ref());
+            let r = dit_model::apply_proof(
+                r,
+                &hit.issue.needs_scenarios,
+                hit.issue.env.as_deref(),
+                proof,
+                |scenario, env| holding.contains(&(scenario.to_owned(), env.to_owned())),
+            );
+            out.push(ReadyIssue {
+                issue: hit.clone(),
+                readiness: r,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Claim an issue as an actor's exclusive intent, renew a claim, take one
+    /// over, or release it (ADR 0015) — one commit when it writes. The CLI
+    /// guards live here, not in docs: claiming a terminal issue, an issue
+    /// with unsatisfied or broken blockers, or an issue another actor holds
+    /// live is refused with the way out named. A claim is advisory, never a
+    /// lock: staleness only unlocks takeover.
+    pub fn claim(
+        &mut self,
+        id: &IssueId,
+        actor: &str,
+        opts: ClaimOptions,
+    ) -> Result<ClaimReport, DitError> {
+        let target = self
+            .index
+            .get_issue(id)?
+            .ok_or_else(|| DitError::NotFound(id.as_str().to_owned()))?;
+        let issue = &target.issue;
+        let ttl = self.workflow.coordination.claim_ttl_minutes;
+        let liveness = claim_liveness(
+            issue.claimed_by.as_deref(),
+            issue.claimed_at.as_deref(),
+            OffsetDateTime::now_utc(),
+            ttl,
+        );
+        let holder = issue.claimed_by.clone();
+
+        if opts.release {
+            if let (Some(holder), ClaimLiveness::Live) = (&holder, liveness) {
+                if holder != actor && !opts.force {
+                    return Err(DitError::Refuse(format!(
+                        "{} is claimed live by `{holder}` — only they may release it, or pass \
+                         --force",
+                        id.short_ref().as_str()
+                    )));
+                }
+            }
+            let mut tx = self.transaction(actor)?;
+            tx.set_fields(
+                id,
+                FieldPatch {
+                    clear: vec![ClearableField::ClaimedBy, ClearableField::ClaimedAt],
+                    ..FieldPatch::default()
+                },
+            )?;
+            tx.commit(&format!("release {}: {}", id.short_ref().as_str(), actor))?;
+            return Ok(ClaimReport {
+                wrote: true,
+                note: "released".into(),
+            });
+        }
+
+        // The readiness guard: no claiming work that cannot be picked up.
+        // `--renew` refreshes an existing claim and skips it (the issue may
+        // legitimately have moved on since).
+        if !opts.renew {
+            if self.workflow.is_terminal(&issue.status) {
+                return Err(DitError::Refuse(format!(
+                    "`{}` is a terminal status — a finished issue cannot be claimed",
+                    issue.status
+                )));
+            }
+            let blockers: Vec<(IssueId, String)> = issue
+                .blocked_by
+                .iter()
+                .map(|b| {
+                    let status = self
+                        .index
+                        .get_issue(b)?
+                        .map(|t| t.issue.status.clone())
+                        // A blocker missing from the index is broken.
+                        .unwrap_or_else(|| "cancelled".to_owned());
+                    Ok((*b, status))
+                })
+                .collect::<Result<_, DitError>>()?;
+            if let Readiness::Blocked {
+                unsatisfied,
+                broken,
+            } = dit_model::readiness(&issue.status, &blockers, &self.workflow, None)
+            {
+                if !opts.force {
+                    let unsatisfied_list: Vec<String> = unsatisfied
+                        .iter()
+                        .map(|b| b.short_ref().as_str().to_owned())
+                        .collect();
+                    let broken_list: Vec<String> = broken
+                        .iter()
+                        .map(|b| b.short_ref().as_str().to_owned())
+                        .collect();
+                    let mut why = String::new();
+                    if !unsatisfied_list.is_empty() {
+                        why.push_str(&format!(
+                            "blockers not through the gate: {}",
+                            unsatisfied_list.join(", ")
+                        ));
+                    }
+                    if !broken_list.is_empty() {
+                        if !why.is_empty() {
+                            why.push_str("; ");
+                        }
+                        why.push_str(&format!(
+                            "broken dependencies (cancelled or gone): {}",
+                            broken_list.join(", ")
+                        ));
+                    }
+                    return Err(DitError::Refuse(format!(
+                        "blocked — {why}. Clear the blockers, or pass --force to claim anyway"
+                    )));
+                }
+            }
+        }
+
+        // The exclusivity guard.
+        match (&holder, liveness) {
+            (Some(other), ClaimLiveness::Live) if other != actor => {
+                if !opts.takeover && !opts.force {
+                    return Err(DitError::Refuse(format!(
+                        "claimed live by `{other}` (within the last {ttl} min) — pass \
+                         --takeover to take it over"
+                    )));
+                }
+            }
+            (Some(other), ClaimLiveness::Stale) if other != actor => {
+                // A stale claim is takable by plain `claim`; reaching for
+                // `--renew` on someone else's claim reads like a mistake, so
+                // name the right move.
+                if opts.renew && !opts.takeover && !opts.force {
+                    return Err(DitError::Refuse(format!(
+                        "`{other}`'s claim is stale — claim it plainly (no --renew), or \
+                         --takeover if you want the intent recorded as a takeover"
+                    )));
+                }
+            }
+            (Some(own), ClaimLiveness::Live) if own == actor && !opts.renew && !opts.force => {
+                return Ok(ClaimReport {
+                    wrote: false,
+                    note: format!(
+                        "already claimed by you (live, TTL {ttl} min) — --renew refreshes it"
+                    ),
+                });
+            }
+            _ => {}
+        }
+
+        let now = dit_model::format_rfc3339(OffsetDateTime::now_utc());
+        let mut tx = self.transaction(actor)?;
+        tx.set_fields(
+            id,
+            FieldPatch {
+                claimed_by: Some(actor.to_owned()),
+                claimed_at: Some(now),
+                ..FieldPatch::default()
+            },
+        )?;
+        tx.commit(&format!("claim {} as {}", id.short_ref().as_str(), actor))?;
+        Ok(ClaimReport {
+            wrote: true,
+            note: format!("claimed as {actor}"),
+        })
+    }
+
+    /// Scaffold the coordination plane in this workspace (ADR 0015): the
+    /// lane registry + coordination block in workflow.yaml, and the peer
+    /// protocol section in CLAUDE.md. Idempotent — a second run writes
+    /// nothing. Existing workflow.yaml hand edits and comments survive: the
+    /// new blocks are appended textually, only when their top-level keys are
+    /// absent.
+    pub fn init_workflow(&mut self, lanes: &[LaneSpec]) -> Result<WorkflowInitReport, DitError> {
+        let mut report = WorkflowInitReport::default();
+
+        // 1. workflow.yaml — create with the canonical default when absent,
+        //    append the blocks when present but without them.
+        let schema_path = self.store.layout().workflow_yaml();
+        let aux = Workflow {
+            lanes: lanes
+                .iter()
+                .map(|l| dit_model::Lane {
+                    id: l.id.clone(),
+                    label: l.label.clone(),
+                    owners: l.owners.clone(),
+                })
+                .collect(),
+            coordination: self.workflow.coordination.clone(),
+            ..Workflow::default_workflow()
+        };
+        let aux_text = dit_parse::write_workflow(&aux);
+        let (lanes_block, coordination_block) = split_coordination_blocks(&aux_text);
+        // The emitter skips a default coordination block; the scaffold
+        // writes it anyway, so the knobs are visible from day one.
+        let coordination_block = if coordination_block.is_empty() {
+            DEFAULT_COORDINATION_BLOCK.to_owned()
+        } else {
+            coordination_block
+        };
+        let text = match std::fs::read_to_string(&schema_path) {
+            Ok(text) => {
+                let has_lanes = text.lines().any(|l| l.starts_with("lanes:"));
+                let has_coordination = text.lines().any(|l| l.starts_with("coordination:"));
+                if has_lanes && has_coordination {
+                    text
+                } else {
+                    let mut text = text;
+                    if !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    if !has_lanes {
+                        text.push_str(&lanes_block);
+                        report.lanes_written = true;
+                    }
+                    if !has_coordination {
+                        text.push_str(&coordination_block);
+                        report.coordination_written = true;
+                    }
+                    text
+                }
+            }
+            Err(_) => {
+                report.schema_created = true;
+                report.lanes_written = true;
+                report.coordination_written = true;
+                // Seed the whole canonical file: the workspace gets a
+                // materialized workflow, not just the new blocks.
+                let mut seeded = dit_parse::write_workflow(&Workflow::default_workflow());
+                if !seeded.ends_with('\n') {
+                    seeded.push('\n');
+                }
+                seeded.push_str(&lanes_block);
+                seeded.push_str(&coordination_block);
+                seeded
+            }
+        };
+        if report.lanes_written || report.coordination_written || report.schema_created {
+            let parent = schema_path.parent().ok_or_else(|| {
+                DitError::Refuse("workflow.yaml must live inside a directory".into())
+            })?;
+            std::fs::create_dir_all(parent)?;
+            atomic::write(&schema_path, &text)?;
+        }
+
+        // Agent-facing rules are no longer written here: they live in one
+        // generated document and are installed by `dit ai` (ADR 0021).
+
+        // 3. The evidence-report template, seeded like every other template:
+        // only when absent, hand edits survive.
+        let report_template = self
+            .store
+            .layout()
+            .templates_dir()
+            .join("integration-report.md");
+        if !report_template.exists() {
+            std::fs::create_dir_all(report_template.parent().ok_or_else(|| {
+                DitError::Refuse("templates dir must live inside a directory".into())
+            })?)?;
+            atomic::write(&report_template, TEMPLATE_INTEGRATION_REPORT)?;
+            report.report_template_written = true;
+        }
+
+        self.reload_schema();
+
+        let root = self.repo.root().to_owned();
+        if report.lanes_written || report.coordination_written || report.schema_created {
+            let rel = rel_to_root(&root, &schema_path);
+            self.repo.add(&rel)?;
+        }
+        if report.report_template_written {
+            let rel = rel_to_root(&root, &report_template);
+            self.repo.add(&rel)?;
+        }
+        if report.lanes_written
+            || report.coordination_written
+            || report.schema_created
+            || report.report_template_written
+        {
+            self.repo
+                .commit("init workflow coordination: lanes and claim settings")?;
+        }
+        Ok(report)
+    }
+
+    /// Fetch + rebase + push through the merge driver, then rebuild the
+    /// index if anything arrived. Conflicts are a field on the report, not
+    /// an error — the caller has to show them to somebody.
+    pub fn sync(&mut self, opts: SyncOptions) -> Result<SyncReport, DitError> {
+        let mut opts = opts;
+        let report = dit_vcs::sync(&self.repo, &mut opts)?;
+        // A pull moved HEAD (or a rebase rewrote it), and a conflicted
+        // rebase leaves the repo mid-flight — both mean the index no longer
+        // describes reality. Rebuild only when the tree is usable; during a
+        // conflict stop, the index stays at the last good point.
+        if report.pulled > 0 && report.needs_human.is_empty() {
+            self.reindex(ReindexMode::All)?;
+        }
+        Ok(report)
+    }
+}

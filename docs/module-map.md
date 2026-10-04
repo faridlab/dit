@@ -18,14 +18,14 @@ them by bounded context. Update this map in the same pull request that moves a f
 | How a write reaches disk (`Transaction`) | `crates/dit-store/src/store.rs` | `dit-store/src/atomic.rs` (the only place that writes files), `dit-core/src/lib.rs` (`commit_and_absorb`) |
 | Anything that runs git | `crates/dit-vcs/src/git.rs` | Nothing outside `dit-vcs` may run git (I3) |
 | The merge driver | `crates/dit-vcs/src/merge_driver.rs` | The I6 test in `tests/invariants.rs` — read it first |
-| Sync (fetch, rebase, push) | `crates/dit-vcs/src/sync.rs` | `dit-core/src/lib.rs` (`Dit::sync`) |
+| Sync (fetch, rebase, push) | `crates/dit-vcs/src/sync.rs` | `dit-core/src/coordination.rs` (`Dit::sync`) |
 | History (`field_events`) | `crates/dit-vcs/src/history.rs` | `dit-index/src/lib.rs` (the table, ordered by `seq` — I9) |
-| What the index stores or how it catches up | `crates/dit-index/src/lib.rs` | `dit-core/src/lib.rs` (`reindex`, `catch_up`) |
-| A new operation on a workspace | `crates/dit-core/src/lib.rs` (`impl Dit` / `impl Transaction`) | Then expose it in `dit-cli` and `dit-server` |
-| The board, flows, readiness, lanes | `crates/dit-core/src/board.rs`, `flow.rs`, `workflow.rs` | `dit-model/src/readiness.rs`, `flowshape.rs` |
-| Doc pages, document templates, attachments | `crates/dit-core/src/doc_templates.rs`, `attachment.rs` | `dit-model/src/doc.rs` (`DocPath`), `dit-core/templates/docs/` |
+| What the index stores or how it catches up | `crates/dit-index/src/lib.rs` | `dit-core/src/maintenance.rs` (`reindex`, `catch_up`) |
+| A new operation on a workspace | The context's file in `crates/dit-core/src/` — `issues.rs`, `docs.rs`, `releases.rs`, `coordination.rs`, `activity.rs`, `maintenance.rs`, … — each its own `impl Dit` / `impl Transaction` | Then expose it in `dit-cli` and `dit-server`. `lib.rs` keeps only the two types, opening a workspace and the shared write pipeline |
+| The board, flows, readiness, lanes, claims | `crates/dit-core/src/board.rs`, `flow.rs`, `coordination.rs` | `dit-model/src/readiness.rs`, `flowshape.rs` |
+| Doc pages, document templates, attachments | `crates/dit-core/src/docs.rs`, `doc_templates.rs`, `attachment.rs` | `dit-model/src/doc.rs` (`DocPath`), `dit-core/templates/docs/` |
 | The workspaces on a machine | `crates/dit-core/src/registry.rs` | `dit-server/src/hub.rs` (one server, many workspaces) |
-| `dit doctor` | `crates/dit-core/src/lib.rs` (`Dit::doctor`) | `dit-core/src/diagnostics.rs` |
+| `dit doctor` | `crates/dit-core/src/maintenance.rs` (`Dit::doctor`) | `dit-core/src/diagnostics.rs` |
 | The agent guide (`dit ai spec`) | `crates/dit-core/src/agent.rs` | — |
 | Morse: scenarios and specs | `crates/dit-model/src/morse.rs`, `dit-parse/src/morse.rs` | `dit-core/src/morse.rs`; sending lives only in `dit-morse` (I11) |
 | Morse: sending requests, environments | `crates/dit-morse/src/` (`run.rs`, `template.rs`, `local.rs`) | — |
