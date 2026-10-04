@@ -27,7 +27,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | The workspaces on a machine | `crates/dit-core/src/registry.rs` | `dit-server/src/hub.rs` (one server, many workspaces) |
 | `dit doctor` | `crates/dit-core/src/maintenance.rs` (`Dit::doctor`) | `dit-core/src/diagnostics.rs` |
 | The agent guide (`dit ai spec`) | `crates/dit-core/src/agent.rs` | — |
-| Morse: scenarios and specs | `crates/dit-model/src/morse.rs`, `dit-parse/src/morse.rs` | `dit-core/src/morse.rs`; sending lives only in `dit-morse` (I11) |
+| Morse: scenarios and specs | `crates/dit-model/src/morse.rs`, `dit-parse/src/morse.rs` | `dit-core/src/morse/` (`mod.rs` reads and reindexes, `plan.rs`, `run.rs`, `edit.rs`, `env.rs`, `import.rs`); sending lives only in `dit-morse` (I11) |
 | Morse: sending requests, environments | `crates/dit-morse/src/` (`run.rs`, `template.rs`, `local.rs`) | — |
 | The code map | `crates/dit-code/src/` (extraction per language) | `dit-core/src/code.rs`, `dit-model/src/code.rs` |
 | A CLI command | `crates/dit-cli/src/main.rs` | `dit-cli/tests/cli.rs` |
