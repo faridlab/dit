@@ -330,11 +330,10 @@ fn a_code_repository_is_pointed_at_its_workspace_without_a_commit() {
         !report.ignored,
         "nothing ignores it yet, and the report says so"
     );
+    // Compared resolved: git spells a Windows root `C:/…`, canonicalize `\\?\C:\…`.
     assert_eq!(
-        report.file,
-        std::fs::canonicalize(&code)
-            .unwrap()
-            .join("CLAUDE.local.md")
+        std::fs::canonicalize(&report.file).unwrap(),
+        std::fs::canonicalize(code.join("CLAUDE.local.md")).unwrap()
     );
     let text = std::fs::read_to_string(&report.file).unwrap();
     assert!(
