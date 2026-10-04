@@ -100,6 +100,23 @@ pub fn freshness() -> Freshness {
     }
 }
 
+/// `dit upgrade --check` (ADR 0032): one line a program can read —
+/// `update <version>` when a newer release exists, `current <version>`
+/// otherwise. It installs nothing, so it works wherever this binary lives,
+/// inside DIT.app included.
+pub fn check() -> Result<String, String> {
+    Ok(check_line(env!("CARGO_PKG_VERSION"), &latest_tag()?))
+}
+
+fn check_line(current: &str, latest: &str) -> String {
+    match (parse_version(current), parse_version(latest)) {
+        (Some(have), Some(newest)) if newest > have => {
+            format!("update {}", latest.trim_start_matches('v'))
+        }
+        _ => format!("current {current}"),
+    }
+}
+
 /// Downloads and installs a release, replacing this binary. `None` means the
 /// latest release; `Some("0.1.9")` (with or without the `v`) that exact one.
 /// Returns a human line for the caller to print.
@@ -364,6 +381,17 @@ fn install(_tarball: &[u8], _exe: &Path) -> Result<(), String> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    // What `dit upgrade --check` answers the menu bar app (ADR 0032): an
+    // update only for a newer release — never a downgrade, and never for an
+    // unparseable tag.
+    #[test]
+    fn the_check_names_an_update_only_when_the_release_is_newer() {
+        assert_eq!(check_line("0.14.0", "v0.15.0"), "update 0.15.0");
+        assert_eq!(check_line("0.14.0", "v0.14.0"), "current 0.14.0");
+        assert_eq!(check_line("0.14.0", "v0.13.2"), "current 0.14.0");
+        assert_eq!(check_line("0.14.0", "nightly"), "current 0.14.0");
+    }
 
     // Found in use: `dit` from the Homebrew cask is a symlink into DIT.app,
     // and `current_exe` answers the symlink — so `dit upgrade` replaced

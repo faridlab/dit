@@ -114,6 +114,11 @@ enum Command {
     Upgrade {
         /// An exact version, e.g. 0.1.9 or v0.1.9. Default: the latest release.
         version: Option<String>,
+        /// Only say whether a newer release exists — `update <version>` or
+        /// `current <version>` — and install nothing. The menu bar app asks
+        /// this way.
+        #[arg(long, conflicts_with = "version")]
+        check: bool,
     },
     /// List and edit the issue templates `.dit/templates/` holds.
     Templates {
@@ -968,7 +973,17 @@ fn run(cli: Cli) -> Result<ExitCode, DitError> {
             println!("merge driver registered: {}", exe.display());
             Ok(ExitCode::SUCCESS)
         }
-        Command::Upgrade { version } => {
+        Command::Upgrade { check: true, .. } => match upgrade::check() {
+            Ok(line) => {
+                println!("{line}");
+                Ok(ExitCode::SUCCESS)
+            }
+            Err(e) => {
+                eprintln!("dit upgrade --check: {e}");
+                Ok(ExitCode::from(1))
+            }
+        },
+        Command::Upgrade { version, .. } => {
             // No workspace needed: this command is about the binary itself.
             // Its failures are download/verify problems, not workspace
             // errors, so they print and fail the exit code directly.
