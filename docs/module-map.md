@@ -51,7 +51,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | Morse screens | `views/morse/` |
 | The code map screen | `views/CodeView.tsx`, `views/code/` |
 | Workspaces, the first-run page | `components/Workspaces.tsx`, `lib/workspace.ts` |
-| Styles | `styles.css` (one file for now), `editor/editor.css` |
+| Styles | `styles/<area>.css`, listed in cascade order by `styles.css`; `editor/editor.css` for the editor |
 
 ## Tests
 

@@ -1,0 +1,218 @@
+/* Colour tokens: light, dark by system preference, and dark by choice. */
+
+/* Light — the default. Slightly cool neutrals; white working surface,
+   off-white chrome. */
+:root {
+  color-scheme: light;
+  --dit-app: #ffffff;
+  --dit-panel: #f5f7f8;
+  --dit-card: #ffffff;
+  --dit-sunken: #edf0f2;
+  --dit-hover: rgba(22, 27, 30, 0.045);
+  --dit-active: rgba(15, 118, 110, 0.1);
+  --dit-mark: rgba(15, 118, 110, 0.18);
+  --dit-edge: #e1e6e9;
+  --dit-ctl: #cbd3d8;
+  --dit-dim: #a6b0b7;
+  --dit-rowline: #eef1f3;
+
+  --dit-ink: #161b1e;
+  --dit-ink-2: #414c54;
+  --dit-muted: #76828b;
+  --dit-faint: #a6b0b7;
+
+  --dit-accent: #0f766e;
+  --dit-accent-hi: #0d9488;
+  --dit-accent-soft: rgba(15, 118, 110, 0.12);
+  --dit-on-accent: #ffffff;
+  --dit-context: #0b5d57;
+
+  --dit-done-bg: rgba(4, 120, 87, 0.1);
+  --dit-done-line: rgba(4, 120, 87, 0.35);
+  --dit-done-text: #047857;
+  --dit-doing-bg: rgba(3, 105, 161, 0.1);
+  --dit-doing-line: rgba(3, 105, 161, 0.35);
+  --dit-doing-text: #0369a1;
+  --dit-todo-bg: rgba(107, 119, 128, 0.12);
+  --dit-todo-line: #cbd3d8;
+  --dit-todo-text: #6b7780;
+  --dit-warn-bg: rgba(180, 83, 9, 0.1);
+  --dit-warn-line: rgba(180, 83, 9, 0.4);
+  --dit-warn-text: #b45309;
+  --dit-warn-text-dim: #92400e;
+  --dit-crit-bg: rgba(220, 38, 38, 0.1);
+  --dit-crit-line: rgba(220, 38, 38, 0.4);
+  --dit-crit-text: #dc2626;
+  --dit-crit-text-dim: #b91c1c;
+
+  --dit-p0: #dc2626;
+  --dit-p1: #ea580c;
+  --dit-p2: #ca8a04;
+  --dit-p3: #0284c7;
+  --dit-p4: #9aa3aa;
+
+  /* HTTP methods, on the Morse screen only — a verb, never a state. */
+  /* Code map clusters: a categorical set, one per top folder; the last is "other". */
+  --dit-cat-0: #2563eb;
+  --dit-cat-1: #ea580c;
+  --dit-cat-2: #059669;
+  --dit-cat-3: #dc2626;
+  --dit-cat-4: #7c3aed;
+  --dit-cat-5: #0891b2;
+  --dit-cat-6: #db2777;
+  --dit-cat-7: #65a30d;
+  --dit-cat-8: #a16207;
+  --dit-cat-9: #8b98a1;
+  --dit-m-get: #047857;
+  --dit-m-post: #b45309;
+  --dit-m-put: #1d4ed8;
+  --dit-m-patch: #7c3aed;
+  --dit-m-delete: #be123c;
+
+  --dit-shadow: 0 1px 2px rgba(22, 27, 30, 0.06), 0 10px 30px rgba(22, 27, 30, 0.1);
+  --dit-shadow-lg: 0 2px 6px rgba(22, 27, 30, 0.08), 0 24px 60px rgba(22, 27, 30, 0.18);
+  --dit-scrim: rgba(10, 14, 16, 0.35);
+}
+
+/* Dark — its own steps, not an inversion. Guarded so an explicit light
+   choice beats a dark OS. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --dit-app: #121618;
+    --dit-panel: #0c0f11;
+    --dit-card: #171c20;
+    --dit-sunken: #0e1214;
+    --dit-hover: rgba(231, 235, 237, 0.05);
+  --dit-active: rgba(20, 184, 166, 0.14);
+  --dit-mark: rgba(20, 184, 166, 0.28);
+    --dit-active: rgba(20, 184, 166, 0.14);
+    --dit-mark: rgba(20, 184, 166, 0.28);
+    --dit-edge: #212930;
+    --dit-ctl: #2e3840;
+    --dit-dim: #55606a;
+    --dit-rowline: #15191c;
+
+    --dit-ink: #e7ebed;
+    --dit-ink-2: #b7c0c6;
+    --dit-muted: #818d96;
+    --dit-faint: #55606a;
+
+    --dit-accent: #14b8a6;
+    --dit-accent-hi: #2dd4bf;
+    --dit-accent-soft: rgba(20, 184, 166, 0.16);
+    --dit-on-accent: #06201c;
+    --dit-context: #5eead4;
+
+    --dit-done-bg: rgba(52, 211, 153, 0.12);
+    --dit-done-line: rgba(52, 211, 153, 0.35);
+    --dit-done-text: #34d399;
+    --dit-doing-bg: rgba(56, 189, 248, 0.12);
+    --dit-doing-line: rgba(56, 189, 248, 0.35);
+    --dit-doing-text: #38bdf8;
+    --dit-todo-bg: rgba(161, 169, 176, 0.12);
+    --dit-todo-line: #2e3840;
+    --dit-todo-text: #a1a9b0;
+    --dit-warn-bg: rgba(251, 191, 36, 0.12);
+    --dit-warn-line: rgba(251, 191, 36, 0.4);
+    --dit-warn-text: #fbbf24;
+    --dit-warn-text-dim: #fcd34d;
+    --dit-crit-bg: rgba(248, 113, 113, 0.14);
+    --dit-crit-line: rgba(248, 113, 113, 0.4);
+    --dit-crit-text: #f87171;
+    --dit-crit-text-dim: #fca5a5;
+
+    --dit-p0: #f87171;
+    --dit-p1: #fb923c;
+    --dit-p2: #facc15;
+    --dit-p3: #38bdf8;
+    --dit-p4: #5f6a73;
+    --dit-cat-0: #60a5fa;
+    --dit-cat-1: #fb923c;
+    --dit-cat-2: #34d399;
+    --dit-cat-3: #f87171;
+    --dit-cat-4: #a78bfa;
+    --dit-cat-5: #22d3ee;
+    --dit-cat-6: #f472b6;
+    --dit-cat-7: #a3e635;
+    --dit-cat-8: #facc15;
+    --dit-cat-9: #6b7780;
+    --dit-m-get: #34d399;
+    --dit-m-post: #fbbf24;
+    --dit-m-put: #60a5fa;
+    --dit-m-patch: #c4b5fd;
+    --dit-m-delete: #fb7185;
+
+    --dit-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.45);
+    --dit-shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.5), 0 28px 70px rgba(0, 0, 0, 0.6);
+    --dit-scrim: rgba(0, 0, 0, 0.55);
+  }
+}
+
+/* The same dark steps again, so an explicit dark choice wins over a light OS. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --dit-app: #121618;
+  --dit-panel: #0c0f11;
+  --dit-card: #171c20;
+  --dit-sunken: #0e1214;
+  --dit-hover: rgba(231, 235, 237, 0.05);
+  --dit-edge: #212930;
+  --dit-ctl: #2e3840;
+  --dit-dim: #55606a;
+  --dit-rowline: #15191c;
+
+  --dit-ink: #e7ebed;
+  --dit-ink-2: #b7c0c6;
+  --dit-muted: #818d96;
+  --dit-faint: #55606a;
+
+  --dit-accent: #14b8a6;
+  --dit-accent-hi: #2dd4bf;
+  --dit-accent-soft: rgba(20, 184, 166, 0.16);
+  --dit-on-accent: #06201c;
+  --dit-context: #5eead4;
+
+  --dit-done-bg: rgba(52, 211, 153, 0.12);
+  --dit-done-line: rgba(52, 211, 153, 0.35);
+  --dit-done-text: #34d399;
+  --dit-doing-bg: rgba(56, 189, 248, 0.12);
+  --dit-doing-line: rgba(56, 189, 248, 0.35);
+  --dit-doing-text: #38bdf8;
+  --dit-todo-bg: rgba(161, 169, 176, 0.12);
+  --dit-todo-line: #2e3840;
+  --dit-todo-text: #a1a9b0;
+  --dit-warn-bg: rgba(251, 191, 36, 0.12);
+  --dit-warn-line: rgba(251, 191, 36, 0.4);
+  --dit-warn-text: #fbbf24;
+  --dit-warn-text-dim: #fcd34d;
+  --dit-crit-bg: rgba(248, 113, 113, 0.14);
+  --dit-crit-line: rgba(248, 113, 113, 0.4);
+  --dit-crit-text: #f87171;
+  --dit-crit-text-dim: #fca5a5;
+
+  --dit-p0: #f87171;
+  --dit-p1: #fb923c;
+  --dit-p2: #facc15;
+  --dit-p3: #38bdf8;
+  --dit-p4: #5f6a73;
+  --dit-cat-0: #60a5fa;
+  --dit-cat-1: #fb923c;
+  --dit-cat-2: #34d399;
+  --dit-cat-3: #f87171;
+  --dit-cat-4: #a78bfa;
+  --dit-cat-5: #22d3ee;
+  --dit-cat-6: #f472b6;
+  --dit-cat-7: #a3e635;
+  --dit-cat-8: #facc15;
+  --dit-cat-9: #6b7780;
+  --dit-m-get: #34d399;
+  --dit-m-post: #fbbf24;
+  --dit-m-put: #60a5fa;
+  --dit-m-patch: #c4b5fd;
+  --dit-m-delete: #fb7185;
+
+  --dit-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.45);
+  --dit-shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.5), 0 28px 70px rgba(0, 0, 0, 0.6);
+  --dit-scrim: rgba(0, 0, 0, 0.55);
+}

@@ -1,0 +1,85 @@
+/* Shared chrome: the notes drawer, menus, the bulk bar, quick add, the composer, editable surfaces, the logo and tooltips. */
+
+@layer components {
+/* ---------- design notes drawer ---------- */
+.notes{position:fixed;top:0;right:0;bottom:0;width:min(400px,94vw);background:var(--bg);border-left:1px solid var(--edge);box-shadow:var(--shadow-lg);transform:translateX(102%);transition:transform .24s cubic-bezier(.2,0,0,1);z-index:60;display:flex;flex-direction:column}
+.notes.open{transform:none}
+.notes-h{height:48px;display:flex;align-items:center;gap:8px;padding:0 10px 0 18px;border-bottom:1px solid var(--edge);font-weight:600}
+.notes-h .sp{flex:1}
+.notes-b{overflow:auto;padding:16px 18px 40px;display:flex;flex-direction:column;gap:22px;font-size:12.5px;color:var(--ink-2)}
+.notes-b h3{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 8px}
+.note{padding:10px 12px;border:1px solid var(--edge);border-radius:var(--r-lg);background:var(--surface);display:flex;flex-direction:column;gap:4px}
+.note b{color:var(--ink);font-weight:500;font-size:13px}
+.note p{margin:0;line-height:1.5}
+.note .try{display:inline-flex;align-items:center;gap:4px;color:var(--accent-ink);font-weight:500;font-size:12px;margin-top:2px}
+.note .try:hover{text-decoration:underline}
+.notes-b ol{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px}
+.notes-b .q{padding:8px 0;border-bottom:1px solid var(--edge)}
+.notes-b .q b{display:block;color:var(--ink);font-weight:500;margin-bottom:2px}
+.notes-b .keys{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;align-items:center}
+.notes-b .keys kbd{justify-self:start}
+.toast{position:fixed;left:50%;bottom:44px;transform:translate(-50%,10px);background:var(--ink);color:var(--bg);font-size:12.5px;padding:8px 14px;border-radius:8px;opacity:0;transition:.18s;pointer-events:none;z-index:70}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+
+@media (max-width:900px){
+  .menu-btn{display:inline-flex}
+  .page{grid-template-columns:1fr}.page .rail{border-left:0;border-top:1px solid var(--edge)}
+  .home,.doc,.settings,.search{padding-left:16px;padding-right:16px}
+}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important}}
+/* ---------- popover menus / context menus ---------- */
+.menu{z-index:80;min-width:220px;max-width:320px;background:var(--surface);border:1px solid var(--edge);border-radius:10px;box-shadow:var(--shadow-lg);padding:5px;display:flex;flex-direction:column;gap:1px}
+.menu .mh{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:6px 9px 4px}
+.menu .mi{display:flex;align-items:center;gap:8px;height:30px;padding:0 9px;border-radius:6px;text-align:left;width:100%;font-size:12.5px;color:var(--ink)}
+.menu .mi:hover,.menu .mi:focus-visible{background:var(--hover)}
+.menu .mi .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.menu .mi kbd{opacity:.8}
+.menu .mi.danger{color:var(--crit)}
+.menu .mi .chk{opacity:1}
+.menu .mi.on .lbl{font-weight:500}
+.menu .sep{height:1px;background:var(--edge);margin:4px 2px}
+.menu .txt{padding:4px 9px 8px;font-size:12px;color:var(--muted);line-height:1.45;overflow-wrap:anywhere}
+.menu .in{display:flex;gap:6px;padding:4px 5px 5px}
+.menu .in input{flex:1;height:30px;border:1px solid var(--edge);border-radius:6px;background:var(--bg);padding:0 9px;outline:0;min-width:0}
+.menu .in input:focus{border-color:var(--accent)}
+.menu .in .btn{height:30px}
+/* ---------- bulk bar ---------- */
+.bulk{display:flex;align-items:center;gap:8px;padding:8px 20px;border-bottom:1px solid var(--edge);background:var(--active);font-size:12.5px}
+.bulk b{font-weight:500}
+.bulk .sp{flex:1}
+/* ---------- quick add input ---------- */
+.qadd.open{border-style:solid;border-color:var(--accent);background:var(--surface);cursor:text;padding:0 10px;justify-content:flex-start}
+.qadd.open input{flex:1;border:0;outline:0;background:transparent;font-size:12.5px}
+/* ---------- composer page ---------- */
+.compose{max-width:820px;margin:0 auto;padding:30px 40px 80px;display:flex;flex-direction:column;gap:22px}
+.compose .ttl-in{font-size:24px;font-weight:600;letter-spacing:-.015em;border:0;outline:0;background:transparent;width:100%;padding:0}
+.compose .ttl-in::placeholder{color:var(--faint)}
+.compose .body-in{min-height:180px;border:1px solid var(--edge);border-radius:var(--r-lg);padding:12px 14px;font-size:13.5px;line-height:1.6;outline:0;background:var(--surface)}
+.compose .body-in:focus{border-color:var(--accent)}
+.compose .body-in:empty::before{content:attr(data-ph);color:var(--faint)}
+.compose .actions{display:flex;align-items:center;gap:8px}
+.compose .actions .sp{flex:1}
+/* ---------- editable surfaces ---------- */
+.md[contenteditable]{outline:0;min-height:24px}
+.md[contenteditable]:empty::before{content:"Describe it. / for blocks.";color:var(--faint)}
+.ttl[contenteditable]{outline:0}
+.ttl[contenteditable]:focus{border-color:var(--accent)}
+.src{font:12.5px/1.6 var(--mono);white-space:pre-wrap;background:var(--sunken);border:1px solid var(--edge);border-radius:var(--r-lg);padding:14px 16px;outline:0;min-height:200px}
+.diagram .dh button{color:var(--muted);font:inherit;padding:0 4px;border-radius:3px}
+.diagram .dh button.on{color:var(--ink);background:var(--hover)}
+.diagram .dh button:hover{color:var(--ink)}
+.diagram pre{margin:0;font:11.5px/1.5 var(--mono);white-space:pre-wrap;max-height:220px;overflow:auto;color:var(--ink-2)}
+.tree .row.selfold{background:var(--hover)}
+.tree .row input{flex:1;height:22px;border:1px solid var(--accent);border-radius:4px;background:var(--surface);padding:0 6px;outline:0;font-size:12.5px;min-width:0}
+.hist .h.click{cursor:pointer}.hist .h.click:hover{border-color:var(--accent)}
+.sec-h a.dql:hover{color:var(--accent-ink);text-decoration:underline}
+.props .v.ro{cursor:default}.props .v.ro:hover{background:transparent}
+.tr.th span.sortable{cursor:pointer}.tr.th span.sortable:hover{color:var(--ink)}
+.tr.th span.sorted{color:var(--ink)}
+.status button.it{cursor:pointer}
+/* ---------- logo ---------- */
+.ws .logo-img{width:24px;height:24px;border-radius:6px;flex:none;object-fit:contain}
+/* ---------- tooltip ---------- */
+.tip{position:fixed;z-index:90;pointer-events:none;background:var(--ink);color:var(--bg);padding:7px 10px;border-radius:7px;font-size:12px;line-height:1.4;max-width:300px;box-shadow:var(--shadow)}
+.tip b{display:block;font-weight:500}.tip span{opacity:.8}
+}

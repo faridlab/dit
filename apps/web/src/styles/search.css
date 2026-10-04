@@ -1,0 +1,52 @@
+/* Settings, search and the command palette. */
+
+@layer components {
+/* ---------- settings / search ---------- */
+.settings{max-width:720px;margin:0 auto;padding:30px 40px 80px;display:flex;flex-direction:column;gap:34px}
+.settings h1{font-size:22px;margin:0;font-weight:600;letter-spacing:-.01em}
+.sset{display:flex;flex-direction:column;gap:12px}
+.sset p{margin:0;color:var(--ink-2);font-size:12.5px;max-width:60ch}
+.opt{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--edge);border-radius:var(--r-lg);text-align:left;background:var(--surface)}
+.opt.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.opt .rd{width:14px;height:14px;border-radius:50%;border:1.5px solid var(--edge-2);margin-top:2px;flex:none;display:grid;place-items:center}
+.opt.on .rd{border-color:var(--accent)}.opt.on .rd::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.opt b{font-weight:500;display:block;margin-bottom:2px}
+.opt span{color:var(--muted);font-size:12px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field label{font-size:12px;color:var(--muted)}
+.field input,.field select{height:32px;border:1px solid var(--edge);border-radius:var(--r);background:var(--surface);padding:0 10px;outline:0}
+.field input:focus{border-color:var(--accent)}
+.search{max-width:860px;margin:0 auto;padding:22px 32px 60px;display:flex;flex-direction:column;gap:20px}
+.sbox{display:flex;align-items:center;gap:10px;height:42px;border:1px solid var(--edge);border-radius:var(--r-lg);padding:0 12px;font:14px var(--mono);background:var(--surface)}
+.sbox:focus-within{border-color:var(--accent)}
+.sbox input{flex:1;border:0;outline:0;background:transparent;font:inherit}
+.ex{display:flex;flex-wrap:wrap;gap:6px}
+.ex button{font:11.5px var(--mono);color:var(--ink-2);border:1px solid var(--edge);border-radius:12px;padding:3px 10px;background:var(--surface)}
+.ex button:hover{border-color:var(--accent);color:var(--accent-ink)}
+.res{display:flex;flex-direction:column;gap:2px}
+.rrow{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:start;padding:8px 10px;border-radius:var(--r);text-align:left;width:100%}
+.rrow:hover{background:var(--hover)}
+.rrow .t{font-size:13px}
+.rrow .sn{font-size:12px;color:var(--muted);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rrow .meta{font:11px var(--mono);color:var(--faint);white-space:nowrap;padding-top:2px}
+
+/* ---------- palette ---------- */
+.overlay{position:fixed;inset:0;background:rgba(10,14,16,.35);display:none;align-items:flex-start;justify-content:center;padding-top:12vh;z-index:50;backdrop-filter:blur(2px)}
+.overlay.open{display:flex}
+.pal{width:min(700px,94vw);background:var(--surface);border:1px solid var(--edge);border-radius:12px;box-shadow:var(--shadow-lg);display:flex;flex-direction:column;overflow:hidden;max-height:70vh}
+.pal-in{display:flex;align-items:center;gap:10px;height:52px;padding:0 16px;border-bottom:1px solid var(--edge)}
+.pal-in input{flex:1;border:0;outline:0;background:transparent;font-size:15px}
+.pal-in input::placeholder{color:var(--faint)}
+.pal-in .esc{font:10.5px var(--mono);color:var(--faint);border:1px solid var(--edge);border-radius:4px;padding:1px 5px}
+.pal-list{overflow:auto;padding:6px;display:flex;flex-direction:column;gap:2px;min-height:120px}
+.pal-g{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:10px 10px 4px}
+.pi{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 10px;border-radius:8px;text-align:left;width:100%}
+.pi.on{background:var(--active)}
+.pi .t{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pi .sn{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}
+.pi .meta{font:11px var(--mono);color:var(--faint);white-space:nowrap}
+.pi svg{color:var(--muted)}
+.pal-f{height:36px;border-top:1px solid var(--edge);display:flex;align-items:center;gap:14px;padding:0 14px;font:11px var(--mono);color:var(--muted)}
+.pal-f .sp{flex:1}
+.pal-f .k{display:flex;gap:5px;align-items:center}
+}

@@ -1,0 +1,64 @@
+/* The Tailwind theme: the names components use, mapped onto the tokens. */
+
+/* Two themes, one token set. Components use only the Tailwind names below
+   (bg-app, text-ink, border-edge, …); those resolve to the --dit-* custom
+   properties, which is where the palette actually lives. Swapping or adding
+   a theme means editing this file and nothing else.
+
+   The viewer has three states: an explicit choice stamps data-theme on
+   <html> (see lib/theme.ts); "system" stamps nothing and follows the OS. */
+@theme inline {
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --radius: 0.375rem;
+
+  /* Surfaces, from the page inward. */
+  --color-app: var(--dit-app);
+  --color-panel: var(--dit-panel);
+  --color-card: var(--dit-card);
+  --color-sunken: var(--dit-sunken);
+  --color-hover: var(--dit-hover);
+  --color-edge: var(--dit-edge);
+  --color-ctl: var(--dit-ctl);
+  --color-dim: var(--dit-dim);
+  --color-rowline: var(--dit-rowline);
+
+  /* Text, from loudest to quietest. */
+  --color-ink: var(--dit-ink);
+  --color-ink-2: var(--dit-ink-2);
+  --color-muted: var(--dit-muted);
+  --color-faint: var(--dit-faint);
+
+  /* The one saturated color in the product: primary actions and selection. */
+  --color-accent: var(--dit-accent);
+  --color-accent-hi: var(--dit-accent-hi);
+  --color-accent-soft: var(--dit-accent-soft);
+  --color-on-accent: var(--dit-on-accent);
+  --color-context: var(--dit-context);
+
+  /* Status colors are reserved for state — never decoration. */
+  --color-done-bg: var(--dit-done-bg);
+  --color-done-line: var(--dit-done-line);
+  --color-done-text: var(--dit-done-text);
+  --color-doing-bg: var(--dit-doing-bg);
+  --color-doing-line: var(--dit-doing-line);
+  --color-doing-text: var(--dit-doing-text);
+  --color-todo-bg: var(--dit-todo-bg);
+  --color-todo-line: var(--dit-todo-line);
+  --color-todo-text: var(--dit-todo-text);
+  --color-warn-bg: var(--dit-warn-bg);
+  --color-warn-line: var(--dit-warn-line);
+  --color-warn-text: var(--dit-warn-text);
+  --color-warn-text-dim: var(--dit-warn-text-dim);
+  --color-crit-bg: var(--dit-crit-bg);
+  --color-crit-line: var(--dit-crit-line);
+  --color-crit-text: var(--dit-crit-text);
+  --color-crit-text-dim: var(--dit-crit-text-dim);
+
+  /* Priority dots: p0 is on fire, p4 is whenever. */
+  --color-p0: var(--dit-p0);
+  --color-p1: var(--dit-p1);
+  --color-p2: var(--dit-p2);
+  --color-p3: var(--dit-p3);
+  --color-p4: var(--dit-p4);
+}

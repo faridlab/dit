@@ -1,0 +1,102 @@
+/* The workbench: activity bar, side panel and its sections, the workspace switcher. */
+
+@layer components {
+/* ---------- the workbench: activity bar · side panel · sections ----------
+   Three regions, VS Code-style. The activity bar holds one icon per kind of
+   place; the side panel holds that place's sub-menu on top and the open
+   view's own sections split below it. Ported from the approved prototype. */
+.ab{width:48px;flex:none;background:var(--dit-panel);border-right:1px solid var(--edge);display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 0}
+.ab-logo{width:36px;height:36px;border-radius:8px;display:grid;place-items:center;margin-bottom:8px}
+.ab-logo:hover{background:var(--hover)}
+.ab-i{position:relative;width:40px;height:40px;border-radius:8px;display:grid;place-items:center;color:var(--muted)}
+.ab-i svg.i{width:20px;height:20px;stroke-width:1.6}
+.ab-i:hover{color:var(--ink);background:var(--hover)}
+.ab-i.on{color:var(--ink)}
+.ab-i.on::before{content:"";position:absolute;left:-4px;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--accent)}
+.ab-i.on.folded::before{background:var(--edge-2)}
+.ab-i:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.ab-badge{position:absolute;right:2px;bottom:4px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--accent);color:var(--on-accent);font:600 9.5px/16px var(--sans);text-align:center;pointer-events:none}
+.ab-tip{position:absolute;left:46px;top:50%;transform:translateY(-50%);display:grid;grid-template-columns:auto auto;gap:2px 10px;align-items:center;min-width:180px;max-width:260px;background:var(--raised);border:1px solid var(--edge);box-shadow:var(--shadow-lg);padding:6px 9px;border-radius:7px;text-align:left;font-size:12px;color:var(--ink);pointer-events:none;opacity:0;transition:opacity .1s .35s;z-index:90;white-space:normal}
+.ab-tip b{font-weight:600}
+.ab-tip kbd{justify-self:end}
+.ab-tip span{grid-column:1/-1;color:var(--muted);font-size:11.5px;line-height:1.4}
+.ab-i:hover .ab-tip,.ab-i:focus-visible .ab-tip{opacity:1}
+.ab-sp{flex:1}
+
+.spanel{flex:none;position:relative;background:var(--bg);border-right:1px solid var(--edge);min-height:0;overflow:hidden;transition:width .18s cubic-bezier(.2,0,0,1)}
+.spanel.folded{border-color:transparent}
+.spanel.folded > *{pointer-events:none}
+.sp-inner{height:100%;display:flex;flex-direction:column;min-height:0}
+.sp-h{display:flex;align-items:center;gap:6px;height:36px;padding:0 6px 0 14px;flex:none;font-size:11px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;color:var(--muted)}
+.sp-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* The workspace switcher (ADR 0028): the panel's title, and plainly a menu. */
+.sp-ws{flex:1;min-width:0;display:flex;align-items:center;gap:6px;height:28px;margin-left:-6px;padding:0 6px;border-radius:6px;font-size:13px;font-weight:600;letter-spacing:0;text-transform:none;color:var(--ink);text-align:left}
+.sp-ws:hover,.sp-ws[data-state="open"]{background:var(--hover)}
+.sp-ws-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-ws svg.i{width:14px;height:14px;flex:none;color:var(--muted)}
+.sp-fold{width:24px;height:24px;border-radius:5px;display:grid;place-items:center;color:var(--muted)}
+.sp-fold:hover{background:var(--hover);color:var(--ink)}
+.sp-fold svg.i{width:14px;height:14px}
+.sp-search{margin:0 10px 6px;width:auto;flex:none}
+.sp-menu{flex:none;display:flex;flex-direction:column;gap:1px;padding:2px 8px 8px}
+.sp-row{display:flex;align-items:center;gap:9px;height:30px;padding:0 8px;border-radius:var(--r);color:var(--ink-2);text-align:left}
+.sp-row:hover{background:var(--hover);color:var(--ink)}
+.sp-row.on{background:var(--active);color:var(--accent-ink);font-weight:500}
+.sp-row .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sp-row .cnt{font:11px var(--mono);color:var(--muted)}
+.sp-row.on .cnt{color:var(--accent-ink)}
+.sp-row.child{padding-left:33px;height:28px;font-size:12.5px}
+.sp-views{flex:1;min-height:0;display:flex;flex-direction:column;border-top:1px solid var(--edge);overflow:hidden}
+/* Inside the panel's edge: the panel clips its overflow, so a handle that
+   hung past it would be half unreachable. */
+.sp-resize{position:absolute;top:0;right:0;bottom:0;width:5px;cursor:col-resize;z-index:5;touch-action:none}
+.sp-resize:hover,.sp-resize.drag{background:var(--accent);opacity:.45}
+.spanel.folded .sp-resize{display:none}
+
+/* One view in the lower split. It hugs its content until someone drags it;
+   the view a panel is mostly for (`fill`) takes the room nobody else uses. */
+.ps{display:flex;flex-direction:column;min-height:0;flex:0 1 auto;border-bottom:1px solid var(--edge);position:relative}
+.ps.fill.open{flex:1 1 auto}
+.ps:not(.open){flex:none}
+.ps:last-child{border-bottom:0}
+.ps-sash{position:absolute;left:0;right:0;top:-3px;height:6px;cursor:row-resize;z-index:4;touch-action:none}
+.ps:first-child .ps-sash,.ps:not(.open) .ps-sash{display:none}
+.ps-sash:hover,.ps-sash.drag{background:var(--accent);opacity:.45}
+.ps-h{display:flex;align-items:center;gap:4px;height:28px;padding:0 6px 0 4px;flex:none}
+.ps-h:hover{background:var(--hover)}
+.ps-t{flex:1;min-width:0;display:flex;align-items:center;gap:4px;height:100%;text-align:left;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-2)}
+.ps-t .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ps-t .chev{width:12px;height:12px;color:var(--muted);transition:transform .12s}
+.ps.open .ps-t .chev{transform:rotate(90deg)}
+.ps-cnt{font:11px var(--mono);color:var(--faint);white-space:nowrap}
+.ps-cnt a{color:inherit}
+.ps-acts{display:flex;align-items:center;gap:2px}
+.ps-acts button{color:var(--muted);display:grid;place-items:center;min-width:20px;height:20px;border-radius:4px}
+.ps-acts button:hover{background:var(--hover);color:var(--ink)}
+.ps-b{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 8px 10px;scrollbar-gutter:stable}
+.ps-b > .sb-body{padding:0}
+.ps-b .row.ol-2{padding-left:22px}.ps-b .row.ol-3{padding-left:36px}.ps-b .row.ol-4{padding-left:50px}
+.ps-b .row.ol svg{color:var(--faint)}
+@media (prefers-reduced-motion:reduce){.spanel,.ps-t .chev{transition:none}.ab-tip{transition:none}}
+@media (max-width:900px){
+  .spanel{position:absolute;left:48px;top:0;bottom:26px;z-index:20;box-shadow:var(--shadow-lg)}
+  .spanel.folded{box-shadow:none}
+}
+.content { display: flex; flex-direction: column; }
+/* Centered pages sit in a flex column: without an explicit width a
+   `margin: 0 auto` child shrinks to its content instead of its max-width. */
+.home, .doc, .settings, .search, .tlv, .compose, .road { width: 100%; }
+/* cmdk marks the highlighted row with data-selected; the design's `.on`. */
+.pi[data-selected="true"] { background: var(--active); }
+/* cmdk renders group headings as a div it labels itself; the design's `.pal-g`. */
+[cmdk-group-heading] { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding: 10px 10px 4px; }
+[cmdk-group-items] { display: flex; flex-direction: column; gap: 2px; }
+.overlay.open { display: flex; }
+/* A density bar for a day older than the loaded feed cannot be travelled to. */
+.dens .db[aria-disabled="true"] { opacity: .35; cursor: default; }
+/* The popover library positions the menu; the recipe only dresses it. */
+.menu .mi svg.i { color: var(--muted); }
+/* An icon's empty place, so a list with one marked item stays aligned. */
+.menu .mi span.i{display:inline-block;width:16px;height:16px;flex:none}
+.menu .mi.danger svg.i { color: var(--crit); }
+}

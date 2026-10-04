@@ -1,0 +1,300 @@
+/* Base: scrollbars, motion, server-rendered Markdown, callouts, task lists, checkboxes, and the base layer. */
+
+/* Slim scrollbars in the theme's edge color: the panes are dense and a
+   platform-bright bar would be the loudest element on screen. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dit-ctl) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--dit-ctl);
+  border-radius: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* The issue panel arrives from the edge it is anchored to. Short enough to
+   read as "this came from there" rather than as an animation. */
+@keyframes dit-panel-in {
+  from {
+    transform: translateX(14px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+.dit-panel-in {
+  animation: dit-panel-in 170ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* A tool people live in all day: motion is a distraction, not delight. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Typography for server-rendered markdown. The HTML arrives sanitized but
+   without utility classes, so the styling lives here, in the stylesheet,
+   where the content-security policy allows it. */
+.dit-md {
+  line-height: 1.6;
+  color: var(--dit-ink);
+  overflow-wrap: break-word;
+}
+.dit-md > :first-child {
+  margin-top: 0;
+}
+.dit-md h1,
+.dit-md h2,
+.dit-md h3,
+.dit-md h4 {
+  color: var(--dit-ink);
+  font-weight: 600;
+  line-height: 1.3;
+  margin: 1.4em 0 0.5em;
+}
+.dit-md h1 {
+  font-size: 1.35em;
+}
+.dit-md h2 {
+  font-size: 1.2em;
+}
+.dit-md h3,
+.dit-md h4 {
+  font-size: 1.05em;
+}
+.dit-md p {
+  margin: 0.6em 0;
+}
+.dit-md ul,
+.dit-md ol {
+  margin: 0.6em 0;
+  padding-left: 1.4em;
+}
+.dit-md ul {
+  list-style: disc;
+}
+.dit-md ol {
+  list-style: decimal;
+}
+.dit-md li {
+  margin: 0.2em 0;
+}
+.dit-md a {
+  color: var(--dit-doing-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dit-md code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--dit-sunken);
+  border-radius: 3px;
+  padding: 0.1em 0.3em;
+}
+.dit-md pre {
+  background: var(--dit-sunken);
+  border: 1px solid var(--dit-edge);
+  border-radius: 6px;
+  margin: 0.8em 0;
+  overflow-x: auto;
+  padding: 0.75em;
+}
+.dit-md pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.dit-md blockquote {
+  border-left: 3px solid var(--dit-ctl);
+  color: var(--dit-muted);
+  margin: 0.8em 0;
+  padding-left: 0.9em;
+}
+.dit-md table {
+  border-collapse: collapse;
+  margin: 0.8em 0;
+  width: 100%;
+}
+.dit-md th,
+.dit-md td {
+  border: 1px solid var(--dit-edge);
+  padding: 0.3em 0.6em;
+  text-align: left;
+}
+.dit-md th {
+  color: var(--dit-ink);
+  font-weight: 600;
+}
+.dit-md hr {
+  border: 0;
+  border-top: 1px solid var(--dit-edge);
+  margin: 1.2em 0;
+}
+.dit-md img {
+  border-radius: 6px;
+  max-width: 100%;
+}
+/* Callouts (DESIGN §12.5): a `dit-note` / `dit-warning` fence reads as a
+   callout here and as a plain code block everywhere else. */
+.dit-md pre:has(> code.language-dit-note),
+.dit-md pre:has(> code.language-dit-warning) {
+  background: var(--color-accent-soft);
+  border: 0;
+  border-left: 3px solid var(--color-accent);
+  border-radius: 6px;
+  font-family: inherit;
+  white-space: pre-wrap;
+}
+.dit-md pre:has(> code.language-dit-warning) {
+  background: color-mix(in srgb, var(--color-p1) 12%, transparent);
+  border-left-color: var(--color-p1);
+}
+.dit-md pre > code.language-dit-note,
+.dit-md pre > code.language-dit-warning {
+  font: inherit;
+}
+
+/* Task lists: the checkbox takes the bullet's place, the text lines up with
+   it, and a done item reads as done. */
+.dit-md ul.contains-task-list {
+  list-style: none;
+  padding-left: 0.2em;
+}
+.dit-md li.task-list-item {
+  align-items: baseline;
+  display: flex;
+  gap: 0.5em;
+}
+.dit-md li.task-list-item > p {
+  margin: 0;
+}
+.dit-md li.task-list-item:has(> input:checked) {
+  color: var(--color-muted);
+  text-decoration: line-through;
+}
+.dit-md li.task-list-item > input[type="checkbox"] {
+  cursor: default;
+}
+/* One checkbox look for comments and the editor. Drawn rather than native:
+   a disabled native box is greyed out, so a done item in a comment looked
+   unavailable instead of done. */
+.dit-md li.task-list-item > input[type="checkbox"],
+.dit-rich li.dit-task > input[type="checkbox"] {
+  appearance: none;
+  background: var(--color-card) center / 10px 10px no-repeat;
+  border: 1.5px solid var(--color-muted);
+  border-radius: 4px;
+  flex: none;
+  height: 15px;
+  margin: 0;
+  transform: translateY(0.18em);
+  width: 15px;
+}
+.dit-md li.task-list-item > input[type="checkbox"]:checked,
+.dit-rich li.dit-task > input[type="checkbox"]:checked {
+  background-color: var(--color-accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  border-color: var(--color-accent);
+}
+
+/* ---------------------------------------------------------------------------
+   Workbench recipes. The class names below are the ones the approved design
+   (the DIT Workbench Redesign prototype) is written in — the React tree emits
+   them verbatim so the shipped UI and the design cannot drift apart. They
+   read the palette through the short aliases right below, which resolve to
+   the --dit-* tokens above and therefore follow the theme. Everything sits
+   in the `components` layer so a Tailwind utility on the same element still
+   wins when a view needs a local nudge. */
+:root {
+  --bg: var(--dit-panel);
+  --surface: var(--dit-app);
+  --raised: var(--dit-card);
+  --sunken: var(--dit-sunken);
+  --hover: var(--dit-hover);
+  --active: var(--dit-active);
+  --ink: var(--dit-ink);
+  --ink-2: var(--dit-ink-2);
+  --muted: var(--dit-muted);
+  --faint: var(--dit-faint);
+  --edge: var(--dit-edge);
+  --edge-2: var(--dit-ctl);
+  --accent: var(--dit-accent);
+  --accent-hi: var(--dit-accent-hi);
+  --accent-soft: var(--dit-accent-soft);
+  --accent-ink: var(--dit-context);
+  --on-accent: var(--dit-on-accent);
+  --todo: var(--dit-todo-text);
+  --doing: var(--dit-doing-text);
+  --done: var(--dit-done-text);
+  --warn: var(--dit-warn-text);
+  --crit: var(--dit-crit-text);
+  --todo-bg: var(--dit-todo-bg);
+  --doing-bg: var(--dit-doing-bg);
+  --done-bg: var(--dit-done-bg);
+  --warn-bg: var(--dit-warn-bg);
+  --crit-bg: var(--dit-crit-bg);
+  --p0: var(--dit-p0);
+  --p1: var(--dit-p1);
+  --p2: var(--dit-p2);
+  --p3: var(--dit-p3);
+  --p4: var(--dit-p4);
+  --shadow: var(--dit-shadow);
+  --shadow-lg: var(--dit-shadow-lg);
+  --mark: var(--dit-mark);
+  --sans: var(--font-sans);
+  --mono: var(--font-mono);
+  --r: 6px;
+  --r-lg: 10px;
+}
+
+@layer base {
+  body {
+    background: var(--surface);
+    color: var(--ink);
+    font: 13px/1.45 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+  }
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+    border-radius: 4px;
+  }
+  kbd {
+    font: 10.5px var(--mono);
+    border: 1px solid var(--edge-2);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    padding: 0 5px;
+    color: var(--muted);
+    background: var(--surface);
+    line-height: 16px;
+  }
+  mark {
+    background: var(--mark);
+    color: inherit;
+    border-radius: 2px;
+    padding: 0 1px;
+  }
+}
