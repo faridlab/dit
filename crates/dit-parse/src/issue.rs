@@ -279,8 +279,29 @@ pub fn apply_patch(
     updated_rfc3339: &str,
 ) -> Result<Vec<&'static str>, IssueParseError> {
     parse_rfc3339(updated_rfc3339).map_err(|e| bad("updated", e.to_string()))?;
-    // A field both set and cleared is a contradiction — refused by name
-    // rather than resolved by whichever branch happens to run last.
+    refuse_set_and_cleared(patch)?;
+    let mut touched = Vec::new();
+    set_planning_fields(doc, patch, &mut touched)?;
+    set_coordination_fields(doc, patch, &mut touched)?;
+    for field in &patch.clear {
+        // Removing the line, not writing an empty value: an absent key and
+        // an empty key both read as "none", but only one of them is what a
+        // hand-written file looks like.
+        doc.remove(field.key());
+        if !touched.contains(&field.key()) {
+            touched.push(field.key());
+        }
+    }
+    if !touched.is_empty() {
+        doc.set_raw("updated", &serialize_scalar(updated_rfc3339));
+        touched.push("updated");
+    }
+    Ok(touched)
+}
+
+/// A field both set and cleared is a contradiction — refused by name rather
+/// than resolved by whichever branch happens to run last.
+fn refuse_set_and_cleared(patch: &FieldPatch) -> Result<(), IssueParseError> {
     for field in &patch.clear {
         let also_set = match field {
             ClearableField::Priority => patch.priority.is_some(),
@@ -301,7 +322,16 @@ pub fn apply_patch(
             ));
         }
     }
-    let mut touched = Vec::new();
+    Ok(())
+}
+
+/// What the issue is and who plans it: its number, title, type, status,
+/// priority, people, labels, epic, estimate, sprint and dates.
+fn set_planning_fields(
+    doc: &mut Document,
+    patch: &FieldPatch,
+    touched: &mut Vec<&'static str>,
+) -> Result<(), IssueParseError> {
     if let Some(n) = patch.number {
         if n == 0 {
             return Err(bad("number", "numbers are 1-based — 0 is a bug, not an id"));
@@ -365,6 +395,16 @@ pub fn apply_patch(
         doc.set_raw("start", &serialize_scalar(d));
         touched.push("start");
     }
+    Ok(())
+}
+
+/// How the issue coordinates with others: its dependencies, lane, flows,
+/// scenarios, environment and claim.
+fn set_coordination_fields(
+    doc: &mut Document,
+    patch: &FieldPatch,
+    touched: &mut Vec<&'static str>,
+) -> Result<(), IssueParseError> {
     if let Some(f) = &patch.fed_by {
         let fed: Vec<String> = f.iter().map(|id| id.as_str().to_owned()).collect();
         doc.set_raw("fed_by", &serialize_seq(&fed));
@@ -406,20 +446,7 @@ pub fn apply_patch(
         doc.set_raw("claimed_at", &serialize_scalar(c));
         touched.push("claimed_at");
     }
-    for field in &patch.clear {
-        // Removing the line, not writing an empty value: an absent key and
-        // an empty key both read as "none", but only one of them is what a
-        // hand-written file looks like.
-        doc.remove(field.key());
-        if !touched.contains(&field.key()) {
-            touched.push(field.key());
-        }
-    }
-    if !touched.is_empty() {
-        doc.set_raw("updated", &serialize_scalar(updated_rfc3339));
-        touched.push("updated");
-    }
-    Ok(touched)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -709,6 +709,11 @@ fn registry() -> Result<dit_core::Registry, DitError> {
     dit_core::Registry::load(&dir)
 }
 
+/// Dispatches one parsed command line to the code that answers it.
+#[allow(
+    clippy::cognitive_complexity,
+    reason = "one arm per command; the complexity is the command list, and it goes away when the command groups move into their own modules"
+)]
 fn run(cli: Cli) -> Result<ExitCode, DitError> {
     let explicit = alias(&cli);
     let env_workspace = std::env::var("DIT_WORKSPACE").ok();
@@ -2417,16 +2422,7 @@ fn workspace(cmd: WorkspaceCmd) -> Result<ExitCode, DitError> {
 fn code(cmd: CodeCmd, explicit: Option<&str>) -> Result<ExitCode, DitError> {
     let cwd = workspace_dir()?;
     if let CodeCmd::Hook { cmd } = &cmd {
-        let (verb, hooks) = match cmd {
-            HookCmd::Install => ("installed in", dit_core::code::install_code_hooks(&cwd)?),
-            HookCmd::Uninstall => ("removed from", dit_core::code::uninstall_code_hooks(&cwd)?),
-        };
-        if hooks.is_empty() {
-            println!("nothing to change — the hooks are already as asked");
-        } else {
-            println!("background refresh {verb}: {}", hooks.join(", "));
-        }
-        return Ok(ExitCode::SUCCESS);
+        return code_hooks(cmd, &cwd);
     }
     let mut dit = Dit::open_code(&cwd)?;
     if matches!(cmd, CodeCmd::Refresh { full: true }) {
@@ -2482,57 +2478,7 @@ fn code(cmd: CodeCmd, explicit: Option<&str>) -> Result<ExitCode, DitError> {
         CodeCmd::Uses {
             name,
             calls: show_calls,
-        } => {
-            let uses = dit.code_uses(&name)?;
-            println!("{}", at(&uses.root, &uses.path));
-            let braces = |names: &[String]| {
-                if names.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {{{}}}", names.join(", "))
-                }
-            };
-            // Resolved imports by the file they reach — the specifier is how
-            // it was spelled, the target is what an agent opens.
-            let mut external = Vec::new();
-            let mut unresolved = Vec::new();
-            for i in &uses.imports {
-                let mark = if i.reexport { "re-exports " } else { "" };
-                match (&i.target, i.external) {
-                    (Some(t), _) => println!("  {mark}{t}{}", braces(&i.names)),
-                    (None, true) => external.push(format!("{}{}", i.specifier, braces(&i.names))),
-                    (None, false) => unresolved.push(i.specifier.clone()),
-                }
-            }
-            if !external.is_empty() {
-                println!("  external: {}", external.join(", "));
-            }
-            if !unresolved.is_empty() {
-                println!("  unresolved: {}", unresolved.join(", "));
-            }
-            // Calls beyond what the imports already name.
-            let imported: HashSet<&str> = uses
-                .imports
-                .iter()
-                .flat_map(|i| i.names.iter().map(String::as_str))
-                .collect();
-            let mut calls: Vec<&str> = Vec::new();
-            for c in &uses.calls {
-                if !imported.contains(c.as_str()) && !calls.contains(&c.as_str()) {
-                    calls.push(c);
-                }
-            }
-            if show_calls && !calls.is_empty() {
-                let shown: Vec<&str> = calls.iter().take(MAX_CALLS_SHOWN).copied().collect();
-                let more = calls.len().saturating_sub(MAX_CALLS_SHOWN);
-                let tail = if more > 0 {
-                    format!(" +{more} more")
-                } else {
-                    String::new()
-                };
-                println!("  also calls: {}{tail}", shown.join(", "));
-            }
-        }
+        } => print_code_uses(&dit.code_uses(&name)?, show_calls, &at),
         CodeCmd::Users { name } => {
             let users = dit.code_users(&name)?;
             if users.is_empty() {
@@ -2619,6 +2565,77 @@ fn code(cmd: CodeCmd, explicit: Option<&str>) -> Result<ExitCode, DitError> {
 }
 
 /// How many further calls `dit code uses` names before it counts the rest.
+/// `dit code hook install|uninstall`: answered before the map is opened.
+fn code_hooks(cmd: &HookCmd, cwd: &Path) -> Result<ExitCode, DitError> {
+    let (verb, hooks) = match cmd {
+        HookCmd::Install => ("installed in", dit_core::code::install_code_hooks(cwd)?),
+        HookCmd::Uninstall => ("removed from", dit_core::code::uninstall_code_hooks(cwd)?),
+    };
+    if hooks.is_empty() {
+        println!("nothing to change — the hooks are already as asked");
+    } else {
+        println!("background refresh {verb}: {}", hooks.join(", "));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `dit code uses`: what a file imports, grouped by where each import
+/// lands, and — when asked — what it calls beyond those names.
+fn print_code_uses(
+    uses: &dit_core::code::CodeUses,
+    show_calls: bool,
+    at: &dyn Fn(&str, &str) -> String,
+) {
+    println!("{}", at(&uses.root, &uses.path));
+    let braces = |names: &[String]| {
+        if names.is_empty() {
+            String::new()
+        } else {
+            format!(" {{{}}}", names.join(", "))
+        }
+    };
+    // Resolved imports by the file they reach — the specifier is how
+    // it was spelled, the target is what an agent opens.
+    let mut external = Vec::new();
+    let mut unresolved = Vec::new();
+    for i in &uses.imports {
+        let mark = if i.reexport { "re-exports " } else { "" };
+        match (&i.target, i.external) {
+            (Some(t), _) => println!("  {mark}{t}{}", braces(&i.names)),
+            (None, true) => external.push(format!("{}{}", i.specifier, braces(&i.names))),
+            (None, false) => unresolved.push(i.specifier.clone()),
+        }
+    }
+    if !external.is_empty() {
+        println!("  external: {}", external.join(", "));
+    }
+    if !unresolved.is_empty() {
+        println!("  unresolved: {}", unresolved.join(", "));
+    }
+    // Calls beyond what the imports already name.
+    let imported: HashSet<&str> = uses
+        .imports
+        .iter()
+        .flat_map(|i| i.names.iter().map(String::as_str))
+        .collect();
+    let mut calls: Vec<&str> = Vec::new();
+    for c in &uses.calls {
+        if !imported.contains(c.as_str()) && !calls.contains(&c.as_str()) {
+            calls.push(c);
+        }
+    }
+    if show_calls && !calls.is_empty() {
+        let shown: Vec<&str> = calls.iter().take(MAX_CALLS_SHOWN).copied().collect();
+        let more = calls.len().saturating_sub(MAX_CALLS_SHOWN);
+        let tail = if more > 0 {
+            format!(" +{more} more")
+        } else {
+            String::new()
+        };
+        println!("  also calls: {}{tail}", shown.join(", "));
+    }
+}
+
 const MAX_CALLS_SHOWN: usize = 12;
 
 fn print_code_api(report: &dit_core::ApiReport, all: bool) {

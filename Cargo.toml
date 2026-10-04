@@ -143,6 +143,9 @@ panic        = "deny"
 todo         = "deny"
 dbg_macro    = "deny"
 print_stdout = "deny"
+# Read when it fires, never silenced to pass: split the function, or allow it
+# with a `reason` that says why it cannot be split yet.
+cognitive_complexity = "warn"
 
 [profile.dev]
 debug = 1

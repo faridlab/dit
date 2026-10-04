@@ -660,13 +660,42 @@ impl<'a> Converter<'a> {
         let Resolved { spec, path, query } = self.resolve(&url, &req.name)?;
         let method = req.method.clone().unwrap_or_else(|| "GET".into());
         let mut requires: Vec<String> = Vec::new();
-        let secret = |name: &str, requires: &mut Vec<String>| -> MorseValue {
-            if !requires.iter().any(|r| r == name) {
-                requires.push(name.to_owned());
-            }
-            MorseValue::Str(format!("{{{{{name}}}}}"))
+        let headers = self.convert_headers(&req, &mut requires);
+        let body = convert_body(&req.name, req.body, &mut requires, &mut self.notes);
+        let (operation, params, inline) =
+            self.target(&spec, &method, &path, step_id, &req.name, named);
+        for (_, value) in params.iter().chain(query.iter()).chain(headers.iter()) {
+            push_missing(&mut requires, value.variables());
+        }
+        if let Some(body) = &body {
+            push_missing(&mut requires, body.scannable().variables());
+        }
+        let step = MorseStep {
+            id: step_id.to_owned(),
+            operation,
+            params,
+            headers,
+            query,
+            body,
+            expect: Expect {
+                status: req.status,
+                json: Vec::new(),
+            },
+            capture: Vec::new(),
         };
+        let entry = self.scenario_entry(scenario, &spec, &req.name)?;
+        place_step(entry, step, inline, requires);
+        Ok(())
+    }
 
+    /// The request's headers as fence values. Credentials become variables,
+    /// which are added to `requires` and reported; headers the body shape or
+    /// the transport sets are dropped.
+    fn convert_headers(
+        &mut self,
+        req: &RawRequest,
+        requires: &mut Vec<String>,
+    ) -> Vec<(String, MorseValue)> {
         let mut headers = Vec::new();
         for (key, value) in &req.headers {
             let lower = key.to_ascii_lowercase();
@@ -687,9 +716,7 @@ impl<'a> Converter<'a> {
                     }
                     _ => ("", "authorization"),
                 };
-                if !requires.iter().any(|r| r == var) {
-                    requires.push(var.to_owned());
-                }
+                push_missing(requires, [var.to_owned()]);
                 self.notes.push(format!(
                     "`{}`: the `{key}` value became `{scheme}{{{{{var}}}}}`",
                     req.name
@@ -702,165 +729,101 @@ impl<'a> Converter<'a> {
                         req.name
                     ));
                 }
-                secret(var, &mut requires)
+                push_missing(requires, [(*var).to_owned()]);
+                MorseValue::Str(format!("{{{{{var}}}}}"))
             } else {
                 MorseValue::Str(value.clone())
             };
             headers.push((key.clone(), converted));
         }
+        headers
+    }
 
-        let mut notes = Vec::new();
-        let who = req.name.clone();
-        let body = match req.body {
-            RawBody::None => None,
-            RawBody::Json(text) => match crate::json::parse(&quote_bare_variables(&text)) {
-                Ok(tree) => Some(RequestBody::Json(scrub_json(&tree, &mut |k, v| {
-                    scrub_field(&who, k, v, &mut requires, &mut notes)
-                }))),
-                Err(_) => Some(RequestBody::Raw { media_type: "application/json".into(), content: dit_model::RawContent::Text(text) }),
-            },
-            RawBody::Form(fields) => Some(RequestBody::Form(
-                fields
-                    .into_iter()
-                    .map(|(k, v)| {
-                        let v = scrub_field(&who, &k, v, &mut requires, &mut notes);
-                        (k, v)
-                    })
-                    .collect(),
-            )),
-            RawBody::Text { kind, text } => Some(RequestBody::Raw { media_type: kind, content: dit_model::RawContent::Text(text) }),
-            RawBody::File { kind, path } => {
-                notes.push(format!("`{}`: `{path}` is sent from the repository's last commit — commit it if it is not", req.name));
-                Some(RequestBody::Raw { media_type: kind, content: dit_model::RawContent::File(path) })
-            }
-            RawBody::Multipart(parts) => Some(RequestBody::Multipart(
-                parts
-                    .into_iter()
-                    .map(|(name, part)| match part {
-                        RawPart::Text(value) => dit_model::MultipartPart {
-                            content: dit_model::PartContent::Value(scrub_field(&who, &name, value, &mut requires, &mut notes)),
-                            name,
-                            media_type: None,
-                        },
-                        RawPart::File { path, kind } => {
-                            notes.push(format!("`{}`: `{path}` is sent from the repository's last commit — commit it if it is not", req.name));
-                            dit_model::MultipartPart { name, content: dit_model::PartContent::File(path), media_type: kind }
-                        }
-                    })
-                    .collect(),
-            )),
-        };
-        self.notes.extend(notes);
-
-        // The operation the path is, or an inline request when it is none.
-        let mut params: Vec<(String, MorseValue)> = Vec::new();
+    /// What a step calls — the catalogued operation its method and path
+    /// match, or else an inline request — with the path parameters it fills.
+    /// `named` overrides the values read from the path.
+    fn target(
+        &self,
+        spec: &str,
+        method: &str,
+        path: &str,
+        step_id: &str,
+        name: &str,
+        named: Vec<(String, String)>,
+    ) -> (StepTarget, Vec<(String, MorseValue)>, Option<InlineRequest>) {
         let operation = self
             .cat
             .operations
             .iter()
-            .filter(|(s, _, m, _)| *s == spec && m.eq_ignore_ascii_case(&method))
+            .filter(|(s, _, m, _)| *s == spec && m.eq_ignore_ascii_case(method))
             .find_map(|(s, op, _, template)| {
-                match_template(template, &path).map(|found| (s, op, found))
+                match_template(template, path).map(|found| (s, op, found))
             });
-        let mut requests = Vec::new();
-        let target = match operation {
+        match operation {
             Some((s, op, found)) => {
-                for (name, value) in found {
-                    let value = named
-                        .iter()
-                        .find(|(k, _)| *k == name)
-                        .map(|(_, v)| v.clone())
-                        .unwrap_or(value);
-                    params.push((name, MorseValue::Str(value)));
-                }
-                StepTarget::Operation(dit_model::OperationRef {
+                let params = found
+                    .into_iter()
+                    .map(|(name, value)| {
+                        let value = named
+                            .iter()
+                            .find(|(k, _)| *k == name)
+                            .map(|(_, v)| v.clone())
+                            .unwrap_or(value);
+                        (name, MorseValue::Str(value))
+                    })
+                    .collect();
+                let target = StepTarget::Operation(dit_model::OperationRef {
                     spec: s.clone(),
                     operation: op.clone(),
-                })
+                });
+                (target, params, None)
             }
             None => {
-                for (name, value) in named {
-                    params.push((name, MorseValue::Str(value)));
-                }
-                requests.push(InlineRequest {
+                let params = named
+                    .into_iter()
+                    .map(|(name, value)| (name, MorseValue::Str(value)))
+                    .collect();
+                let inline = InlineRequest {
                     id: step_id.to_owned(),
-                    method: method.clone(),
-                    path: path.clone(),
-                    summary: Some(req.name.clone()).filter(|n| n != step_id),
-                });
-                StepTarget::Inline(step_id.to_owned())
-            }
-        };
-        for (_, value) in params.iter().chain(query.iter()).chain(headers.iter()) {
-            for var in value.variables() {
-                if !requires.contains(&var) {
-                    requires.push(var);
-                }
+                    method: method.to_owned(),
+                    path: path.to_owned(),
+                    summary: Some(name.to_owned()).filter(|n| n != step_id),
+                };
+                (StepTarget::Inline(step_id.to_owned()), params, Some(inline))
             }
         }
-        if let Some(body) = &body {
-            for var in body.scannable().variables() {
-                if !requires.contains(&var) {
-                    requires.push(var);
-                }
-            }
-        }
-        let step = MorseStep {
-            id: step_id.to_owned(),
-            operation: target,
-            params,
-            headers,
-            query,
-            body,
-            expect: Expect {
-                status: req.status,
-                json: Vec::new(),
-            },
-            capture: Vec::new(),
-        };
+    }
 
-        let entry = match self.scenarios.iter_mut().find(|s| s.name == scenario) {
-            Some(existing) => {
+    /// The scenario a step joins, created on first use. A step calling a
+    /// different spec than the scenario is pinned to is reported.
+    fn scenario_entry(
+        &mut self,
+        scenario: &str,
+        spec: &str,
+        name: &str,
+    ) -> Result<&mut ImportedScenario, ImportError> {
+        match self.scenarios.iter().position(|s| s.name == scenario) {
+            Some(at) => {
+                let existing = &self.scenarios[at];
                 if existing.spec != spec {
                     self.notes.push(format!(
-                        "`{}` calls the `{spec}` spec while `{scenario}` is pinned to `{}`",
-                        req.name, existing.spec
+                        "`{name}` calls the `{spec}` spec while `{scenario}` is pinned to `{}`",
+                        existing.spec
                     ));
                 }
-                existing
+                self.scenarios.get_mut(at).ok_or(ImportError::Empty)
             }
             None => {
                 self.scenarios.push(ImportedScenario {
                     name: scenario.to_owned(),
-                    spec: spec.clone(),
+                    spec: spec.to_owned(),
                     requires: Vec::new(),
                     requests: Vec::new(),
                     steps: Vec::new(),
                 });
-                self.scenarios.last_mut().ok_or(ImportError::Empty)?
-            }
-        };
-        let mut step = step;
-        let mut n = 2;
-        let base = step.id.clone();
-        while entry.steps.iter().any(|s| s.id == step.id) {
-            step.id = format!("{base}-{n}");
-            n += 1;
-        }
-        if let StepTarget::Inline(_) = step.operation {
-            for mut r in requests {
-                r.id = step.id.clone();
-                entry.requests.push(r);
-            }
-            step.operation = StepTarget::Inline(step.id.clone());
-        }
-        for name in requires {
-            if !entry.requires.contains(&name) {
-                entry.requires.push(name);
+                self.scenarios.last_mut().ok_or(ImportError::Empty)
             }
         }
-        entry.steps.push(step);
-        Ok(())
     }
 
     /// The spec a URL goes to, and its path and query below that spec's
@@ -929,6 +892,107 @@ impl<'a> Converter<'a> {
             notes: self.notes,
         }
     }
+}
+
+/// Adds each name not already in `requires`, keeping first-seen order.
+fn push_missing(requires: &mut Vec<String>, names: impl IntoIterator<Item = String>) {
+    for name in names {
+        if !requires.contains(&name) {
+            requires.push(name);
+        }
+    }
+}
+
+/// The request's body as a fence value. Literal secrets become variables,
+/// and a file sent from the repository is reported.
+fn convert_body(
+    who: &str,
+    body: RawBody,
+    requires: &mut Vec<String>,
+    notes: &mut Vec<String>,
+) -> Option<RequestBody> {
+    let from_commit = |path: &str| {
+        format!(
+            "`{who}`: `{path}` is sent from the repository's last commit — commit it if it is not"
+        )
+    };
+    match body {
+        RawBody::None => None,
+        RawBody::Json(text) => match crate::json::parse(&quote_bare_variables(&text)) {
+            Ok(tree) => Some(RequestBody::Json(scrub_json(&tree, &mut |k, v| {
+                scrub_field(who, k, v, requires, notes)
+            }))),
+            Err(_) => Some(RequestBody::Raw {
+                media_type: "application/json".into(),
+                content: dit_model::RawContent::Text(text),
+            }),
+        },
+        RawBody::Form(fields) => Some(RequestBody::Form(
+            fields
+                .into_iter()
+                .map(|(k, v)| {
+                    let v = scrub_field(who, &k, v, requires, notes);
+                    (k, v)
+                })
+                .collect(),
+        )),
+        RawBody::Text { kind, text } => Some(RequestBody::Raw {
+            media_type: kind,
+            content: dit_model::RawContent::Text(text),
+        }),
+        RawBody::File { kind, path } => {
+            notes.push(from_commit(&path));
+            Some(RequestBody::Raw {
+                media_type: kind,
+                content: dit_model::RawContent::File(path),
+            })
+        }
+        RawBody::Multipart(parts) => Some(RequestBody::Multipart(
+            parts
+                .into_iter()
+                .map(|(name, part)| match part {
+                    RawPart::Text(value) => dit_model::MultipartPart {
+                        content: dit_model::PartContent::Value(scrub_field(
+                            who, &name, value, requires, notes,
+                        )),
+                        name,
+                        media_type: None,
+                    },
+                    RawPart::File { path, kind } => {
+                        notes.push(from_commit(&path));
+                        dit_model::MultipartPart {
+                            name,
+                            content: dit_model::PartContent::File(path),
+                            media_type: kind,
+                        }
+                    }
+                })
+                .collect(),
+        )),
+    }
+}
+
+/// Adds a step to its scenario under an id no other step there has, with
+/// its inline request renamed to match and its variables required.
+fn place_step(
+    entry: &mut ImportedScenario,
+    mut step: MorseStep,
+    inline: Option<InlineRequest>,
+    requires: Vec<String>,
+) {
+    let mut n = 2;
+    let base = step.id.clone();
+    while entry.steps.iter().any(|s| s.id == step.id) {
+        step.id = format!("{base}-{n}");
+        n += 1;
+    }
+    if let Some(mut request) = inline {
+        request.id = step.id.clone();
+        entry.requests.push(request);
+        step.operation = StepTarget::Inline(step.id.clone());
+    }
+    push_missing(&mut entry.requires, requires);
+    entry.steps.push(step);
 }
 
 /// A field's value, or — when the field is named like a secret and holds a
