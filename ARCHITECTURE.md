@@ -151,7 +151,7 @@ The practical consequence for whoever writes the code: **never add an event bus.
 | **A trait for every adapter "for testability"** | See §4.5. A trait with one implementor is cost without benefit. |
 | **Event sourcing as the write mechanism** | Git **already is** event sourcing. Adding a second layer on top of it is duplication. |
 | **CQRS as a framework** | The read/write split already exists naturally (index vs git). It doesn't need the name or the infrastructure. |
-| **A DTO layer separate from the domain model** | `serde` + newtypes are enough inside the crates. The one exception is the wire: `dit-server/src/dto.rs` shapes what the HTTP API sends, and `ts-rs` generates the web app's TypeScript types from it — so a DTO exists only at that boundary, never between crates. |
+| **A DTO layer separate from the domain model** | `serde` + newtypes are enough inside the crates. The one exception is the wire: `dit-server/src/dto/` shapes what the HTTP API sends, and `ts-rs` generates the web app's TypeScript types from it — so a DTO exists only at that boundary, never between crates. |
 | **Specification pattern** | DQL is our query language. We don't need a second one. |
 
 ---
