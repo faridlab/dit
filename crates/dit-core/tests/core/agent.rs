@@ -265,3 +265,34 @@ fn agent_docs_refuse_a_repository_that_is_not_a_workspace() {
     let claude = std::fs::read_to_string(tmp.path().join("CLAUDE.md")).unwrap();
     assert_eq!(claude, "# rules\n", "nothing written before the refusal");
 }
+
+#[test]
+fn the_agent_spec_teaches_finding_issues_and_walking_their_relations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dit = workspace(tmp.path());
+    let spec = dit.agent_spec();
+    for command in [
+        "dit list",
+        "dit issue related",
+        "dit issue path",
+        "dit issue hubs",
+    ] {
+        assert!(spec.contains(command), "the spec names `{command}`");
+    }
+    assert!(
+        spec.contains("[[<short-ref>]]"),
+        "the spec says how to link an issue"
+    );
+
+    let topic = dit.agent_topic("issues").unwrap();
+    assert!(
+        topic.contains("~ \""),
+        "the issues topic teaches word search"
+    );
+    for question in ["linked from", "waits on", "most open work"] {
+        assert!(
+            topic.contains(question),
+            "the issues topic answers `{question}`"
+        );
+    }
+}

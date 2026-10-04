@@ -290,6 +290,8 @@ the invariant tests.
 - **`needs_scenarios`**, **`proves`** and **`env`** name seams: the scenarios this issue
   needs proven before it can start, the ones it delivers, and the environment its lane
   works against. Names only — see *Seams* below.
+- **Links:** `[[<short-ref>]]` in an issue's body, a comment or a doc page links that issue.
+  Links are read from the text, never stored as fields; `dit issue show` lists them both ways.
 
 ## The rules of the code you are touching
 
@@ -391,6 +393,12 @@ The map covers committed files only: a file you just wrote appears after it is c
 The common tasks as the commands that do them, in order. `dit ai spec <topic>` goes deeper
 on `issues`, `flow`, `morse`, `code` and `docs`.
 
+- **Find an issue before making one:** `dit list '~ "<words>"'` searches titles and bodies;
+  `dit list 'status = todo AND lane = <lane>'` filters by field. A duplicate costs more than
+  the search.
+- **Understand an issue before changing it:** `dit issue show '#<n>'` prints its relations
+  both ways; `dit issue related '#<n>' --depth 2` what is around it; `dit issue path '#<a>'
+  '#<b>'` why one waits on the other; `dit issue hubs` what the most open work waits on.
 - **Report something:** `dit issue new "<title>"` prints `#<n>`; check it landed with
   `dit issue show '#<n>'`. Then shape it: `dit issue set '#<n>' labels=<a>,<b> lane=<lane>`.
 - **Do the work:** `dit ready --lane <lane>` → `dit claim '#<n>'` →
@@ -444,6 +452,8 @@ flow falls back to computed stages and the screen says which document and line t
   command can find, so fix it rather than create a second one.
 - `dit morse check` before building on an endpoint; `dit morse sync` to prove one.
 - `dit code users <file>` before changing a file; `dit code check` for where a task is done.
+- `dit issue related <#n>` before changing an issue's scope: what depends on it, what it
+  depends on, and where it is discussed.
 
 ## Finding your way
 
@@ -520,6 +530,28 @@ routine work.
 - `needs_scenarios` / `proves` / `env` name seams (`dit ai spec morse`). With
   `proof: required` in the workflow, an issue waits until each scenario it needs is proven
   for its `env`.
+
+## Finding issues, and finding your way around one
+
+    dit list 'status = todo AND lane = backend'     # DQL: field, operator, value
+    dit list '~ "session timeout"'                 # words in titles and bodies
+    dit issue show '#<n>'                          # fields, relations both ways, comments
+    dit issue related '#<n>' --depth 2             # the issues around it, one line per relation
+    dit issue path '#<a>' '#<b>'                   # the dependency chain between two
+    dit issue hubs                                 # what the most open work waits on
+
+| You want to know | Ask |
+|---|---|
+| Is this already reported? | `dit list '~ "<words>"'` |
+| What does this wait on, and what waits on it? | `dit issue show` — `blocked by`, `blocks`, `fed by`, `feeds` |
+| Where is it discussed? | `dit issue show` — `linked from`: issues, comments and pages |
+| Why does this one wait on that one? | `dit issue path` — each hop `waits on` or `is waited on by` |
+| What should be unblocked first? | `dit issue hubs` — ranked by the most open work waiting |
+
+`show` and `related` follow every relation: epic and children, `blocked_by`, `fed_by`, flows
+and `[[<short-ref>]]` links. `path` and `hubs` follow dependencies only — a mention is not a
+dependency. To make a page or a comment show up under `linked from`, write the issue's
+`[[<short-ref>]]` in it.
 
 ## Talking on an issue
 
