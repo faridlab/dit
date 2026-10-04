@@ -29,6 +29,7 @@ mod flow;
 mod issues;
 mod maintenance;
 mod morse;
+mod relations;
 mod releases;
 mod workspace;
 

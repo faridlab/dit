@@ -638,6 +638,7 @@ impl Dit {
             // fetching (I11). The catalogue is rebuilt first, because a
             // scenario is judged against it.
             self.index.clear_flow_shapes()?;
+            self.index.clear_doc_links()?;
             self.index.clear_morse_scenarios()?;
             self.index.clear_morse_runs()?;
             self.index.clear_code_maps()?;
@@ -651,6 +652,10 @@ impl Dit {
                     let Some(text) = self.repo.show_text(&format!("HEAD:{path}")) else {
                         continue;
                     };
+                    // The page's wiki links (ADR 0033), so an issue can name
+                    // the pages that discuss it.
+                    self.index
+                        .replace_doc_links(&path, &dit_parse::wiki_links(&text))?;
                     report.skipped += self.absorb_flow_fences(&path, &text)?;
                     report.skipped += self.absorb_morse_fences(&path, &text)?;
                     report.skipped += self.absorb_map_fences(&path, &text)?;

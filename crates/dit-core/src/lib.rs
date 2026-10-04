@@ -32,6 +32,7 @@ pub mod login_item;
 mod maintenance;
 pub mod morse;
 pub mod registry;
+mod relations;
 mod releases;
 pub mod watch;
 
@@ -106,9 +107,14 @@ pub use activity::{ActivitySummary, CategoryCounts};
 pub use coordination::{
     ClaimOptions, ClaimReport, InboxItem, LaneSpec, ReadyIssue, WorkflowInitReport,
 };
+pub use dit_model::{DependencyKind, LinkSource};
 pub use dit_morse::{RunOutcome, StepOutcome};
 pub use flow::FlowShapeRef;
 pub use maintenance::{run_merge_driver, IndexReport, MigrationReport, ReindexMode, SkippedFile};
+pub use relations::{
+    DependencyHop, DependencyHub, IssueBrief, IssueNeighbourhood, IssueRelations, LinkIn, LinkOut,
+    RelationEdge, RelationKind,
+};
 pub use watch::spawn as spawn_watcher;
 
 /// Head/branch/dirty facts for a status line.
@@ -549,8 +555,9 @@ impl Dit {
                         self.index.remove_issue(&issue.id)?;
                     }
                 } else if is_doc_path(new_path) {
-                    // A deleted document takes its flow shapes with it.
+                    // A deleted document takes its flow shapes and links with it.
                     self.index.clear_flow_shapes_at(new_path)?;
+                    self.index.remove_doc_links(new_path)?;
                     self.index.clear_morse_scenarios_at(new_path)?;
                     self.index.clear_code_maps_at(new_path)?;
                 } else if new_path.contains("/comments/") {
@@ -587,6 +594,8 @@ impl Dit {
                 // shaping a flow is a write like any other.
                 self.index.clear_flow_shapes_at(new_path)?;
                 self.absorb_flow_fences(new_path, &text)?;
+                self.index
+                    .replace_doc_links(new_path, &dit_parse::wiki_links(&text))?;
                 self.index.clear_morse_scenarios_at(new_path)?;
                 self.absorb_morse_fences(new_path, &text)?;
                 self.judge_morse_scenarios()?;
