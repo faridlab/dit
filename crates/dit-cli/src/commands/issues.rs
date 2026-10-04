@@ -12,13 +12,24 @@ use crate::output::{print_board, print_issue, print_list, print_relations};
 pub(crate) fn list(query: Vec<String>, explicit: Option<&str>) -> Result<ExitCode, DitError> {
     let dit = open()?;
     let me = me_for(&dit, explicit);
-    let hits = dit.query(&query.join(" "), Some(&me))?;
+    let dql = query.join(" ");
+    let hits = dit.query(&dql, Some(&me))?;
+    let total = dit.count(&dql, Some(&me))?;
     print_list(&hits);
-    println!(
-        "{} issue{}",
-        hits.len(),
-        if hits.len() == 1 { "" } else { "s" }
-    );
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    if hits.len() < total {
+        println!("{} of {total} issue{}", hits.len(), plural(total));
+        // The listing's own page, not a LIMIT the query asked for: say how
+        // to see what it left out.
+        if !dql.to_ascii_lowercase().contains("limit") {
+            println!(
+                "a listing shows {} at most — narrow the query, or order it: `dit list ORDER BY updated DESC`",
+                hits.len()
+            );
+        }
+    } else {
+        println!("{} issue{}", hits.len(), plural(hits.len()));
+    }
     Ok(ExitCode::SUCCESS)
 }
 

@@ -824,3 +824,26 @@ fn relations_path_and_hubs_answer_from_the_command_line() {
         "two issues wait on it: {hubs}"
     );
 }
+
+#[test]
+fn a_listing_that_shows_fewer_than_match_says_how_many_match() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(dit(tmp.path(), &["init"]).status.success());
+    for title in ["First", "Second", "Third"] {
+        assert!(dit(tmp.path(), &["--me", "farid", "issue", "new", title])
+            .status
+            .success());
+    }
+    let all = stdout(&dit(tmp.path(), &["list"]));
+    assert!(all.trim_end().ends_with("3 issues"), "{all}");
+
+    let some = stdout(&dit(
+        tmp.path(),
+        &["list", "ORDER", "BY", "created", "LIMIT", "2"],
+    ));
+    assert!(some.contains("2 of 3 issues"), "{some}");
+    assert!(
+        !some.contains("a listing shows"),
+        "an asked-for LIMIT needs no hint: {some}"
+    );
+}
