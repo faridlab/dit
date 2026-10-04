@@ -65,7 +65,7 @@ pub use readiness::{apply_proof, claim_liveness, readiness, ClaimLiveness, Readi
 pub use release::{
     validate_release_version, Release, ReleasePatch, ReleaseStatus, ReleaseVersionError,
 };
-pub use status::{Status, StatusCategory};
+pub use status::StatusCategory;
 pub use time::{format_rfc3339, parse_rfc3339, validate_date, TimeError};
 pub use workflow::{
     resolve_status, Coordination, DerivedRule, DerivedSignal, DerivedStatusSignal, Gate, Lane,

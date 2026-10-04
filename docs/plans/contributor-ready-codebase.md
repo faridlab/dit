@@ -125,6 +125,14 @@ ids; one YAML scalar writer (`dit_parse::serialize_scalar`) used by the registry
 `morse.local.yaml`; one mutex helper. On the web side, one `slugify` in `lib/`, tested against the
 same cases as the Rust one.
 
+*Done in phase 1:* `dit_model::slugify(text, max)` is the one rule behind issue folders, doc pages,
+workspace names and imported scenario names, each caller keeping its own bound and fallback; the web
+app's copy lives in `lib/slug.ts`, tested against the same cases. The poisoned-mutex rescue needed
+no helper: every site now uses the standard `lock().unwrap_or_else(PoisonError::into_inner)`. The
+YAML writers are not duplicates of one rule — the investigation found that
+`serialize_scalar` escapes the way Rust prints strings while `parse_yaml` undoes no escapes, so a
+quoted title holding `"` or `\` reads back changed. Merging the writers waits on that fix.
+
 **W6 — Tests.** `core.rs` is split along W1 (`tests/issues.rs`, `tests/docs.rs`, …); shared fixtures
 (`workspace()`, `draft()`) move to `tests/common/mod.rs`. A new test goes in its context's file.
 
