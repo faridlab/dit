@@ -239,3 +239,60 @@ fn a_failed_commit_leaves_nothing_staged_for_the_next_one() {
     assert_eq!(comments.len(), 1);
     assert_eq!(comments[0].body.trim(), "this one lands");
 }
+
+/// Every derivation reads the whole workspace, not the 500-issue page a
+/// listing shows a person. A flow, a lane, readiness, the board and the
+/// generated index each silently dropped every issue past the page.
+#[test]
+fn a_workspace_past_one_page_of_issues_is_read_whole() {
+    const TOTAL: usize = 501; // one past the 500-issue page of a listing
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let mut tx = dit.transaction("farid").unwrap();
+    for n in 0..TOTAL {
+        let mut issue = crate::draft(&format!("Issue {n}"));
+        issue.status = Some("todo".into());
+        issue.lane = Some("backend".into());
+        issue.flows = vec!["big".into()];
+        tx.create_issue(issue).unwrap();
+    }
+    tx.commit("a big workspace").unwrap();
+    assert_eq!(
+        dit.query("", None).unwrap().len(),
+        500,
+        "a listing is still a page"
+    );
+
+    let flows = dit.flows().unwrap();
+    assert_eq!(
+        flows.iter().map(|f| f.issues).sum::<usize>(),
+        TOTAL,
+        "flows"
+    );
+    assert_eq!(
+        dit.flow_board(Some("big")).unwrap().nodes.len(),
+        TOTAL,
+        "flow board"
+    );
+    assert_eq!(
+        dit.lane_counts().unwrap(),
+        [("backend".to_owned(), TOTAL)],
+        "lanes"
+    );
+    assert_eq!(dit.ready(None, None).unwrap().len(), TOTAL, "ready");
+    let on_board: usize = dit
+        .board()
+        .unwrap()
+        .columns
+        .iter()
+        .map(|c| c.issues.len())
+        .sum();
+    assert_eq!(on_board, TOTAL, "board");
+
+    dit.build_docs_index().unwrap();
+    let index = std::fs::read_to_string(tmp.path().join("issues/README.md")).unwrap();
+    let rows = (0..TOTAL)
+        .filter(|n| index.contains(&format!("[Issue {n}](")))
+        .count();
+    assert_eq!(rows, TOTAL, "the generated index");
+}

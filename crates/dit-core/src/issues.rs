@@ -107,6 +107,14 @@ impl Dit {
         Ok(self.index.list_issues(&compiled)?)
     }
 
+    /// Every issue in the workspace, unpaged. A listing a person reads is a
+    /// page; a derivation — a flow, a lane, readiness, the board, the
+    /// generated index — reads this, or it silently leaves out every issue
+    /// past the page.
+    pub(crate) fn all_issues(&self) -> Result<Vec<IndexedIssue>, DitError> {
+        Ok(self.index.all_issues()?)
+    }
+
     /// Resolve a reference to exactly one issue, or refuse (ADR 0018). The
     /// same ladder as [`Dit::get`] — `#N`, full id, short ref — but a
     /// reference matching several issues (duplicate numbers exist in real

@@ -147,7 +147,7 @@ impl Dit {
     /// and this build's version — an unchanged repo renders byte-identically,
     /// so CI never commits churn.
     pub(crate) fn render_issue_index(&self) -> Result<String, DitError> {
-        let mut issues = self.query("", None)?;
+        let mut issues = self.all_issues()?;
         // Numbers are identifiers, not sequence (ADR 0007) — but a listing
         // for humans reads best counted up, with unnumbered issues last in
         // stable id order.

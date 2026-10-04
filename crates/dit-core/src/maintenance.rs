@@ -810,7 +810,7 @@ impl Dit {
         // Creation order is ULID order (ADR 0001: Crockford base32 preserves
         // time order); same-millisecond ties break by random bits — either
         // way the id string decides, never a wall clock.
-        let mut hits = self.query("", None)?;
+        let mut hits = self.all_issues()?;
         hits.sort_by(|a, b| a.issue.id.as_str().cmp(b.issue.id.as_str()));
         let targets: Vec<IssueId> = hits
             .iter()

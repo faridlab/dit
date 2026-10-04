@@ -1,7 +1,6 @@
 //! The board view: workflow columns with their issues, computed at read time.
 
 use dit_index::IndexedIssue;
-use time::OffsetDateTime;
 
 use crate::{Dit, DitError};
 
@@ -35,17 +34,7 @@ impl Dit {
     /// urgent first. Issues whose status is not in the workflow land in a
     /// trailing unnamed column rather than vanishing.
     pub fn board(&self) -> Result<Board, DitError> {
-        let compiled = dit_query::compile(
-            &dit_query::Query {
-                filter: None,
-                order: vec![],
-                limit: Some(10_000),
-            },
-            None,
-            OffsetDateTime::now_utc(),
-        )
-        .map_err(dit_query::QueryError::from)?;
-        let mut issues = self.index.list_issues(&compiled)?;
+        let mut issues = self.all_issues()?;
 
         // Urgent first; among equals, newest first. Issues without a
         // priority sort last rather than first.

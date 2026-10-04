@@ -22,7 +22,7 @@ impl Dit {
     pub fn lane_counts(&self) -> Result<Vec<(String, usize)>, DitError> {
         let mut counts: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
-        for hit in self.query("", None)? {
+        for hit in self.all_issues()? {
             if let Some(lane) = hit.issue.lane.as_deref().filter(|l| !l.is_empty()) {
                 *counts.entry(lane.to_owned()).or_default() += 1;
             }
@@ -61,7 +61,7 @@ impl Dit {
     /// curated the registry. Newest activity first.
     pub fn inbox(&self, lane: Option<&str>) -> Result<Vec<InboxItem>, DitError> {
         let mut items = Vec::new();
-        for hit in self.query("", None)? {
+        for hit in self.all_issues()? {
             let issue = &hit.issue;
             if let Some(want) = lane {
                 if issue.lane.as_deref() != Some(want) {
@@ -344,7 +344,7 @@ impl Dit {
                     .map(|p| (p.scenario, p.env))
                     .collect()
             };
-        let all = self.query("", None)?;
+        let all = self.all_issues()?;
         let by_id: std::collections::HashMap<IssueId, &str> = all
             .iter()
             .map(|h| (h.issue.id, h.issue.status.as_str()))

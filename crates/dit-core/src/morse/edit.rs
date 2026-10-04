@@ -388,7 +388,7 @@ impl Dit {
     /// refused with the list, not quietly applied.
     fn refuse_if_named(&self, scenario: &str, verb: &str) -> Result<(), DitError> {
         let naming: Vec<String> = self
-            .query("", None)?
+            .all_issues()?
             .into_iter()
             .filter(|hit| {
                 hit.issue.needs_scenarios.iter().any(|n| n == scenario)

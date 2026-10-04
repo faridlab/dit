@@ -161,7 +161,7 @@ impl Dit {
     /// exactly while at least one issue carries its name.
     pub fn flows(&self) -> Result<Vec<FlowSummary>, DitError> {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for hit in self.query("", None)? {
+        for hit in self.all_issues()? {
             for flow in &hit.issue.flows {
                 *counts.entry(flow.clone()).or_default() += 1;
             }
@@ -179,7 +179,7 @@ impl Dit {
     /// story of the orchestration, including what already finished; the UI
     /// dims them.
     pub fn flow_board(&self, name: Option<&str>) -> Result<FlowBoard, DitError> {
-        let all = self.query("", None)?;
+        let all = self.all_issues()?;
         let by_id: HashMap<IssueId, &IndexedIssue> = all.iter().map(|h| (h.issue.id, h)).collect();
 
         // Members of this board.
