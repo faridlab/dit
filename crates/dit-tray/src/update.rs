@@ -13,7 +13,7 @@ use std::time::Duration;
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Where a release is described, for an app Homebrew did not install.
-pub const RELEASES_PAGE: &str = "https://github.com/faridlab/dit-cli/releases/latest";
+pub const RELEASES_PAGE: &str = "https://github.com/faridlab/dit/releases/latest";
 
 /// Where Homebrew lives on Apple silicon and on Intel Macs.
 const BREWS: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];

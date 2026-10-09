@@ -8,10 +8,10 @@ cask "dit" do
   version "VERSION"
   sha256 "SHA256"
 
-  url "https://github.com/faridlab/dit-cli/releases/download/v#{version}/DIT-macos.zip"
+  url "https://github.com/faridlab/dit/releases/download/v#{version}/DIT-macos.zip"
   name "DIT"
   desc "Local-first project management kept as Markdown in git"
-  homepage "https://github.com/faridlab/dit-cli"
+  homepage "https://github.com/faridlab/dit"
 
   depends_on macos: :big_sur
 

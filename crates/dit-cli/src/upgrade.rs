@@ -25,11 +25,13 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
-const REPO_API: &str = "https://api.github.com/repos/faridlab/dit-cli";
+// Releases are published from the public repository faridlab/dit (ADR 0035):
+// the source repository is private, and its releases cannot be fetched without access.
+const REPO_API: &str = "https://api.github.com/repos/faridlab/dit";
 const USER_AGENT: &str = concat!(
     "dit/",
     env!("CARGO_PKG_VERSION"),
-    " (+https://github.com/faridlab/dit-cli)"
+    " (+https://github.com/faridlab/dit)"
 );
 
 /// The release triple this binary was built for, or `None` where no prebuilt

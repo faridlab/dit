@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-repo="faridlab/dit-cli"
+repo="faridlab/dit"
 repo_url="https://github.com/${repo}"
 
 say() { printf 'dit: %s\n' "$*"; }
@@ -41,8 +41,12 @@ build_from_source() {
   command -v git >/dev/null 2>&1 || die "git is required to build from source"
   command -v cargo >/dev/null 2>&1 || die "cargo is required to build from source (https://rustup.rs)"
 
+  # The source repository is private (ADR 0035); ${repo} carries only releases.
+  # Someone with access to the source points DIT_SOURCE_URL at a clone URL.
+  local source_url="${DIT_SOURCE_URL:-}"
+  [ -n "$source_url" ] || die "no prebuilt release for this platform, and DIT's source is not public: set DIT_SOURCE_URL to a git URL of the source you can access"
   local src="$tmpdir/dit-src"
-  git clone --depth 1 --quiet "$repo_url" "$src"
+  git clone --depth 1 --quiet "$source_url" "$src"
 
   local features=""
   if command -v npm >/dev/null 2>&1; then
