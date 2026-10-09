@@ -35,14 +35,15 @@ download quarantine from DIT's own app — see ADR 0029. A zip downloaded from
 the releases page in a browser instead needs System Settings → Privacy &
 Security → Open Anyway once.)
 
-**The command line, any platform.** Requires git. The installer downloads a release binary for your platform and
-falls back to building from source when there isn't one:
+**The command line, any platform.** Requires git. The installer downloads a release binary for your platform; where
+there is none it builds from source, which needs access to the source repository (`DIT_SOURCE_URL`):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/faridlab/dit-cli/main/scripts/install.sh | bash
+curl -fsSL https://github.com/faridlab/dit/releases/latest/download/install.sh | bash
 ```
 
-From source:
+From source, with access to the source repository (it is private; releases come from
+[faridlab/dit](https://github.com/faridlab/dit), see ADR 0035):
 
 ```bash
 git clone https://github.com/faridlab/dit-cli
