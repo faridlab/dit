@@ -58,8 +58,9 @@ asks the old repository, and could no longer read it.
   no longer update itself. Homebrew installs are unaffected: the cask decides
   where they download from.
 - Building from source is for people with access to the source repository.
-- Public issue reports need a home: the issue template points at the source
-  repository, which outsiders cannot open. Where they go is a separate decision.
+- Public issue reports go to `faridlab/dit` (decided 2026-10-10), which carries
+  the bug report and feature request forms; the source repository's tracker is
+  for people with access to it.
 
 Invariant check: I11 — `dit upgrade` still connects only to a compile-time
 constant on `api.github.com`; only the repository in it changes.
