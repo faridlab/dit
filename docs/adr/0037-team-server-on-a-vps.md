@@ -157,10 +157,24 @@ existing folder" in the workspace menu.
   forge within seconds. Developers' and AI sessions' commits arrive within
   the sync interval, and `dit wait` and browser notifications work as they
   do between two laptops.
-- The server authenticates to the forge with its own key: a deploy key with
-  write access for SSH, or a token for HTTPS. The key stays in the server's
-  config, never in a repository or a page. The admin page shows the public
-  key to paste into the forge.
+- The server authenticates to the forge with its own SSH key,
+  `~/.ssh/id_ed25519` of the server user, made with `ssh-keygen` the first
+  time an admin asks for it and never replaced. The admin page shows the
+  public half to paste into the forge as a deploy key with write access. The
+  first clone trusts the forge's host key on first sight
+  (`StrictHostKeyChecking=accept-new`): there is no person at a terminal to
+  answer.
+- The URL an admin types is checked before git sees it
+  (`dit_vcs::remote::CheckedRemote`): only `git@host:path`, `ssh://…` and
+  `https://…` are accepted. `ext::` and the other remote helpers (which run
+  programs), `file://` and plain paths (the server's disk), a leading `-`
+  (an option) and credentials in the URL are refused, and the clone runs
+  with `protocol.allow=never` plus the one transport the URL names, and `--`
+  before it. A token in an HTTPS URL is refused rather than supported: it
+  would sit in plain text in the clone's `.git/config`. HTTPS serves public
+  repositories; a private one is reached over SSH.
+- What is cloned must already be a DIT workspace; anything else is removed
+  and refused.
 - A sync held up by a conflict shows as **"Needs attention"** for admins, never
   with the words commit, rebase or conflict on the normal path (Risk #7).
   Resolving it is a developer's job, from a clone.
@@ -233,6 +247,17 @@ To verify as each part lands, each with the command and its output:
   refused (403), the same write from the public origin landed (201) as a
   commit in the signed-in person's name; a request to DIT around Caddy, with
   a local `Host`, was refused (403).
+- **A workspace from the forge, end to end.** Two containers on one
+  network: a "forge" running `sshd` with a bare repository holding a DIT
+  workspace, and a team server running the static build. Through the API:
+  the first admin by setup link; `GET /api/server/key` made the deploy key;
+  added to the forge's `authorized_keys`; `POST /api/workspaces/clone` with
+  `git@e2e-forge:plan.git` answered 201 (host key accepted on first sight,
+  no prompt); an issue made on the server; 25 s later the forge's log held
+  `create …: Made on the team server` with `Dit-Author: ops`, and the
+  workspace list showed `"state": "synced"`. The URL checks have their own
+  tests (`anything_that_could_run_a_command_or_read_the_disk_is_refused`),
+  and the clone policy refuses `file://` even for a valid local repository.
 - **Upgrading keeps the build.** `dit upgrade` named the gnu archive on every
   Linux; a musl install would have upgraded itself into a binary that does
   not start there. It now follows the build it is

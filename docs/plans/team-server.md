@@ -97,12 +97,13 @@ The foundation; nothing user-visible is reachable without it.
 4. Smoke test on a fresh Ubuntu 22.04 VM: install, init, invite, sign in from
    a second browser, edit, see the commit on the forge.
 
-### Phase 5 — workspaces from the forge
+### Phase 5 — workspaces from the forge — done 2026-10-11
 
 1. Admin adds a workspace from a git URL; the server clones it under
    `--root`, registers the merge driver, and switches on background sync.
 2. The server's deploy key: generated once, the public half shown on the admin
-   page to paste into the forge; HTTPS token as the alternative.
+   page to paste into the forge. HTTPS serves public repositories only — a
+   token in the URL would be stored in plain text, so it is refused (ADR 0037 §5).
 3. A held-up sync shows as "Needs attention" to admins, with what a developer
    should do.
 
