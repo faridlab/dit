@@ -298,7 +298,15 @@ a dirty tree reported and then synced past, a mid-rebase conflict left
 untouched, and only the workspaces switched on being synced — and end to end
 by `sync_watch_pulls_what_another_machine_pushed_until_stopped`.
 
-Still to verify when the browser side (§5) is built: the Notification API is
-available to a page served from `http://127.0.0.1:<port>` (a potentially
-trustworthy origin) in Chrome, Firefox and Safari, and on a Linux desktop it
-surfaces through the system notification daemon.
+The browser side, driven in headless Chrome over CDP against a real `dit ui`
+on `http://127.0.0.1:7712`: the page is a secure context, `Notification`
+exists and constructs; "Notify me" asks permission from the click and stores
+`dit.notify@<workspace>`; with the tab hidden, another session (`farid-pc`)
+finishing `#1` raised exactly one notification — "#1 API endpoint — done by
+farid-pc" / "#2 UI page is ready to pick" — and clicking it opened `#2`;
+after "Off", a further comment raised none. `/api/arrivals` refuses anything
+but a commit id as `since` (`arrivals_since_anything_but_a_commit_id_never_reaches_git`),
+since the value arrives from a browser and is handed to git.
+
+Not verified: Firefox and Safari, and how a Linux desktop's notification
+daemon presents what Chrome raises.
