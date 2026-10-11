@@ -89,7 +89,11 @@ impl Dit {
         if since == head {
             return Ok(out);
         }
-        if !self.repo.has_commit(since) || !self.repo.is_ancestor(since, &head) {
+        // Only a commit id goes to git: `since` may come from a browser, and
+        // a revision expression — or a leading `-` — is not one.
+        let is_commit_id =
+            (4..=64).contains(&since.len()) && since.bytes().all(|b| b.is_ascii_hexdigit());
+        if !is_commit_id || !self.repo.has_commit(since) || !self.repo.is_ancestor(since, &head) {
             out.reset = true;
             return Ok(out);
         }

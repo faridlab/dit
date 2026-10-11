@@ -492,3 +492,24 @@ fn a_wait_stops_on_a_conflict() {
     };
     assert_eq!(report.needs_human.len(), 1, "{report:?}");
 }
+
+#[test]
+fn arrivals_since_anything_but_a_commit_id_never_reaches_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    create_as(&mut mac, "farid-mac", "API endpoint", Default::default());
+    let planted = tmp.path().join("planted");
+
+    // `since` arrives from a browser; a leading `-` would be read as an
+    // option by the git it is handed to.
+    for since in [
+        format!("--output={}", planted.display()),
+        "HEAD~1".to_owned(),
+        "main".to_owned(),
+        String::new(),
+    ] {
+        let arrived = mac.arrivals(&since, None).unwrap();
+        assert!(arrived.reset, "{since}: {arrived:?}");
+    }
+    assert!(!planted.exists(), "an option reached git");
+}
