@@ -131,8 +131,23 @@ Turned off in team mode, refused with a message that names the reason:
   a plain repository.** On a server those read the server's disk. Admins
   create workspaces only by name under `--root`, or by cloning a remote URL
   (§5).
+- **A linked checkout named in `repos:`.** `.dit/config.yaml` is repository
+  content anyone with push access writes; a `remote:` that is a local path
+  would let the code map or a Morse spec read any git repository on the
+  server's disk. Every workspace a team server serves — and its background
+  sync loop — is *confined* (`Dit::confine`): it reads only its own
+  repository, and drops what an unconfined run indexed from a linked one. A
+  linked root or spec stays listed, with the reason it is not read.
+- **Environments and their secrets** (`.dit/morse.local.yaml`). They live on
+  the machine DIT runs on; on a shared server that file would be everyone's,
+  and with no sends there is nothing to use it for. Writing or importing one
+  is refused; reading what an operator left there is not.
 - **`dit upgrade` from the browser** (there is none today, and this keeps it
   that way). The operator upgrades the binary.
+
+The browser follows the server: no Send or Run on a team server (a note
+names `dit morse sync` instead), no environment editing, and no "add an
+existing folder" in the workspace menu.
 
 ### 5. Git: each workspace syncs with the team's forge
 
@@ -200,6 +215,12 @@ To verify as each part lands, each with the command and its output:
   grammars and `ring`, and the binary starts on Ubuntu 22.04.
 - `__Host-` cookies with `SameSite=Strict` survive a Caddy reverse proxy, and
   a cross-site form POST to a write endpoint is refused.
-- From the server, Morse cannot be made to send (both endpoints refuse in team
-  mode), tested against a request to `169.254.169.254`.
+- From the server, Morse cannot be made to send: both endpoints refuse in
+  team mode, and a listener on the server's own loopback receives no
+  connection (`morse_never_sends_from_a_team_server`).
+- A workspace whose `repos:` links another git repository on the server's
+  disk shows a "team server" problem instead of that repository's files —
+  the test first proved the unconfined server did read it
+  (`a_team_server_reads_no_checkout_its_workspace_links_to`,
+  `a_confined_workspace_reads_no_spec_from_a_linked_checkout`).
 - A removed account's open session stops working on its next request.

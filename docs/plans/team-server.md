@@ -72,7 +72,7 @@ The foundation; nothing user-visible is reachable without it.
 6. Risk #7 language on these pages and on sync state: "Saved", "In sync",
    "Needs attention" — never commit, rebase or conflict.
 
-### Phase 3 — what a shared server must not do
+### Phase 3 — what a shared server must not do — done 2026-10-11
 
 1. Morse send and run refuse in team mode with a message naming why and what
    to run instead (`dit morse sync` from a developer machine). Test: a request
@@ -81,6 +81,9 @@ The foundation; nothing user-visible is reachable without it.
    in team mode; the UI hides their entry points.
 3. Workspaces are created only by name under `--root` or from a git URL
    (Phase 5).
+4. Found while building it: workspaces (and their sync loops) are confined,
+   so a `repos:` entry naming a local path is never read; environment writes
+   and imports are refused. Both recorded in ADR 0037 §4.
 
 ### Phase 4 — packaging for any VPS
 
