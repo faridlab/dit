@@ -85,7 +85,7 @@ The foundation; nothing user-visible is reachable without it.
    so a `repos:` entry naming a local path is never read; environment writes
    and imports are refused. Both recorded in ADR 0037 §4.
 
-### Phase 4 — packaging for any VPS
+### Phase 4 — packaging for any VPS — done 2026-10-11 (the x86_64 musl build is proven at the next release)
 
 1. Release matrix gains `x86_64-unknown-linux-musl` and
    `aarch64-unknown-linux-musl`. Verify first, in a throwaway branch, that

@@ -210,11 +210,33 @@ existing folder" in the workspace menu.
 Nothing is built yet; the build is planned in `docs/plans/team-server.md`.
 To verify as each part lands, each with the command and its output:
 
-- Every dependency builds for `x86_64-unknown-linux-musl` and
-  `aarch64-unknown-linux-musl`, including bundled SQLite, the tree-sitter
-  grammars and `ring`, and the binary starts on Ubuntu 22.04.
-- `__Host-` cookies with `SameSite=Strict` survive a Caddy reverse proxy, and
-  a cross-site form POST to a write endpoint is refused.
+- **Static Linux builds.** Built in `rust:1-alpine` (Rust 1.99, `musl-dev
+  g++ make perl git`) with the release command — `cargo build --release
+  --locked --features embed-ui -p dit-cli --target
+  aarch64-unknown-linux-musl` — every dependency compiled, bundled SQLite,
+  the tree-sitter grammars and `ring` included, in 5 min 24 s: `ELF 64-bit
+  LSB executable, ARM aarch64, statically linked`. In a clean
+  `ubuntu:22.04` (`glibc 2.35`, `git 2.34.1`) the binary ran `dit init`,
+  made an issue, and served `dit serve --init` with its embedded UI. The
+  x86_64 build runs the same command on the x86_64 runner; it is proven by
+  the first release that includes it.
+- **The installer.** Against a local mirror (`DIT_RELEASE_BASE=file:///…`):
+  Ubuntu 22.04 and Alpine 3.20 chose the musl build, checked it against its
+  SHA-256 and installed it; Ubuntu 24.04 chose the gnu build; a tampered
+  digest stopped the install with nothing written. Before this, the
+  installer did not check the digest at all, though the README said it did.
+- **Behind Caddy.** `dit serve --public-url https://localhost:8443` in one
+  container, Caddy (`tls internal`, `reverse_proxy 127.0.0.1:7700`) in a
+  second sharing its network: the first admin was made through Caddy over
+  HTTP/2; the cookie arrived as `__Host-dit_session=…; Path=/; HttpOnly;
+  Secure; SameSite=Strict`; a write with `Origin: https://evil.example` was
+  refused (403), the same write from the public origin landed (201) as a
+  commit in the signed-in person's name; a request to DIT around Caddy, with
+  a local `Host`, was refused (403).
+- **Upgrading keeps the build.** `dit upgrade` named the gnu archive on every
+  Linux; a musl install would have upgraded itself into a binary that does
+  not start there. It now follows the build it is
+  (`an_upgrade_keeps_the_build_it_was_installed_as`).
 - From the server, Morse cannot be made to send: both endpoints refuse in
   team mode, and a listener on the server's own loopback receives no
   connection (`morse_never_sends_from_a_team_server`).
