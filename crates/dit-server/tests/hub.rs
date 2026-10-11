@@ -39,6 +39,7 @@ fn fixture_with(bind_host: &str, chooser: Option<dit_server::FolderChooser>) -> 
         live_updates: false,
         folder_chooser: chooser,
         team: None,
+        ssh_home: tmp.path().join("home"),
     });
     Fixture {
         app: dit_server::hub_app(hub),

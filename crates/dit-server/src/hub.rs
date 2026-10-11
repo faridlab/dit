@@ -46,6 +46,9 @@ pub struct HubOptions {
     pub folder_chooser: Option<FolderChooser>,
     /// Team mode (ADR 0037): `dit serve`. `None` is `dit ui`.
     pub team: Option<Arc<crate::team::TeamGate>>,
+    /// Whose `~/.ssh` holds the key a team server clones and syncs with —
+    /// the server user's home; a test's own folder in tests.
+    pub ssh_home: PathBuf,
 }
 
 // The token never appears in a debug dump, not even masked (as AppState).
@@ -173,6 +176,8 @@ pub fn hub_app(hub: Arc<Hub>) -> Router {
         .route("/api/workspaces/choose-folder", post(choose_folder))
         .route("/api/workspaces/{name}", delete(remove_workspace))
         .route("/api/workspaces/{name}/default", post(set_default))
+        .route("/api/workspaces/clone", post(clone_workspace))
+        .route("/api/server/key", get(server_key))
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/setup", post(auth_setup))
         .route("/api/auth/join", post(auth_join))
@@ -271,6 +276,37 @@ async fn auth_logout(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Respons
 pub struct WorkspaceDto {
     pub name: String,
     pub path: String,
+    /// The last background sync, when this machine has synced it (ADR 0036).
+    pub sync: Option<WorkspaceSyncDto>,
+}
+
+/// How a workspace's last background sync went.
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct WorkspaceSyncDto {
+    pub state: String,
+    pub detail: String,
+    /// Seconds since the epoch.
+    #[ts(type = "number")]
+    pub at: u64,
+    /// A person must act — a stray file, a conflict, a failure (ADR 0037's
+    /// "Needs attention").
+    pub needs_attention: bool,
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[ts(export)]
+pub struct CloneWorkspaceDto {
+    pub name: String,
+    /// `git@host:org/repo.git` or `https://host/org/repo.git`.
+    pub url: String,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct ServerKeyDto {
+    /// The line to paste into the forge as a deploy key.
+    pub public_key: String,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -344,6 +380,12 @@ fn list_dto(hub: &Hub, registry: &Registry) -> WorkspacesDto {
             .map(|w| WorkspaceDto {
                 name: w.name.clone(),
                 path: w.path.display().to_string(),
+                sync: dit_core::last_sync_of(&w.path).map(|last| WorkspaceSyncDto {
+                    needs_attention: last.needs_attention(),
+                    state: last.state,
+                    detail: last.detail,
+                    at: last.at,
+                }),
             })
             .collect(),
         default: registry.default_entry().map(|w| w.name.clone()),
@@ -355,6 +397,51 @@ fn list_dto(hub: &Hub, registry: &Registry) -> WorkspacesDto {
 async fn list_workspaces(State(hub): State<Arc<Hub>>) -> Result<Json<WorkspacesDto>, HubError> {
     let registry = hub.registry()?;
     Ok(Json(list_dto(&hub, &registry)))
+}
+
+/// `POST /api/workspaces/clone` (team mode, admin — ADR 0037): a workspace
+/// from the team's forge, cloned under the server's root and synced.
+async fn clone_workspace(
+    State(hub): State<Arc<Hub>>,
+    Json(input): Json<CloneWorkspaceDto>,
+) -> Result<(StatusCode, Json<WorkspacesDto>), HubError> {
+    if hub.options.team.is_none() {
+        return Err(HubError::NotFound(
+            "only a team server clones a workspace — on your own machine, `git clone` it".into(),
+        ));
+    }
+    let hub2 = hub.clone();
+    let list = tokio::task::spawn_blocking(move || -> Result<WorkspacesDto, HubError> {
+        let mut registry = hub2.registry()?;
+        registry
+            .clone_workspace(
+                input.name.trim(),
+                &input.url,
+                &hub2.options.workspace_root,
+                &hub2.options.driver,
+            )
+            .map_err(HubError::Dit)?;
+        Ok(list_dto(&hub2, &registry))
+    })
+    .await
+    .map_err(|_| HubError::Internal("the clone task failed".into()))??;
+    Ok((StatusCode::CREATED, Json(list)))
+}
+
+/// `GET /api/server/key` (team mode, admin): the server's SSH public key,
+/// made the first time it is asked for.
+async fn server_key(State(hub): State<Arc<Hub>>) -> Result<Json<ServerKeyDto>, HubError> {
+    if hub.options.team.is_none() {
+        return Err(HubError::NotFound(
+            "only a team server has a deploy key".into(),
+        ));
+    }
+    let home = hub.options.ssh_home.clone();
+    let public_key = tokio::task::spawn_blocking(move || dit_core::server_ssh_key(&home))
+        .await
+        .map_err(|_| HubError::Internal("the key task failed".into()))?
+        .map_err(HubError::Dit)?;
+    Ok(Json(ServerKeyDto { public_key }))
 }
 
 async fn create_workspace(

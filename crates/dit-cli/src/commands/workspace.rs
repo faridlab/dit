@@ -155,6 +155,7 @@ fn serve_hub(
         live_updates: true,
         folder_chooser: dit_server::system_folder_chooser(),
         team: None,
+        ssh_home: dit_core::home().unwrap_or_else(|| config.to_path_buf()),
     });
     with_background_sync(config, false, || {
         serve_ui(
@@ -226,6 +227,7 @@ pub(crate) fn serve(
         // A server never opens a window on its own screen (ADR 0030).
         folder_chooser: None,
         team: Some(gate),
+        ssh_home: dit_core::home().unwrap_or_else(|| config.clone()),
     });
     // A team server's sync loops are confined like its workspaces (ADR 0037).
     with_background_sync(&config, true, || {

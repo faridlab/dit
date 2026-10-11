@@ -287,9 +287,12 @@ fn machine_action(path: &str, is_write: bool) -> Option<&'static str> {
     None
 }
 
-/// Paths an admin alone may read as well as write: people and invites.
+/// Paths an admin alone may read as well as write: people, invites and the
+/// server itself (its deploy key).
 fn is_people_path(path: &str) -> bool {
-    path.starts_with("/api/people") || path.starts_with("/api/invites")
+    path.starts_with("/api/people")
+        || path.starts_with("/api/invites")
+        || path.starts_with("/api/server")
 }
 
 /// Who a request acts as, for attribution: the signed-in person on a team

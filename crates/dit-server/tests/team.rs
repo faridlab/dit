@@ -54,6 +54,7 @@ fn fixture() -> Fixture {
         live_updates: false,
         folder_chooser: None,
         team: Some(gate),
+        ssh_home: tmp.path().join("home"),
     });
     Fixture {
         app: dit_server::hub_app(hub),
@@ -643,6 +644,7 @@ fn empty_fixture() -> (
         live_updates: false,
         folder_chooser: None,
         team: Some(gate.clone()),
+        ssh_home: tmp.path().join("home"),
     });
     (dit_server::hub_app(hub), gate, tmp)
 }
@@ -1047,4 +1049,82 @@ async fn a_team_server_keeps_no_one_s_environment_secrets() {
             "{body}"
         );
     }
+}
+
+// -- workspaces from the forge -------------------------------------------------------
+
+#[tokio::test]
+async fn only_an_admin_adds_a_workspace_and_only_from_a_forge_address() {
+    let f = fixture();
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let (status, _) = write(
+        &f.app,
+        "POST",
+        "/api/workspaces/clone",
+        &dina,
+        json!({ "name": "plan", "url": "git@github.com:acme/plan.git" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for url in [
+        "ext::sh -c touch% /tmp/pwned",
+        "file:///etc",
+        "https://user:token@github.com/acme/plan.git",
+    ] {
+        let (status, body) = write(
+            &f.app,
+            "POST",
+            "/api/workspaces/clone",
+            &farid,
+            json!({ "name": "plan", "url": url }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains("git@host"),
+            "{body}"
+        );
+    }
+    assert!(
+        !f._tmp.path().join("srv/plan").exists(),
+        "nothing was cloned"
+    );
+}
+
+#[tokio::test]
+async fn the_server_key_is_an_admins_to_see_and_made_once() {
+    let f = fixture();
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let (status, _) = get_as(&f.app, "/api/server/key", &dina).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, key) = get_as(&f.app, "/api/server/key", &farid).await;
+    assert_eq!(status, StatusCode::OK, "{key}");
+    let public = key["public_key"].as_str().unwrap().to_owned();
+    assert!(public.starts_with("ssh-ed25519 "), "{public}");
+    assert!(
+        f._tmp.path().join("home/.ssh/id_ed25519").exists(),
+        "made in the server's home"
+    );
+    let (_, again) = get_as(&f.app, "/api/server/key", &farid).await;
+    assert_eq!(again["public_key"], public.as_str());
+}
+
+#[tokio::test]
+async fn a_held_up_sync_is_on_the_workspace_list_for_an_admin_to_see() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let cache = f._tmp.path().join("srv/acme/.dit-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("sync.json"),
+        r#"{"pid": 1, "at": 1760000000, "state": "dirty tree", "detail": "uncommitted changes (notes.tmp)"}"#,
+    )
+    .unwrap();
+    let (status, list) = get_as(&f.app, "/api/workspaces", &farid).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let acme = &list["workspaces"][0];
+    assert_eq!(acme["sync"]["state"], "dirty tree", "{list}");
+    assert_eq!(acme["sync"]["needs_attention"], true, "{list}");
 }
