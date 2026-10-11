@@ -97,6 +97,20 @@ fn a_writer_waits_for_a_sync_holding_the_lock() {
     assert!(started.elapsed() >= release, "{:?}", started.elapsed());
 }
 
+/// A lock file with no holder written yet — the instant between its creation
+/// and its content, or a release racing the read — is someone mid-handover,
+/// not a reason to give up: the writer tries again rather than failing as
+/// busy with an empty name.
+#[test]
+fn a_writer_waits_through_a_lock_caught_mid_handover() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    let releaser = hold_lock_for(&tmp.path().join("mac"), "", Duration::from_millis(300));
+    let tx = mac.transaction("farid-mac");
+    let _ = releaser.join().unwrap();
+    assert!(tx.is_ok(), "{:?}", tx.err());
+}
+
 #[test]
 fn a_writer_still_fails_at_once_when_another_writer_holds_the_lock() {
     let tmp = tempfile::tempdir().unwrap();
@@ -413,7 +427,9 @@ fn a_wait_leaves_syncing_to_a_process_that_already_does() {
     .unwrap();
     let before = head_of(&tmp.path().join("pc"));
     let opts = WaitOptions {
-        timeout: Some(Duration::from_millis(500)),
+        // Long enough for a first tick on a loaded machine; nothing is fetched
+        // however long it waits.
+        timeout: Some(Duration::from_secs(3)),
         ..wait_opts("farid-pc")
     };
     let mut deferred = Vec::new();

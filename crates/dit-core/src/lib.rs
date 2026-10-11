@@ -110,8 +110,10 @@ pub use morse::{
     ProofHealth, ProofView, RunStepLine, ScenarioEdit, ScenarioHealth, SendDraft, SendTarget,
     SyncOutcome, SEND_KEY_PREFIX,
 };
-pub use registry::{config_dir, default_workspace_root, Registry, WorkspaceEntry};
-pub use sync_loop::{SyncLoop, SyncState};
+pub use registry::{
+    config_dir, default_workspace_root, home, server_ssh_key, Registry, WorkspaceEntry,
+};
+pub use sync_loop::{last_sync_of, LastSync, SyncLoop, SyncState};
 // Delivery reports what a run did, so the shapes it reports come through
 // the facade rather than making every caller depend on the adapter.
 pub use activity::{ActivitySummary, CategoryCounts};
@@ -721,7 +723,12 @@ pub(crate) fn acquire_lock_waiting(
                     .unwrap_or_default()
                     .trim()
                     .to_owned();
-                if !wait_for(&held_by) || std::time::Instant::now() >= deadline {
+                // No name to read: the lock was released between the attempt
+                // and the read, or its holder has not written its name yet.
+                // Either way it is changing hands — try again, never fail as
+                // busy with nobody named.
+                let handover = held_by.is_empty();
+                if std::time::Instant::now() >= deadline || !(handover || wait_for(&held_by)) {
                     return Err(DitError::Busy { held_by });
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
