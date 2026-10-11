@@ -1692,3 +1692,61 @@ async fn a_listing_s_total_counts_every_match_and_pages_reach_all_of_them() {
     assert_eq!(rest["total"], 3);
     assert_eq!(rest["items"].as_array().unwrap().len(), 1, "{rest}");
 }
+
+#[tokio::test]
+async fn arrivals_name_what_another_session_changed_since_a_head() {
+    let (app, tmp) = test_app();
+    let (_, created, text) = req(
+        &app,
+        "POST",
+        "/api/issues",
+        Some(json!({ "title": "API endpoint", "type": "task" })),
+    )
+    .await;
+    let id = created["id"].as_str().expect(&text).to_owned();
+    let (_, info, _) = req(&app, "GET", "/api/status", None).await;
+    let since = info["head"].as_str().unwrap().to_owned();
+
+    // Another session on this machine — another actor — finishes it.
+    let mut other = dit_core::Dit::open(tmp.path()).unwrap();
+    let mut tx = other.transaction("farid-mac").unwrap();
+    tx.set_fields(
+        &dit_core::IssueId::parse(&id).unwrap(),
+        dit_core::FieldPatch {
+            status: Some("done".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    tx.commit("update").unwrap();
+
+    let (status, arrived, text) =
+        req(&app, "GET", &format!("/api/arrivals?since={since}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(arrived["reset"], false, "{text}");
+    let finished = arrived["finished"].as_array().unwrap();
+    assert_eq!(finished.len(), 1, "{text}");
+    assert_eq!(finished[0]["id"], id.as_str());
+    assert_eq!(finished[0]["title"], "API endpoint");
+    assert_eq!(finished[0]["author"], "farid-mac");
+    assert!(!finished[0]["short_ref"].as_str().unwrap().is_empty());
+    assert_eq!(arrived["head"].as_str().unwrap().len(), 40, "{text}");
+
+    // The server's own writes are not news to the page that made them.
+    let (_, info, _) = req(&app, "GET", "/api/status", None).await;
+    let since = info["head"].as_str().unwrap().to_owned();
+    req(
+        &app,
+        "POST",
+        "/api/issues",
+        Some(json!({ "title": "Mine", "type": "task" })),
+    )
+    .await;
+    let (_, arrived, text) = req(&app, "GET", &format!("/api/arrivals?since={since}"), None).await;
+    assert!(arrived["created"].as_array().unwrap().is_empty(), "{text}");
+
+    // Anything but a commit id is a reset, never an error.
+    let (status, arrived, _) = req(&app, "GET", "/api/arrivals?since=--help", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(arrived["reset"], true);
+}

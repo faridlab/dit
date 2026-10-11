@@ -1,6 +1,6 @@
 //! Activity and time travel on the wire.
 
-use dit_core::{ActivitySummary, Issue, StoredFieldEvent};
+use dit_core::{ActivitySummary, Arrivals, ArrivedChange, Issue, StoredFieldEvent};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -119,5 +119,115 @@ pub fn activity_summary_dto(summary: &ActivitySummary) -> ActivitySummaryDto {
             finished: summary.since.finished,
             reprioritized: summary.since.reprioritized,
         },
+    }
+}
+
+/// One field another actor changed since a commit (ADR 0036), folded from
+/// where it was to where it is now.
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct ArrivedChangeDto {
+    pub id: String,
+    pub short_ref: String,
+    pub number: Option<u32>,
+    pub title: String,
+    pub field: String,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+    pub author: String,
+    pub commit_sha: String,
+}
+
+/// A comment another actor added since a commit.
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct ArrivedCommentDto {
+    pub id: String,
+    pub short_ref: String,
+    pub number: Option<u32>,
+    pub title: String,
+    pub author: String,
+    pub body: String,
+}
+
+/// An issue that became ready because a blocker finished.
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct ArrivedReadyDto {
+    pub id: String,
+    pub short_ref: String,
+    pub number: Option<u32>,
+    pub title: String,
+}
+
+/// What arrived between `since` and `head`. `reset` means `since` is not in
+/// this history: show nothing from it, refetch, and start again from `head`.
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct ArrivalsDto {
+    pub since: String,
+    pub head: String,
+    pub commits: usize,
+    pub reset: bool,
+    pub truncated: bool,
+    pub created: Vec<ArrivedChangeDto>,
+    pub finished: Vec<ArrivedChangeDto>,
+    pub claims: Vec<ArrivedChangeDto>,
+    pub changes: Vec<ArrivedChangeDto>,
+    pub comments: Vec<ArrivedCommentDto>,
+    pub now_ready: Vec<ArrivedReadyDto>,
+}
+
+fn change_dto(c: &ArrivedChange) -> ArrivedChangeDto {
+    ArrivedChangeDto {
+        id: c.issue.as_str().to_owned(),
+        short_ref: c.issue.short_ref().as_str().to_owned(),
+        number: c.number,
+        title: c.title.clone(),
+        field: c.field.clone(),
+        old_value: c.old_value.clone(),
+        new_value: c.new_value.clone(),
+        author: c.author.clone(),
+        commit_sha: c.commit.clone(),
+    }
+}
+
+pub fn arrivals_dto(a: &Arrivals) -> ArrivalsDto {
+    let changes = |list: &[ArrivedChange]| list.iter().map(change_dto).collect();
+    ArrivalsDto {
+        since: a.since.clone(),
+        head: a.head.clone(),
+        commits: a.commits,
+        reset: a.reset,
+        truncated: a.truncated,
+        created: changes(&a.created),
+        finished: changes(&a.finished),
+        claims: changes(&a.claims),
+        changes: changes(&a.changes),
+        comments: a
+            .comments
+            .iter()
+            .map(|c| ArrivedCommentDto {
+                id: c.issue.as_str().to_owned(),
+                short_ref: c.issue.short_ref().as_str().to_owned(),
+                number: c.number,
+                title: c.title.clone(),
+                author: c.author.clone(),
+                body: c.body.clone(),
+            })
+            .collect(),
+        now_ready: a
+            .now_ready
+            .iter()
+            .map(|r| {
+                let issue = &r.issue.issue;
+                ArrivedReadyDto {
+                    id: issue.id.as_str().to_owned(),
+                    short_ref: issue.id.short_ref().as_str().to_owned(),
+                    number: issue.number,
+                    title: issue.title.clone(),
+                }
+            })
+            .collect(),
     }
 }

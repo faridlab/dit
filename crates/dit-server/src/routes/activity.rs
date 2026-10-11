@@ -19,6 +19,30 @@ pub(super) fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/activity", get(get_activity))
         .route("/api/activity/summary", get(get_activity_summary))
+        .route("/api/arrivals", get(get_arrivals))
+}
+
+#[derive(Deserialize)]
+struct ArrivalsParams {
+    /// The HEAD the page last rendered.
+    since: String,
+}
+
+/// What other actors changed since `since` (ADR 0036) — what the page asks
+/// when a live frame arrives, to tell the person without them looking. The
+/// server's own actor is left out: its writes came from this page.
+async fn get_arrivals(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<ArrivalsParams>,
+) -> Result<Json<dto::ArrivalsDto>, ApiError> {
+    let me = state.me();
+    let arrivals = read_dit(&state, move |dit| {
+        let me = (!me.is_empty()).then_some(me.as_str());
+        let arrivals = dit.arrivals(&params.since, me).map_err(ServerError::Dit)?;
+        Ok(dto::arrivals_dto(&arrivals))
+    })
+    .await?;
+    Ok(Json(arrivals))
 }
 
 #[derive(Deserialize)]
