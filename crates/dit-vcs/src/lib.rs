@@ -15,6 +15,7 @@
 pub mod git;
 pub mod history;
 pub mod merge_driver;
+pub mod remote;
 pub mod sync;
 
 pub use git::{RebaseOutcome, Repo, VcsError};
