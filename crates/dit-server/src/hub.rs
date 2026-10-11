@@ -121,7 +121,19 @@ impl Hub {
         let entry = registry.get(name).ok_or_else(|| {
             HubError::NotFound(format!("no workspace called `{name}` on this machine"))
         })?;
-        let dit = Dit::open_for_ui(&entry.path).map_err(HubError::Dit)?;
+        let mut dit = Dit::open_for_ui(&entry.path).map_err(HubError::Dit)?;
+        // A team server serves workspaces, confined to their own content
+        // (ADR 0037): a plain repository's code map would put the server's
+        // disk in a browser, and a workspace's `repos:` must not open any
+        // other checkout on it.
+        if self.options.team.is_some() {
+            if dit.code_only() {
+                return Err(HubError::NotFound(format!(
+                    "`{name}` is not a DIT workspace, and a team server serves only workspaces"
+                )));
+            }
+            dit.confine().map_err(HubError::Dit)?;
+        }
         let me = self
             .options
             .me
@@ -349,6 +361,13 @@ async fn create_workspace(
     State(hub): State<Arc<Hub>>,
     Json(input): Json<NewWorkspaceDto>,
 ) -> Result<(StatusCode, Json<WorkspacesDto>), HubError> {
+    // A team server's workspaces live under its root; a page never names a
+    // folder on the server's disk (ADR 0037).
+    if hub.options.team.is_some() && input.at.as_deref().is_some_and(|a| !a.trim().is_empty()) {
+        return Err(HubError::Forbidden(
+            "a team server keeps its workspaces in its own folder — leave the folder out".into(),
+        ));
+    }
     let hub2 = hub.clone();
     let list = tokio::task::spawn_blocking(move || -> Result<WorkspacesDto, HubError> {
         let mut registry = hub2.registry()?;
@@ -512,6 +531,8 @@ async fn forward(hub: &Arc<Hub>, name: &str, rest: &str, req: Request<Body>) -> 
 pub enum HubError {
     Dit(DitError),
     NotFound(String),
+    /// Not on this kind of server (team mode, ADR 0037).
+    Forbidden(String),
     Busy(String),
     Internal(String),
 }
@@ -520,6 +541,7 @@ impl IntoResponse for HubError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             HubError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            HubError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             HubError::Dit(e @ (DitError::NotFound(_) | DitError::Missing(_))) => {
                 (StatusCode::NOT_FOUND, e.to_string())
             }

@@ -864,3 +864,187 @@ async fn an_unsigned_request_tells_the_page_to_sign_in() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["sign_in"], true, "{body}");
 }
+
+// -- what a shared server does not do --------------------------------------------
+
+/// Run git in `dir` for a fixture; the server's own crates never do.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A git repository with one commit, in `dir`.
+fn repo_with(dir: &std::path::Path, file: &str, text: &str) {
+    std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+    std::fs::write(dir.join(file), text).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "Ops"]);
+    git(dir, &["config", "user.email", "ops@test.local"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "not the team's"]);
+}
+
+#[tokio::test]
+async fn morse_never_sends_from_a_team_server() {
+    let f = fixture();
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    // Something listening where a scenario could point: it must hear nothing.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let target = format!("http://127.0.0.1:{port}");
+
+    let (status, body) = write(
+        &f.app,
+        "POST",
+        "/w/acme/api/morse/send",
+        &dina,
+        json!({ "operation": "x/y", "server": target, "path": "/latest/meta-data" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("dit morse sync"),
+        "{body}"
+    );
+    let (status, _) = write(
+        &f.app,
+        "POST",
+        "/w/acme/api/morse/run/register",
+        &dina,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+        "the server opened a connection"
+    );
+}
+
+#[tokio::test]
+async fn a_team_server_adds_no_folder_from_its_own_disk() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let elsewhere = f._tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    for (uri, body) in [
+        (
+            "/api/workspaces/add",
+            json!({ "path": elsewhere.display().to_string() }),
+        ),
+        ("/api/workspaces/choose-folder", json!({})),
+        (
+            "/api/workspaces",
+            json!({ "name": "beta", "at": elsewhere.display().to_string() }),
+        ),
+    ] {
+        let (status, body) = write(&f.app, "POST", uri, &farid, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+    }
+    let (status, body) = write(
+        &f.app,
+        "POST",
+        "/api/workspaces",
+        &farid,
+        json!({ "name": "beta" }),
+    )
+    .await;
+    assert!(
+        status.is_success(),
+        "a workspace by name, under the server's root: {status} {body}"
+    );
+}
+
+#[tokio::test]
+async fn a_team_server_reads_no_checkout_its_workspace_links_to() {
+    let f = fixture();
+    // Another git repository on the server's disk, and a commit in the
+    // workspace pointing its code map there.
+    let other = f._tmp.path().join("server-secret");
+    repo_with(&other, "src/secret.ts", "export const KEY = 1;\n");
+    let acme = f._tmp.path().join("srv/acme");
+    let config = std::fs::read_to_string(acme.join(".dit/config.yaml")).unwrap();
+    std::fs::write(
+        acme.join(".dit/config.yaml"),
+        format!(
+            "{config}repos:\n  - {{ name: other, remote: \"{}\" }}\ncode:\n  - {{ id: other, repo: other }}\n",
+            other.display()
+        ),
+    )
+    .unwrap();
+    git(&acme, &["add", "."]);
+    git(&acme, &["commit", "-q", "-m", "link a checkout"]);
+
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    let (status, roots) = get_as(&f.app, "/w/acme/api/code", &dina).await;
+    assert_eq!(status, StatusCode::OK, "{roots}");
+    assert!(roots.to_string().contains("team server"), "{roots}");
+    let (_, overview) = get_as(
+        &f.app,
+        "/w/acme/api/code/overview?root=other&folder=",
+        &dina,
+    )
+    .await;
+    assert!(!overview.to_string().contains("secret"), "{overview}");
+}
+
+#[tokio::test]
+async fn a_plain_repository_on_the_list_does_not_open_on_a_team_server() {
+    let f = fixture();
+    let plain = f._tmp.path().join("plain");
+    repo_with(&plain, "app.ts", "export const x = 1;\n");
+    dit_core::Registry::load(&f._tmp.path().join("config"))
+        .unwrap()
+        .add(Some("plain"), &plain, false)
+        .unwrap();
+
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    let (status, body) = get_as(&f.app, "/w/plain/api/status", &dina).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+async fn a_team_server_keeps_no_one_s_environment_secrets() {
+    let f = fixture();
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    let (status, _) = get_as(&f.app, "/w/acme/api/morse/envs", &dina).await;
+    assert_eq!(status, StatusCode::OK, "reading what is there is fine");
+    for (method, uri, body) in [
+        (
+            "PUT",
+            "/w/acme/api/morse/envs/staging",
+            json!({ "server": "https://staging.example", "vars": { "TOKEN": "s3cret" } }),
+        ),
+        (
+            "PATCH",
+            "/w/acme/api/morse/envs/staging",
+            json!({ "to": "stage" }),
+        ),
+        ("DELETE", "/w/acme/api/morse/envs/staging", json!({})),
+        (
+            "POST",
+            "/w/acme/api/morse/import/env",
+            json!({ "text": "{}" }),
+        ),
+    ] {
+        let (status, body) = write(&f.app, method, uri, &dina, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("developer's machine"),
+            "{body}"
+        );
+    }
+}

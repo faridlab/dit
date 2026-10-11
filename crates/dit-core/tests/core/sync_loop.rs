@@ -190,7 +190,7 @@ fn the_supervisor_syncs_only_the_workspaces_switched_on() {
     let pushed = Repo::open(&tmp.path().join("mac")).unwrap().head().unwrap();
 
     let stop = Arc::new(AtomicBool::new(false));
-    let supervisor = dit_core::sync_loop::supervise(config, Arc::clone(&stop)).unwrap();
+    let supervisor = dit_core::sync_loop::supervise(config, Arc::clone(&stop), false).unwrap();
     let on = Repo::open(&tmp.path().join("pc")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while on.head().unwrap() != pushed && Instant::now() < deadline {

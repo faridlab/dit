@@ -99,6 +99,9 @@ pub struct SyncLoop {
     due: Instant,
     seen_head: Option<String>,
     moved_at: Option<Instant>,
+    /// On a team server: the loop's own workspace handle is confined too,
+    /// so its reindex never reads a linked checkout (ADR 0037).
+    confined: bool,
 }
 
 // The workspace handle has no useful debug form; the rest says which loop.
@@ -126,7 +129,15 @@ impl SyncLoop {
             due: Instant::now(),
             seen_head: None,
             moved_at: None,
+            confined: false,
         }
+    }
+
+    /// Confine the loop's workspace handle (ADR 0037), as a team server does
+    /// with every workspace it serves.
+    pub fn confined(mut self) -> SyncLoop {
+        self.confined = true;
+        self
     }
 
     /// Sync with another remote or branch than `origin`/`main`.
@@ -173,7 +184,14 @@ impl SyncLoop {
     fn tick(&mut self) -> SyncState {
         if self.dit.is_none() {
             match Dit::open(&self.root) {
-                Ok(dit) => self.dit = Some(dit),
+                Ok(mut dit) => {
+                    if self.confined {
+                        if let Err(e) = dit.confine() {
+                            return SyncState::Failed(format!("cannot confine the workspace: {e}"));
+                        }
+                    }
+                    self.dit = Some(dit);
+                }
                 Err(e) => return SyncState::Failed(format!("cannot open the workspace: {e}")),
             }
         }
@@ -290,6 +308,7 @@ type Supervised = HashMap<PathBuf, (SyncLoop, Option<String>)>;
 pub fn supervise(
     config_dir: PathBuf,
     stop: Arc<AtomicBool>,
+    confined: bool,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("dit-sync".into())
@@ -299,7 +318,7 @@ pub fn supervise(
             while !stop.load(Ordering::Relaxed) {
                 if Instant::now() >= next_reload {
                     next_reload = Instant::now() + RELOAD_EVERY;
-                    reload_loops(&config_dir, &mut loops);
+                    reload_loops(&config_dir, &mut loops, confined);
                 }
                 poll_loops(&mut loops);
                 std::thread::sleep(Duration::from_millis(500));
@@ -309,7 +328,7 @@ pub fn supervise(
 
 /// Bring the set of loops in line with the workspace list: start the ones
 /// switched on, drop the ones switched off, take up changed intervals.
-fn reload_loops(config_dir: &Path, loops: &mut Supervised) {
+fn reload_loops(config_dir: &Path, loops: &mut Supervised, confined: bool) {
     let registry = match Registry::load(config_dir) {
         Ok(registry) => registry,
         Err(e) => {
@@ -327,7 +346,10 @@ fn reload_loops(config_dir: &Path, loops: &mut Supervised) {
         let every = Duration::from_secs(secs);
         loops
             .entry(path.clone())
-            .or_insert_with(|| (SyncLoop::new(&path, every), None))
+            .or_insert_with(|| {
+                let sync = SyncLoop::new(&path, every);
+                (if confined { sync.confined() } else { sync }, None)
+            })
             .0
             .set_every(every);
     }

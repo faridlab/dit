@@ -152,6 +152,11 @@ impl TeamGate {
             )
                 .into_response();
         };
+        // What acts on the machine the server runs on is never done from a
+        // shared server, whoever asks (ADR 0037).
+        if let Some(why) = machine_action(&path, is_write) {
+            return refuse(StatusCode::FORBIDDEN, why);
+        }
         // Who is on the server, and the links that let people in, are an
         // admin's to see as well as to change.
         if is_people_path(&path) && !actor.role.can_admin() {
@@ -248,6 +253,38 @@ fn is_admin_path(path: &str) -> bool {
         || local.starts_with("api/people")
         || local.starts_with("api/invites")
         || local == "api/settings"
+}
+
+/// Why `path` is not served by a team server, when it acts on the server's
+/// own machine: Morse sending from it (a request into the server's network,
+/// aimed by repository content — invariant 11), secrets kept in its files,
+/// or a folder on its disk.
+fn machine_action(path: &str, is_write: bool) -> Option<&'static str> {
+    let local = path
+        .strip_prefix("/w/")
+        .and_then(|rest| rest.split_once('/'))
+        .map_or(path, |(_, rest)| rest);
+    let local = local.trim_start_matches('/');
+    if local == "api/morse/send" || local.starts_with("api/morse/run/") {
+        return Some(
+            "a team server never sends a request — prove a scenario from a developer's machine \
+             with `dit morse sync <scenario> --env <name>`",
+        );
+    }
+    // An environment holds a person's tokens for a service, in a file on the
+    // machine DIT runs on. On a shared server that file is everyone's, and
+    // with no sends there is nothing to use it for.
+    if is_write && (local.starts_with("api/morse/envs") || local == "api/morse/import/env") {
+        return Some(
+            "environments and their secrets stay on a developer's machine — a team server keeps none",
+        );
+    }
+    if local == "api/workspaces/add" || local == "api/workspaces/choose-folder" {
+        return Some(
+            "a team server adds no folder from its own disk — make a workspace by name instead",
+        );
+    }
+    None
 }
 
 /// Paths an admin alone may read as well as write: people and invites.
