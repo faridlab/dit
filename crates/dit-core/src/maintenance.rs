@@ -123,7 +123,7 @@ const TEMPLATE_SPIKE: &str = include_str!("../templates/spike.md");
 /// the placeholders git substitutes (base, ours, theirs, marker size, label).
 /// Git runs this string through a shell, so the path is written with forward
 /// slashes — a shell eats backslashes as escapes before finding the binary.
-fn driver_command(driver: &Path) -> String {
+pub(crate) fn driver_command(driver: &Path) -> String {
     let driver = driver.to_string_lossy().replace('\\', "/");
     format!("{driver} merge-driver %O %A %B %L %P")
 }

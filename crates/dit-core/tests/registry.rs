@@ -212,3 +212,31 @@ fn background_sync_is_off_until_switched_on_and_survives_the_file() {
         Err(DitError::Refuse(_))
     ));
 }
+
+#[test]
+fn cloning_a_workspace_refuses_what_is_not_a_forge_address_before_touching_anything() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    let root = tmp.path().join("srv");
+    let mut registry = Registry::load(&config).unwrap();
+    for url in [
+        "ext::sh -c touch% /tmp/x",
+        "file:///etc",
+        "/var/lib",
+        "https://u:t@github.com/a/b.git",
+    ] {
+        let err = registry
+            .clone_workspace("plan", url, &root, &exe())
+            .unwrap_err();
+        assert!(matches!(err, DitError::Refuse(_)), "{url}: {err:?}");
+    }
+    assert!(!root.join("plan").exists(), "nothing was cloned");
+    assert!(registry.workspaces().is_empty());
+
+    // A taken name is refused before any network.
+    std::fs::create_dir_all(root.join("acme")).unwrap();
+    let err = registry
+        .clone_workspace("acme", "git@github.com:acme/plan.git", &root, &exe())
+        .unwrap_err();
+    assert!(matches!(err, DitError::Refuse(_)), "{err:?}");
+}

@@ -281,6 +281,39 @@ fn stamp_sync(path: &Path, state: &SyncState) {
     let _ = atomic::write(path, &stamp.to_string());
 }
 
+/// The last sync of a workspace, as its stamp records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastSync {
+    /// `synced`, `offline`, `dirty tree`, `needs a human`, …
+    pub state: String,
+    pub detail: String,
+    /// Seconds since the epoch.
+    pub at: u64,
+}
+
+impl LastSync {
+    /// A state a person has to act on — the "Needs attention" of a team
+    /// server's admin (ADR 0037). Offline and busy pass by themselves.
+    pub fn needs_attention(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "dirty tree" | "needs a human" | "failed"
+        )
+    }
+}
+
+/// The last sync recorded for the workspace at `root`, if any process on
+/// this machine has synced it.
+pub fn last_sync_of(root: &Path) -> Option<LastSync> {
+    let text = std::fs::read_to_string(root.join(".dit-cache").join(SYNC_STAMP)).ok()?;
+    let stamp = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    Some(LastSync {
+        state: stamp["state"].as_str()?.to_owned(),
+        detail: stamp["detail"].as_str().unwrap_or("").to_owned(),
+        at: stamp["at"].as_u64().unwrap_or(0),
+    })
+}
+
 /// What the stamp in `cache_dir` says about the last sync, as a `dit
 /// doctor` line — `None` when nothing on this machine has synced yet.
 pub(crate) fn last_sync(cache_dir: &Path) -> Option<crate::Diagnostic> {

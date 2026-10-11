@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use crate::{Dit, DitError};
 
+/// How often a workspace a server cloned syncs with its forge.
+const DEFAULT_SYNC_SECS: u64 = 15;
+
 /// The file the registry lives in, inside the config directory.
 pub const REGISTRY_FILE: &str = "workspaces.yaml";
 
@@ -49,7 +52,8 @@ pub fn default_workspace_root() -> Option<PathBuf> {
     })
 }
 
-pub(crate) fn home() -> Option<PathBuf> {
+/// This user's home folder — `HOME`, else `USERPROFILE`.
+pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|v| !v.is_empty())
@@ -240,6 +244,64 @@ impl Registry {
         Ok(name)
     }
 
+    /// Clone a workspace from the team's forge into `root/name` and adopt it
+    /// (ADR 0037): the URL must be a forge address
+    /// ([`dit_vcs::remote::CheckedRemote`]), and the clone a DIT workspace.
+    /// It is registered with the merge driver `driver` set and background
+    /// sync on. Returns where it landed.
+    pub fn clone_workspace(
+        &mut self,
+        name: &str,
+        url: &str,
+        root: &Path,
+        driver: &Path,
+    ) -> Result<PathBuf, DitError> {
+        check_name(name)?;
+        if self.get(name).is_some() {
+            return Err(DitError::Refuse(format!(
+                "`{name}` is taken — pick another name"
+            )));
+        }
+        let remote = dit_vcs::remote::CheckedRemote::parse(url).map_err(DitError::Refuse)?;
+        let dest = root.join(name);
+        if dest.exists() {
+            return Err(DitError::Refuse(format!(
+                "{} is already there — pick another name",
+                dest.display()
+            )));
+        }
+        dit_vcs::remote::clone_remote(&remote, &dest).map_err(|e| {
+            DitError::Refuse(format!(
+                "could not clone {}: {e} — is the server's deploy key added, with write access?",
+                remote.as_str()
+            ))
+        })?;
+        self.adopt_clone(name, &dest, driver)
+    }
+
+    /// Adopt a fresh clone at `dest` as workspace `name`, or remove it and
+    /// say why: a team server serves DIT workspaces only.
+    pub(crate) fn adopt_clone(
+        &mut self,
+        name: &str,
+        dest: &Path,
+        driver: &Path,
+    ) -> Result<PathBuf, DitError> {
+        if !Dit::is_workspace(dest).unwrap_or(false) {
+            dit_store::atomic::remove_tree(dest)?;
+            return Err(DitError::Refuse(
+                "that repository is not a DIT workspace — run `dit init` in it and push, then add it again"
+                    .to_owned(),
+            ));
+        }
+        let repo = dit_vcs::Repo::open(dest)?;
+        repo.configure_merge_driver(&crate::maintenance::driver_command(driver))?;
+        crate::ensure_identity(&repo)?;
+        let name = self.add(Some(name), dest, true)?;
+        self.set_sync(&name, Some(DEFAULT_SYNC_SECS))?;
+        Ok(dest.canonicalize()?)
+    }
+
     /// Take a workspace off the list. Its files are not touched.
     pub fn remove(&mut self, name: &str) -> Result<(), DitError> {
         let before = self.workspaces.len();
@@ -348,4 +410,60 @@ mod tests {
         assert!(check_name(&empty).is_ok(), "`{empty}`");
         assert!(check_name(&name_from(Path::new(&"a b ".repeat(40)))).is_ok());
     }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod clone_tests {
+    use super::*;
+
+    fn exe() -> PathBuf {
+        std::env::current_exe().unwrap()
+    }
+
+    /// A clone of a DIT workspace is adopted: registered, its merge driver
+    /// set, and syncing in the background. A clone of anything else is
+    /// removed and refused — the server serves workspaces only.
+    #[test]
+    fn a_cloned_workspace_is_adopted_and_anything_else_is_taken_away() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let root = tmp.path().join("srv");
+        let ws = tmp.path().join("upstream");
+        std::fs::create_dir_all(&ws).unwrap();
+        Dit::init(&ws, &exe()).unwrap();
+        let plain = tmp.path().join("plain");
+        let repo = dit_vcs::Repo::init(&plain).unwrap();
+        repo.set_identity("T", "t@test.local").unwrap();
+        std::fs::write(plain.join("app.ts"), "x\n").unwrap();
+        repo.add(".").unwrap();
+        repo.commit("code").unwrap();
+
+        let mut registry = Registry::load(&config).unwrap();
+        dit_vcs::Repo::clone(&ws, &root.join("plan")).unwrap();
+        let path = registry
+            .adopt_clone("plan", &root.join("plan"), &exe())
+            .unwrap();
+        let entry = registry.get("plan").unwrap();
+        assert_eq!(entry.path, path);
+        assert!(entry.sync_every.is_some(), "a server's workspace syncs");
+        assert!(dit_vcs::Repo::open(&path).unwrap().merge_driver_ready());
+
+        dit_vcs::Repo::clone(&plain, &root.join("code")).unwrap();
+        let err = registry
+            .adopt_clone("code", &root.join("code"), &exe())
+            .unwrap_err();
+        assert!(matches!(err, DitError::Refuse(_)), "{err:?}");
+        assert!(
+            !root.join("code").exists(),
+            "a clone that is not a workspace is removed"
+        );
+        assert!(registry.get("code").is_none());
+    }
+}
+
+/// A team server's SSH public key, under `home/.ssh` — made with
+/// `ssh-keygen` the first time, never replaced (ADR 0037).
+pub fn server_ssh_key(home: &Path) -> Result<String, DitError> {
+    Ok(dit_vcs::remote::ensure_ssh_key(home)?)
 }
