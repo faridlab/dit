@@ -1,14 +1,17 @@
-// Application root. Two jobs only: own the query client, and decide whether
-// a session token exists (URL fragment -> sessionStorage -> gate).
+// Application root. Two jobs only: own the query client, and decide how this
+// page gets in: a local server's token (URL fragment -> sessionStorage ->
+// gate), or a team server's sign-in (ADR 0037), which rides a cookie.
 //
 // Rules this UI must never break, restated where they bite:
-//  - The auth token rides the Authorization header (never a cookie, so a
-//    malicious page cannot make the browser send it cross-origin).
+//  - A local server's token rides the Authorization header (never a cookie,
+//    so a malicious page cannot make the browser send it cross-origin). A
+//    team server's session is an HttpOnly, SameSite=Strict cookie the page
+//    never sees.
 //  - Markdown is rendered by the server; the client only injects HTML the
 //    server already sanitized.
 //  - Heavy editors load lazily so the first paint stays small.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   MutationCache,
   QueryCache,
@@ -18,10 +21,16 @@ import {
 import { Toaster } from "sonner";
 import { AppShell } from "./components/AppShell";
 import { TokenGate } from "./components/TokenGate";
-import { ApiError } from "./lib/api";
+import { TeamGate } from "./components/TeamGate";
+import { Loading } from "./components/states";
+import { ApiError, probeSession, setTeamServer } from "./lib/api";
 import { captureTokenFromLocation, clearToken, getToken, setToken } from "./lib/auth";
 import { useTheme } from "./lib/theme";
 import { useStarredSync } from "./lib/starred";
+
+/** How this page gets in: still asking the server, open, a team server's
+ *  sign-in, or a local server's token. */
+type Gate = "asking" | "open" | "sign-in" | "token";
 
 function isAuthExhausted(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
@@ -35,19 +44,39 @@ export function App() {
   useStarredSync();
 
   // The token may arrive as `#token=...` on the very first load. Capture and
-  // scrub it before anything renders with a half-parsed fragment URL.
-  const [unlocked, setUnlocked] = useState(() => {
+  // scrub it before anything renders with a half-parsed fragment URL. A
+  // token means a server on this machine; without one, ask the server what
+  // it is before showing any gate.
+  const [gate, setGate] = useState<Gate>(() => {
     captureTokenFromLocation();
-    return getToken() !== null;
+    return getToken() !== null ? "open" : "asking";
   });
 
-  // A rejected token means the session ended server-side (server restarted).
-  // Drop the stale token instead of hammering 401s; both caches share the
-  // reaction so queries and mutations behave the same way.
+  useEffect(() => {
+    if (gate !== "asking") return;
+    let live = true;
+    void probeSession().then((probe) => {
+      if (!live) return;
+      if (probe.kind === "local") {
+        setGate("token");
+        return;
+      }
+      setTeamServer(true);
+      setGate(probe.kind === "signed-in" ? "open" : "sign-in");
+    });
+    return () => {
+      live = false;
+    };
+  }, [gate]);
+
+  // A rejected session: a local token went stale (the server restarted), or
+  // a team session ended (signed out elsewhere, removed, expired). Show the
+  // way back in instead of hammering 401s; both caches share the reaction so
+  // queries and mutations behave the same way.
   const onCacheError = (error: unknown) => {
     if (isAuthExhausted(error)) {
       clearToken();
-      setUnlocked(false);
+      setGate("asking");
     }
   };
 
@@ -70,15 +99,24 @@ export function App() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      {unlocked ? (
+      {gate === "open" ? (
         <AppShell />
-      ) : (
+      ) : gate === "sign-in" ? (
+        <TeamGate
+          onSignedIn={() => {
+            queryClient.clear();
+            setGate("open");
+          }}
+        />
+      ) : gate === "token" ? (
         <TokenGate
           onUnlocked={(token) => {
             setToken(token);
-            setUnlocked(true);
+            setGate("open");
           }}
         />
+      ) : (
+        <Loading label="Connecting…" />
       )}
       {/* Clear of the status bar: the bottom strip is the one place a
           person looks to confirm what a toast just claimed. */}

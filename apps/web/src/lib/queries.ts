@@ -29,6 +29,10 @@ import type {
 
 export const queryKeys = {
   status: ["status"] as const,
+  // A team server's people (ADR 0037): who is signed in, everyone, invites.
+  me: ["team", "me"] as const,
+  people: ["team", "people"] as const,
+  invites: ["team", "invites"] as const,
   schema: ["schema"] as const,
   board: ["board"] as const,
   settings: ["settings"] as const,
@@ -751,5 +755,65 @@ export function useMoveIssue() {
       void client.invalidateQueries({ queryKey: queryKeys.board });
       void client.invalidateQueries({ queryKey: ["issues"] });
     },
+  });
+}
+
+// ---------------------------------------------------------------- team server
+
+/** Who is signed in — only asked on a team server. */
+export function useMe() {
+  return useQuery({
+    queryKey: queryKeys.me,
+    queryFn: api.getMe,
+    enabled: api.isTeamServer(),
+    staleTime: STALE_TIME_MS,
+  });
+}
+
+export function usePeople(enabled: boolean) {
+  return useQuery({ queryKey: queryKeys.people, queryFn: api.listPeople, enabled });
+}
+
+export function useInvites(enabled: boolean) {
+  return useQuery({ queryKey: queryKeys.invites, queryFn: api.listInvites, enabled });
+}
+
+function onTeamError(error: unknown) {
+  toast.error(error instanceof Error ? error.message : String(error));
+}
+
+export function useSetPersonRole() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ alias, role }: { alias: string; role: api.TeamRole }) => api.setPersonRole(alias, role),
+    onSuccess: () => void client.invalidateQueries({ queryKey: queryKeys.people }),
+    onError: onTeamError,
+  });
+}
+
+export function useRemovePerson() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (alias: string) => api.removePerson(alias),
+    onSuccess: () => void client.invalidateQueries({ queryKey: queryKeys.people }),
+    onError: onTeamError,
+  });
+}
+
+export function useCreateInvite() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (role: api.TeamRole) => api.createInvite(role),
+    onSuccess: () => void client.invalidateQueries({ queryKey: queryKeys.invites }),
+    onError: onTeamError,
+  });
+}
+
+export function useRevokeInvite() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.revokeInvite(id),
+    onSuccess: () => void client.invalidateQueries({ queryKey: queryKeys.invites }),
+    onError: onTeamError,
   });
 }

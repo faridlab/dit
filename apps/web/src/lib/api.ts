@@ -493,10 +493,133 @@ export function renderMarkdown(text: string): Promise<{ html: string }> {
 // WebSocket handshake, so the token rides in the query string for this one
 // endpoint only. Same-origin in production; Vite proxies in development.
 export function eventsUrl(): string | null {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const base = `${proto}//${window.location.host}${workspaceBase()}/api/events`;
+  // A team server's socket rides the session cookie, like every request.
+  if (teamServer) return base;
   const token = getToken();
   if (!token) return null;
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}${workspaceBase()}/api/events?token=${encodeURIComponent(token)}`;
+  return `${base}?token=${encodeURIComponent(token)}`;
+}
+
+// ---------------------------------------------------------------- team server
+// A team server (ADR 0037) signs people in with a session cookie instead of
+// the local token. These live at the server's root, like the workspace list.
+
+/** Set once at start-up: this page is served by a team server, so requests
+ *  ride the session cookie and the live socket needs no token. */
+let teamServer = false;
+
+export function setTeamServer(on: boolean): void {
+  teamServer = on;
+}
+
+export function isTeamServer(): boolean {
+  return teamServer;
+}
+
+export type TeamRole = "viewer" | "member" | "admin";
+
+export interface Me {
+  alias: string;
+  name: string;
+  role: TeamRole;
+}
+
+export interface Person extends Me {
+  email: string;
+  created: string;
+}
+
+export interface OpenInvite {
+  id: string;
+  role: TeamRole;
+  by: string;
+  /** Seconds since the epoch. */
+  expires: number;
+}
+
+export interface MadeInvite extends Omit<OpenInvite, "by"> {
+  /** The link to send, shown this once. */
+  url: string;
+}
+
+/** What the server says about who this page is, before anything else loads:
+ *  signed in on a team server, a team server wanting a sign-in, or a server
+ *  on this machine wanting its token. */
+export type SessionProbe = { kind: "signed-in"; me: Me } | { kind: "sign-in" } | { kind: "local" };
+
+export async function probeSession(): Promise<SessionProbe> {
+  let res: Response;
+  try {
+    res = await fetch("/api/auth/me");
+  } catch {
+    return { kind: "local" };
+  }
+  if (res.ok) return { kind: "signed-in", me: (await res.json()) as Me };
+  if (res.status === 401) {
+    try {
+      const body = (await res.json()) as { sign_in?: unknown };
+      if (body.sign_in === true) return { kind: "sign-in" };
+    } catch {
+      // A local server's 401 carries no sign_in flag.
+    }
+  }
+  return { kind: "local" };
+}
+
+/** Who is signed in on this team server. */
+export function getMe(): Promise<Me> {
+  return send<Me>("/api/auth/me");
+}
+
+export function signIn(alias: string, password: string): Promise<Me> {
+  return send<Me>("/api/auth/login", { method: "POST", body: JSON.stringify({ alias, password }) });
+}
+
+export function signOut(): Promise<void> {
+  return send<void>("/api/auth/logout", { method: "POST", body: JSON.stringify({}) });
+}
+
+export interface NewPersonInput {
+  alias: string;
+  name: string;
+  email: string;
+  password: string;
+}
+
+/** The first admin, from the link `dit serve --init` printed. */
+export function setUp(token: string, input: NewPersonInput): Promise<Me> {
+  return send<Me>("/api/auth/setup", { method: "POST", body: JSON.stringify({ token, ...input }) });
+}
+
+/** A person arriving by an invite link. */
+export function joinTeam(token: string, input: NewPersonInput): Promise<Me> {
+  return send<Me>("/api/auth/join", { method: "POST", body: JSON.stringify({ token, ...input }) });
+}
+
+export function listPeople(): Promise<Person[]> {
+  return send<Person[]>("/api/people");
+}
+
+export function setPersonRole(alias: string, role: TeamRole): Promise<{ alias: string; role: TeamRole }> {
+  return send(`/api/people/${encodeURIComponent(alias)}`, { method: "PATCH", body: JSON.stringify({ role }) });
+}
+
+export function removePerson(alias: string): Promise<void> {
+  return send<void>(`/api/people/${encodeURIComponent(alias)}`, { method: "DELETE" });
+}
+
+export function listInvites(): Promise<OpenInvite[]> {
+  return send<OpenInvite[]>("/api/invites");
+}
+
+export function createInvite(role: TeamRole): Promise<MadeInvite> {
+  return send<MadeInvite>("/api/invites", { method: "POST", body: JSON.stringify({ role }) });
+}
+
+export function revokeInvite(id: string): Promise<void> {
+  return send<void>(`/api/invites/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 // ---------------------------------------------------------------- workspaces

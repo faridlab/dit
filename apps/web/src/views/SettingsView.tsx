@@ -9,7 +9,8 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bell, BellOff, Maximize2, Moon, PanelRight, Sun } from "lucide-react";
 import { toast } from "sonner";
-import { useIssues, usePutSettings, useSettings, useStatus } from "../lib/queries";
+import { useIssues, useMe, usePutSettings, useSettings, useStatus } from "../lib/queries";
+import { AccountSection, PeopleSection } from "./TeamSettings";
 import type { Layout, NumberingPolicy } from "../lib/types";
 import { cn } from "../lib/cn";
 import { ErrorBox, Loading } from "../components/states";
@@ -200,6 +201,11 @@ function NotifySection() {
 }
 
 export function SettingsView() {
+  // On a team server (ADR 0037) the person signed in replaces the alias field.
+  const teamMe = useMe().data;
+  // A team server's workspace settings are an admin's (ADR 0037): shown to
+  // everyone, changeable by an admin only — never a control that is refused.
+  const locked = teamMe !== undefined && teamMe.role !== "admin";
   const settings = useSettings();
   const status = useStatus();
   const put = usePutSettings();
@@ -284,12 +290,13 @@ export function SettingsView() {
       <section className="sset" id="s-layout" role="radiogroup" aria-label="Where files live">
         <SectionHeading>Where files live</SectionHeading>
         <p>Both are plain Markdown in git; this only decides the folder.</p>
+        {locked ? <p className="text-faint">Only an admin can change the workspace settings.</p> : null}
         {LAYOUTS.map((option) => (
           <OptionCard
             key={option.value}
             option={option}
             on={option.value === current.layout}
-            disabled={put.isPending}
+            disabled={put.isPending || locked}
             onPick={pickLayout}
           />
         ))}
@@ -306,7 +313,7 @@ export function SettingsView() {
             key={option.value}
             option={option}
             on={option.value === current.numbering}
-            disabled={put.isPending}
+            disabled={put.isPending || locked}
             onPick={pickNumbering}
           />
         ))}
@@ -348,14 +355,21 @@ export function SettingsView() {
 
       <NotifySection />
 
-      <section className="sset" id="s-people">
-        <SectionHeading>People &amp; attribution</SectionHeading>
-        <p>
-          Writes from this workspace are committed as this alias. Change it and the status bar,
-          @me filters and new commits follow.
-        </p>
-        <AliasField current={me} suggestions={aliases} onCommit={commitAlias} />
-      </section>
+      {teamMe ? (
+        <>
+          <AccountSection me={teamMe} />
+          {teamMe.role === "admin" ? <PeopleSection me={teamMe} /> : null}
+        </>
+      ) : (
+        <section className="sset" id="s-people">
+          <SectionHeading>People &amp; attribution</SectionHeading>
+          <p>
+            Writes from this workspace are committed as this alias. Change it and the status bar,
+            @me filters and new commits follow.
+          </p>
+          <AliasField current={me} suggestions={aliases} onCommit={commitAlias} />
+        </section>
+      )}
     </div>
   );
 }
