@@ -30,7 +30,7 @@ pub enum VcsError {
     GitMissing,
     #[error(
         "the frontmatter merge driver is not configured — refusing to rebase, because a \
-         rebase without it can silently discard someone's changes. Run `dit install-hooks` \
+         rebase without it can silently discard someone's changes. Run `dit install-driver` \
          first."
     )]
     MergeDriverNotConfigured,

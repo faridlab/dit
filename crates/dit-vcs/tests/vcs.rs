@@ -187,6 +187,9 @@ fn sync_refuses_to_rebase_without_a_configured_driver() {
     };
     let err = sync::sync(&local, &mut opts).unwrap_err();
     assert!(matches!(err, VcsError::MergeDriverNotConfigured), "{err}");
+    // The way out is named as the command that exists: a fresh clone on a
+    // second machine hits this first, and `dit install-hooks` is not one.
+    assert!(err.to_string().contains("`dit install-driver`"), "{err}");
 }
 
 #[test]
