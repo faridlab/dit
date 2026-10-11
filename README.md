@@ -35,8 +35,10 @@ download quarantine from DIT's own app — see ADR 0029. A zip downloaded from
 the releases page in a browser instead needs System Settings → Privacy &
 Security → Open Anyway once.)
 
-**The command line, any platform.** Requires git. The installer downloads a release binary for your platform; where
-there is none it builds from source, which needs access to the source repository (`DIT_SOURCE_URL`):
+**The command line, any platform.** Requires git. The installer downloads a release binary for your platform and
+installs it only if it matches the SHA-256 published beside it. On Linux it picks the glibc build where glibc is 2.39 or
+newer and the static musl build everywhere else (older distributions, Alpine). Where there is no release binary it
+builds from source, which needs access to the source repository (`DIT_SOURCE_URL`):
 
 ```bash
 curl -fsSL https://github.com/faridlab/dit/releases/latest/download/install.sh | bash
