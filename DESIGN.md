@@ -1199,6 +1199,7 @@ Because the server is HTTP, a team can run `dit-server` on one LAN machine. The 
 Two consequences that need designing:
 
 - **Attribution.** The server commits on behalf of the logged-in user, using `--author`. Identity is mapped via `.dit/people/<alias>.yaml`.
+- **Designed in ADR 0037:** `dit serve --public-url https://…` behind a TLS reverse proxy; one team per server; accounts on the server (Argon2id), invite links, roles `viewer` / `member` / `admin`; a `__Host-` session cookie with `SameSite=Strict` and an `Origin` check in place of the localhost token (the "never in a cookie" rule above defends `localhost`, not a public domain); every write authored by the signed-in person; Morse sends, the folder chooser and code maps of arbitrary paths turned off, because on a shared server they reach the server's network and disk; each workspace a clone synced with the team's forge by the ADR 0036 loop; static musl Linux builds.
 - **Conflicts actually disappear.** Within a single server instance, all writes are serialized — one writer to the repo. Conflicts only happen between instances or with CLI users. The merge driver (§5.3) is still mandatory for those cases, but team mode eliminates an entire class of intra-team conflicts.
 
 #### Tauri: not discarded, but optional and later
@@ -1626,7 +1627,7 @@ Mode B is deferred to here (not v0.1) so that the data format stabilizes first; 
 The 4-week estimate in the initial design was unrealistic: building a realistic 50k dataset, measuring, then fixing the regressions found is 2 weeks for the benchmark alone.
 
 ### v0.8 — Bridges (6 weeks)
-One-way import from GitHub & GitLab Issues. Team mode (multi-user auth, identity→git author). Presence over WebSocket / ephemeral refs.
+One-way import from GitHub & GitLab Issues. Team mode (multi-user auth, identity→git author) — designed in ADR 0037. Presence over WebSocket / ephemeral refs.
 
 ### v0.9 — Release plans & environments (4–6 weeks)
 `.dit/releases/`, `environments.yaml`, `dit release plan/verify/diff/tag` (§15). Release board in the UI.

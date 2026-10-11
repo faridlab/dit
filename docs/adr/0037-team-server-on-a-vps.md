@@ -1,0 +1,205 @@
+---
+id: 0037
+title: "Team server: one team's DIT on a VPS — invite links and passwords, every write attributed to the person who made it, git synced to the team's forge"
+status: accepted
+date: 2026-10-11
+supersedes: null
+---
+
+## Context
+
+DIT today is a server for one person on one machine. `dit ui` binds
+`127.0.0.1`, one token opens everything, and every write the browser makes is
+committed as one alias, the server's `me` (27 call sites in `dit-server` read
+`state.me()`). That is right for a developer at a laptop and wrong for the
+people DESIGN §6.5 ("team mode with nothing to install") and Risk #7 were
+written for: a PM, a designer or a client who will never install a binary or
+learn git, but should open a URL, sign in as themselves, and work on the same
+plan as the developers and their AI sessions.
+
+The roadmap names it (v0.8: "Team mode — multi-user auth, identity → git
+author"); nothing designs it. Running DIT on a VPS reachable from the internet
+changes the threat model of every guard in `dit-server/src/security.rs`:
+
+- **One token is one key to everything.** It cannot be given to a client and
+  taken back from them alone, and it cannot say who did what.
+- **The `Host` check** accepts local names and any private-network IP literal
+  (`is_private_ip`). Behind a public domain the only acceptable host is that
+  domain.
+- **Some endpoints act on the machine the server runs on.** On a laptop that
+  is the person's own machine; on a VPS it is shared infrastructure:
+  - `POST /api/morse/send` and scenario runs make HTTP requests from the
+    server (ADR 0023). From a VPS, a signed-in user could reach the provider's
+    metadata endpoint or the private network behind it: SSRF, and the
+    territory of invariant 11.
+  - The folder chooser (ADR 0030), adding a folder as a workspace, and the
+    code map of a plain repository (ADR 0025/0028) read the server's disk.
+- **The Linux binaries need glibc 2.39** (verified on the 0.19.0
+  `x86_64-unknown-linux-gnu` binary). Many VPS images still ship Ubuntu 22.04
+  (glibc 2.35) or Debian 12 (2.36), so the server would not start there.
+
+Decided with the owner, 2026-10-11: one team per server (not a multi-tenant
+service); the server's workspaces are clones that sync with the team's forge
+(GitHub, GitLab, …); people sign in with an invite link and a password.
+
+## Options considered
+
+| Option | Cost | Consequence |
+|---|---|---|
+| Keep one shared token, put the server behind a VPN | Nothing in DIT | Every write still committed as one alias; no way to remove one person; a VPN is exactly the setup a non-technical user cannot do |
+| HTTP basic auth at a reverse proxy, DIT unchanged | A proxy config | Identity never reaches DIT, so attribution stays wrong; the proxy password is shared or managed outside DIT |
+| Sign in with GitHub/Google (OIDC) only | An OAuth app per server, an outside provider, a new HTTP client path | Clients and designers without those accounts are locked out; an admin must register an app before anyone can sign in |
+| A multi-tenant service (many teams per server) | Tenant isolation through every read and write, quotas, billing | Several times the work and the blast radius; not asked for |
+| **One team per server; accounts and sessions in DIT; invite link + password; author per request; server-side features locked down; git synced to the forge with ADR 0036's loop** | Accounts, sessions, an invite flow, a guard change, a role check, a musl build | Works on any VPS with no outside service; every commit names its person; the developers' remote stays where it is and doubles as the backup |
+
+## Decision
+
+**A team server is the same binary in a stricter mode: `dit serve`. Local
+`dit ui` is unchanged.**
+
+### 1. The mode and the network
+
+- `dit serve --public-url https://dit.example.com [--port 7700]` runs team
+  mode. It binds `127.0.0.1` and expects a reverse proxy in front that
+  terminates TLS. Caddy is the documented default, because it obtains and
+  renews certificates by itself with a two-line config. DIT does not
+  terminate TLS or speak ACME itself: that would add a TLS stack and a
+  certificate store to a binary whose every other user runs on localhost.
+- The public URL must be `https://`, except for `localhost` or `127.0.0.1`
+  while trying it out. The `Host` check accepts exactly the public URL's host
+  in team mode. The private-IP wildcard is a LAN convenience and does not
+  apply.
+- It serves every workspace under one folder (`--root`, default
+  `/var/lib/dit`), as `dit ui --all` serves the registry (ADR 0028).
+
+### 2. People: accounts, invites, roles
+
+- **Accounts live on the server, never in a repository**:
+  `<config>/team/accounts.yaml`, written through `dit-store::atomic`. Each
+  account has an alias (the same charset as today's aliases, because it becomes
+  the commit author and comment file names), a display name, an email used as
+  the commit author's email, a role, and a password hash. Passwords are
+  hashed with **Argon2id** through the `argon2` crate (RustCrypto, 0.5).
+  That is a new dependency, needed because a password store must not invent
+  its own hashing; it gets recorded in DESIGN §9.
+- **The first admin.** `dit serve --init` prints a one-time setup link in the
+  terminal, valid for one hour. Opening it creates the admin account. That is
+  the only step that needs a terminal.
+- **Invites.** An admin creates an invite in the browser for a role. It is a
+  single-use link, valid for 7 days, that the admin sends however they like.
+  DIT sends no email, so no SMTP is involved. Opening it asks for a name, an
+  alias and a password, and signs the person in.
+- **Roles.**
+  - `viewer` reads everything.
+  - `member` writes issues, docs and comments, claims and moves cards. This
+    is the default for an invite.
+  - `admin` also manages people, invites, workspaces and settings.
+  Removing a person ends their sessions at once. Their commits keep their
+  name: history is not rewritten.
+
+### 3. Sessions and the guards
+
+- Signing in sets a session cookie: `__Host-dit_session`, `HttpOnly`,
+  `Secure`, `SameSite=Strict`, holding a random 256-bit id. Sessions are
+  stored on the server, expire after 30 days unused, and end on sign-out
+  or when the account is removed.
+- **Why a cookie here, when DESIGN §6.5 says "never in a cookie":** that rule
+  defends a server on `localhost`, which any page on the web can make the
+  browser call. A per-tab token in a header is the right defense there. On a
+  team server the token would have to live in the page's storage for days,
+  readable by any script injection. An `HttpOnly` cookie is not. The CSRF
+  exposure a cookie brings is closed by `SameSite=Strict` plus a check on
+  every write that `Origin` (or `Sec-Fetch-Site: same-origin`) names the
+  public URL. Local mode keeps the token.
+- Signing in is rate-limited per account and per client address, with a
+  growing delay, and failures are logged without the password.
+- **The author of every write is the person whose session made it.** Each of
+  the 27 `state.me()` reads becomes the request's actor, taken from the
+  session by an extractor. `Dit::transaction(author)` already takes the
+  author per call, so `dit-core` does not change. The role check sits in the
+  same extractor, so no route can forget it.
+
+### 4. What a team server does not do
+
+Turned off in team mode, refused with a message that names the reason:
+
+- **Morse sends and runs** (`/api/morse/send`, scenario runs). They stay
+  readable, and a developer proves a seam from their own machine
+  (`dit morse sync`), as before. Sending from a shared server is SSRF, and
+  nothing about a team server makes it safe (invariant 11).
+- **The folder chooser, adding a folder as a workspace, and the code map of
+  a plain repository.** On a server those read the server's disk. Admins
+  create workspaces only by name under `--root`, or by cloning a remote URL
+  (§5).
+- **`dit upgrade` from the browser** (there is none today, and this keeps it
+  that way). The operator upgrades the binary.
+
+### 5. Git: each workspace syncs with the team's forge
+
+- An admin adds a workspace by giving a git URL (SSH or HTTPS). The server
+  clones it under `--root`, registers the merge driver, and switches on
+  background sync (ADR 0036). Commits made through the browser reach the
+  forge within seconds. Developers' and AI sessions' commits arrive within
+  the sync interval, and `dit wait` and browser notifications work as they
+  do between two laptops.
+- The server authenticates to the forge with its own key: a deploy key with
+  write access for SSH, or a token for HTTPS. The key stays in the server's
+  config, never in a repository or a page. The admin page shows the public
+  key to paste into the forge.
+- A sync held up by a conflict shows as **"Needs attention"** for admins, never
+  with the words commit, rebase or conflict on the normal path (Risk #7).
+  Resolving it is a developer's job, from a clone.
+
+### 6. Packaging
+
+- **Static Linux binaries** (`x86_64-unknown-linux-musl`,
+  `aarch64-unknown-linux-musl`) join the release, so the server starts on any
+  distribution regardless of its glibc. The glibc builds stay for desktops.
+- The README documents a systemd unit and a Caddy config. A container image
+  comes later, if asked for.
+
+### Invariant check
+
+- I1: accounts, sessions and server keys are server configuration outside
+  every repository, written atomically. Repository files are still written
+  only through transactions.
+- I7: no DIT file gains anything that runs or fetches. The forge URL is
+  server configuration an admin typed in, not repository content.
+- I10: comrak and the CSP are unchanged; team mode serves the same headers.
+- I11: team mode closes the one path through which repository content
+  (a scenario's server) chooses a destination the server would send to.
+- The `Host` check, the session and the CSRF check are `dit-server` security
+  paths: test-first.
+
+## Consequences
+
+- A PM, a designer or a client gets a link, picks a password, and works. Every
+  change they make is a commit in their name, in the same repository the
+  developers and their agents use.
+- Developers keep their remote. The server is one more clone, so losing the
+  VPS loses no work that has synced.
+- A team server is less capable than a laptop: no Morse sends, no code map of
+  an arbitrary repository, no folder picking. That is the price of being
+  shared.
+- DIT now stores password hashes. The accounts file is the most sensitive
+  thing it keeps, and `dit doctor` on the server checks its permissions
+  (0600).
+- Two auth shapes now live in `dit-server`: a token for local mode, a session
+  for team mode. The guard picks one per process, never both on one request.
+- Single writer per workspace on the server: the server's writes are
+  serialized as they are today, so many people in the browser do not conflict
+  with each other. Conflicts can only come from outside, through sync.
+
+## Verification
+
+Nothing is built yet; the build is planned in `docs/plans/team-server.md`.
+To verify as each part lands, each with the command and its output:
+
+- Every dependency builds for `x86_64-unknown-linux-musl` and
+  `aarch64-unknown-linux-musl`, including bundled SQLite, the tree-sitter
+  grammars and `ring`, and the binary starts on Ubuntu 22.04.
+- `__Host-` cookies with `SameSite=Strict` survive a Caddy reverse proxy, and
+  a cross-site form POST to a write endpoint is refused.
+- From the server, Morse cannot be made to send (both endpoints refuse in team
+  mode), tested against a request to `169.254.169.254`.
+- A removed account's open session stops working on its next request.
