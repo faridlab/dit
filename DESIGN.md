@@ -785,7 +785,7 @@ Every write operation is wrapped in a *compare-and-swap* loop:
 
 Plus three UX reinforcements:
 
-- **Background fetch**: the `dit sync --watch` daemon fetches every ~15 seconds while online. So step 1 is almost always a no-op and feels instant.
+- **Background fetch**: a sync loop fetches every ~15 seconds while online, and pushes ~2 seconds after the local HEAD moves. So step 1 is almost always a no-op and feels instant. Decided in ADR 0036: the loop runs inside the server (or as `dit sync --watch`), is switched on per machine, never per repository, takes the write lock for the rebase only, and reports a blocked tick (`offline`, `dirty tree`, `needs a human`) as a visible state. The same ADR derives *what arrived* from the commit range a sync brought in, which `dit wait` and browser notifications use to wake an AI session or a person on the other machine — git stays the only transport.
 - **Write barrier**: the UI refuses to submit if `behind_remote > 0` and there hasn't been a refresh. The button changes to "Refresh first (2 new changes)".
 - **Stale-field warning**: if a field you're editing changed on the remote, a banner appears — *"Budi changed status 2 minutes ago"* — with a diff, not a silent overwrite.
 
@@ -2329,6 +2329,10 @@ impl Dit {
     pub fn ready(&self, lane: Option<&str>, until: Option<&str>) -> Result<Vec<ReadyIssue>>;
     pub fn workflow_board(&self) -> Result<WorkflowBoard>;   // lanes × statuses, read-only view
     pub fn inbox(&self, lane: Option<&str>) -> Result<Vec<InboxItem>>; // threads a lane has not answered
+    // ADR 0036: what other actors changed in since..HEAD, and what became ready —
+    // chosen by commit range, never by a seq cursor (a sync's full reindex renumbers seq).
+    pub fn arrivals(&self, since: &str, me: Option<&str>) -> Result<Arrivals>;
+    pub fn holds(&self, what: &WaitFor) -> Result<bool>;           // ready / inbox / an issue reaching a status
 
     // Orchestration reads (ADR 0019, 0020) — derived, never stored:
     pub fn flows(&self) -> Result<Vec<FlowSummary>>;

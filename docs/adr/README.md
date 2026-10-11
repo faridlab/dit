@@ -43,6 +43,7 @@ edited to change its decision; a new record supersedes it. Start a new one from
 | [0019](0019-flows-many-to-many-orchestration.md) | Flows: many-to-many membership, `blocked_by` as the diagram's edges |
 | [0020](0020-authored-flow-shape-phases-groups-non-gating-edges.md) | The authored flow shape lives in a document fence |
 | [0024](0024-proven-seams-gate-readiness.md) | A seam's proof is per environment, and readiness reads it |
+| [0036](0036-many-machines-sync-loop-arrivals-and-dit-wait.md) | Many machines: a background sync loop carries the commits; `dit wait` and browser notifications wake whoever waits |
 
 ## Morse — API scenarios
 
