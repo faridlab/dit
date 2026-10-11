@@ -76,6 +76,18 @@ impl Default for SyncOptions {
 /// rejected because the remote moved again, the whole cycle repeats, up to
 /// `max_retries` times.
 pub fn sync(repo: &Repo, opts: &mut SyncOptions) -> Result<SyncReport, VcsError> {
+    sync_guarded(repo, opts, || Ok(()))
+}
+
+/// [`sync`], taking `guard` around each rebase and dropping it as soon as the
+/// rebase is over. The caller passes its workspace lock here: a rebase
+/// rewrites the working tree and must not run under a writer, while fetch
+/// and push touch only refs and may run beside one.
+pub fn sync_guarded<G>(
+    repo: &Repo,
+    opts: &mut SyncOptions,
+    mut guard: impl FnMut() -> Result<G, VcsError>,
+) -> Result<SyncReport, VcsError> {
     let mut report = SyncReport::default();
 
     // A workspace with no remote is a plain local repository: nothing to
@@ -96,7 +108,10 @@ pub fn sync(repo: &Repo, opts: &mut SyncOptions) -> Result<SyncReport, VcsError>
             if !repo.merge_driver_ready() {
                 return Err(VcsError::MergeDriverNotConfigured);
             }
-            match repo.rebase(&format!("{}/{}", opts.remote, opts.branch))? {
+            let held = guard()?;
+            let outcome = repo.rebase(&format!("{}/{}", opts.remote, opts.branch));
+            drop(held);
+            match outcome? {
                 RebaseOutcome::Clean => report.pulled += behind,
                 RebaseOutcome::Conflicted(paths) => {
                     report.needs_human = paths

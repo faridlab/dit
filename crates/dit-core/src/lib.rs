@@ -665,17 +665,47 @@ fn rel_to_root(root: &Path, path: &Path) -> String {
     rel.to_string_lossy().replace('\\', "/")
 }
 
+/// The name the sync takes the write lock under (ADR 0036) — what a busy
+/// writer is shown, and the one holder a writer waits for.
+pub(crate) const SYNC_HOLDER: &str = "dit sync";
+
+/// How long a lock that is only ever held briefly is waited for: a sync's
+/// rebase by a writer, and any writer by a sync.
+const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Take the single-writer lock, or say who holds it. The lock file's content
 /// is the holder's name — the exact thing a "workspace is busy" message
-/// wants to show.
+/// wants to show. A sync holding it is waited for: its rebase is short, and
+/// failing an agent's write because a background sync was mid-tick would
+/// turn the sync into a source of spurious errors.
 fn acquire_lock_or_busy(lock_path: &Path, author: &str) -> Result<LockGuard, DitError> {
-    atomic::acquire_lock(lock_path, author).map_err(|_| {
-        let held_by = std::fs::read_to_string(lock_path)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        DitError::Busy { held_by }
-    })
+    acquire_lock_waiting(lock_path, author, |holder| holder == SYNC_HOLDER)
+}
+
+/// Take the write lock, retrying for up to [`LOCK_PATIENCE`] while
+/// `wait_for` accepts the current holder; any other holder is reported as
+/// [`DitError::Busy`] at once.
+pub(crate) fn acquire_lock_waiting(
+    lock_path: &Path,
+    author: &str,
+    wait_for: impl Fn(&str) -> bool,
+) -> Result<LockGuard, DitError> {
+    let deadline = std::time::Instant::now() + LOCK_PATIENCE;
+    loop {
+        match atomic::acquire_lock(lock_path, author) {
+            Ok(guard) => return Ok(guard),
+            Err(_) => {
+                let held_by = std::fs::read_to_string(lock_path)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                if !wait_for(&held_by) || std::time::Instant::now() >= deadline {
+                    return Err(DitError::Busy { held_by });
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
 }
 
 /// Render markdown to safe HTML — the only rendering path the UI uses, so

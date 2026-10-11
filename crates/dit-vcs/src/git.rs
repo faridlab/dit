@@ -36,6 +36,10 @@ pub enum VcsError {
     MergeDriverNotConfigured,
     #[error("cannot rebase: the working tree has uncommitted changes ({0})")]
     DirtyWorktree(String),
+    /// The caller's guard around the rebase could not be taken — another
+    /// process holds the workspace. Carries the holder's name.
+    #[error("another DIT process is writing to this workspace: {0}")]
+    Busy(String),
 }
 
 /// A git repository on disk.

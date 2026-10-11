@@ -20,6 +20,7 @@ use dit_vcs::Repo;
 
 mod activity;
 mod agent;
+mod arrivals;
 mod attachments;
 mod board;
 mod code_map;
@@ -48,6 +49,39 @@ fn workspace(path: &Path) -> Dit {
     repo.add(".gitignore").unwrap();
     repo.commit("bootstrap").unwrap();
     Dit::open(path).unwrap()
+}
+
+/// Two clones of one bare remote — a laptop and a desktop working the same
+/// workspace — each with the merge driver registered. The registered command
+/// is this test binary: a rebase only checks that the driver exists, and the
+/// tests using this fixture never edit one file on both sides, so it never
+/// runs.
+fn two_machines(root: &Path) -> (Dit, Dit) {
+    let mac_dir = root.join("mac");
+    std::fs::create_dir_all(&mac_dir).unwrap();
+    drop(workspace(&mac_dir));
+    let bare = root.join("remote.git");
+    Repo::clone_to_bare(&mac_dir, &bare).unwrap();
+    let mac = Repo::open(&mac_dir).unwrap();
+    mac.add_remote("origin", &bare).unwrap();
+    let pc_dir = root.join("pc");
+    let pc = Repo::clone(&bare, &pc_dir).unwrap();
+    pc.set_identity("DIT Test", "dit@test.local").unwrap();
+    let driver = format!(
+        "{} merge-driver %O %A %B %L %P",
+        std::env::current_exe().unwrap().display()
+    );
+    mac.configure_merge_driver(&driver).unwrap();
+    pc.configure_merge_driver(&driver).unwrap();
+    (Dit::open(&mac_dir).unwrap(), Dit::open(&pc_dir).unwrap())
+}
+
+/// Sync options for a test: the default remote and branch, no retry delay.
+fn sync_opts() -> dit_core::SyncOptions {
+    dit_core::SyncOptions {
+        retry_delay: std::time::Duration::ZERO,
+        ..dit_core::SyncOptions::default()
+    }
 }
 
 /// A repository that is a DIT workspace as far as `dit ai` is concerned: it

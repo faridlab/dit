@@ -10,10 +10,10 @@ use dit_model::{
     Workflow,
 };
 use dit_store::atomic;
-use dit_vcs::{SyncOptions, SyncReport};
+use dit_vcs::{SyncOptions, SyncReport, VcsError};
 use time::OffsetDateTime;
 
-use crate::{rel_to_root, Dit, DitError, ReindexMode};
+use crate::{acquire_lock_waiting, rel_to_root, Dit, DitError, ReindexMode, SYNC_HOLDER};
 
 impl Dit {
     /// Lanes in use across the data, registry order first, then any
@@ -669,14 +669,29 @@ impl Dit {
     /// Fetch + rebase + push through the merge driver, then rebuild the
     /// index if anything arrived. Conflicts are a field on the report, not
     /// an error — the caller has to show them to somebody.
+    ///
+    /// The rebase and the rebuild run under the write lock (ADR 0036); fetch
+    /// and push do not, so a slow network never holds up a writer.
     pub fn sync(&mut self, opts: SyncOptions) -> Result<SyncReport, DitError> {
         let mut opts = opts;
-        let report = dit_vcs::sync(&self.repo, &mut opts)?;
+        let lock_path = self.store.layout().write_lock();
+        let take_lock = || {
+            acquire_lock_waiting(&lock_path, SYNC_HOLDER, |_| true).map_err(|e| match e {
+                DitError::Busy { held_by } => VcsError::Busy(held_by),
+                other => VcsError::Busy(other.to_string()),
+            })
+        };
+        let report =
+            dit_vcs::sync_guarded(&self.repo, &mut opts, take_lock).map_err(|e| match e {
+                VcsError::Busy(held_by) => DitError::Busy { held_by },
+                other => DitError::Vcs(other),
+            })?;
         // A pull moved HEAD (or a rebase rewrote it), and a conflicted
         // rebase leaves the repo mid-flight — both mean the index no longer
         // describes reality. Rebuild only when the tree is usable; during a
         // conflict stop, the index stays at the last good point.
         if report.pulled > 0 && report.needs_human.is_empty() {
+            let _lock = acquire_lock_waiting(&lock_path, SYNC_HOLDER, |_| true)?;
             self.reindex(ReindexMode::All)?;
         }
         Ok(report)

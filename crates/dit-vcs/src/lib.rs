@@ -23,4 +23,4 @@ pub use merge_driver::{
     drive, merge_documents, FieldConflict, FieldPolicy, MergeContext, MergeError, MergeOutcome,
     Side,
 };
-pub use sync::{sync, ConflictInfo, FieldResolution, SyncOptions, SyncReport};
+pub use sync::{sync, sync_guarded, ConflictInfo, FieldResolution, SyncOptions, SyncReport};
