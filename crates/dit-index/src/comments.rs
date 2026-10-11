@@ -1,7 +1,7 @@
 //! Comments: one row per comment file, threaded by `reply_to`.
 
 use dit_model::{Comment, IssueId};
-use rusqlite::params;
+use rusqlite::{params, TransactionBehavior};
 
 use crate::{Index, IndexError};
 
@@ -26,7 +26,9 @@ impl Index {
         issue_id: &IssueId,
         comment: &Comment,
     ) -> Result<(), IndexError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO comments (id, issue_id, author, at, reply_to, body) \
              VALUES (?1,?2,?3,?4,?5,?6) \
@@ -52,7 +54,9 @@ impl Index {
     }
 
     pub fn remove_comment(&mut self, comment_id: &IssueId) -> Result<(), IndexError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "DELETE FROM comments WHERE id = ?1",
             params![comment_id.as_str()],

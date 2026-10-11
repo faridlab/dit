@@ -22,7 +22,7 @@
 
 use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::schema::{INDEX_VERSION, SCHEMA};
 
@@ -122,9 +122,11 @@ impl Index {
         // WAL lets the server read while a write is in flight; NORMAL sync is
         // the documented pairing for WAL, and this file is a rebuildable
         // cache, so extra durability spending buys nothing.
+        // The busy timeout first: every statement after it — the pragmas
+        // included — waits for another process's lock instead of failing.
+        conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "busy_timeout", 5000)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // A stamp can lie: a binary that adopted an old table and stamped it
         // current (the pre-probe guard) leaves version == INDEX_VERSION over
@@ -187,7 +189,9 @@ impl Index {
     /// stale watermarks would silently skip half of that rebuild, so they go
     /// too.
     pub fn wipe(&mut self) -> Result<(), IndexError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for table in [
             "issues",
             "issue_assignees",
@@ -212,7 +216,9 @@ impl Index {
     /// the same commits either way, but the history walk is the expensive
     /// half and has nothing to gain from being redone.
     pub fn wipe_state(&mut self) -> Result<(), IndexError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         for table in [
             "issues",
             "issue_assignees",

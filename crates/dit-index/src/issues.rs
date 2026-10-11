@@ -4,7 +4,7 @@
 
 use dit_model::{Issue, IssueId};
 use dit_query::{compile, Compiled, Query, SqlVal};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 
 use crate::{Index, IndexError};
@@ -241,7 +241,9 @@ impl Index {
         path: &str,
         blob_sha: &str,
     ) -> Result<(), IndexError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Delete-then-insert rather than an upsert clause: the interaction
         // between `ON CONFLICT DO UPDATE` and update triggers has varied
         // across SQLite releases, and every path here must fire the FTS
@@ -342,7 +344,9 @@ impl Index {
 
     /// Drop an issue entirely — the file is gone from the repo.
     pub fn remove_issue(&mut self, id: &IssueId) -> Result<(), IndexError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM issues WHERE id = ?1", params![id.as_str()])?;
         tx.execute(
             "DELETE FROM issue_assignees WHERE issue_id = ?1",

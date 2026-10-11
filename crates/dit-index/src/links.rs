@@ -4,7 +4,7 @@
 //! new issue never leaves an answer stale.
 
 use dit_model::{IssueId, LinkSource};
-use rusqlite::{params, Transaction};
+use rusqlite::{params, Transaction, TransactionBehavior};
 
 use crate::{Index, IndexError};
 
@@ -46,7 +46,9 @@ pub(crate) fn replace_links(
 impl Index {
     /// Index the links a doc page makes, replacing what it made before.
     pub fn replace_doc_links(&mut self, path: &str, targets: &[String]) -> Result<(), IndexError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         replace_links(&tx, LinkSource::Doc, path, None, targets)?;
         tx.commit()?;
         Ok(())

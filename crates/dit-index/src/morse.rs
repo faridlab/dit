@@ -2,7 +2,7 @@
 //! scenarios found in fences with their judged health, recorded runs and
 //! proofs. Everything here is computed at reindex or run time (I2, I5).
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
 use crate::{flag, lines, split_lines, Index, IndexError};
 
@@ -87,7 +87,9 @@ impl Index {
         spec: &StoredMorseSpec,
         operations: &[dit_model::SpecOperation],
     ) -> Result<(), IndexError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "DELETE FROM morse_operations WHERE spec_id = ?1",
             params![spec.spec_id],
@@ -396,7 +398,9 @@ impl Index {
         scenario: &str,
         proofs: &[StoredMorseProof],
     ) -> Result<(), IndexError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "DELETE FROM morse_proofs WHERE scenario = ?1",
             params![scenario],

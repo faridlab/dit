@@ -1517,3 +1517,39 @@ fn a_count_ignores_the_page_and_a_page_reaches_past_the_first() {
         "pages follow the same order as the whole"
     );
 }
+
+/// Found in CI: `dit wait` failed with "database is locked" while another
+/// session wrote to the shared index. A write transaction that began as a
+/// reader cannot wait for a writer that commits in between — SQLite answers
+/// busy at once, `busy_timeout` notwithstanding. A writer must take the
+/// lock when it begins, and so simply wait its turn.
+#[test]
+fn a_write_waits_for_another_process_writing_instead_of_failing_busy() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    drop(Index::open(file.path()).unwrap());
+    let mut index = Index::open(file.path()).unwrap();
+
+    let (holding, held) = std::sync::mpsc::channel();
+    let path = file.path().to_owned();
+    let other = std::thread::spawn(move || {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "BEGIN IMMEDIATE; INSERT INTO field_events \
+             (seq, issue_id, field, author, commit_sha, ts, source) \
+             VALUES (1000, 'X', 'status', 'other', 'c0', 't', 'file');",
+        )
+        .unwrap();
+        holding.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        conn.execute_batch("COMMIT;").unwrap();
+    });
+    held.recv().unwrap();
+
+    let landed = index.record_field_events(&[event("status", None, Some("done"), "c1", "c0")]);
+    other.join().unwrap();
+    assert_eq!(
+        landed.unwrap(),
+        1,
+        "the write waited for the other process and landed"
+    );
+}

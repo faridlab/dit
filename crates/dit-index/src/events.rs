@@ -3,7 +3,7 @@
 //! queries and changes-since all read from here.
 
 use dit_model::{ChangeSummary, DayCount, FieldEvent, IssueId, StoredFieldEvent};
-use rusqlite::params;
+use rusqlite::{params, TransactionBehavior};
 
 use crate::{Index, IndexError};
 
@@ -14,7 +14,9 @@ impl Index {
     /// Already-known events are skipped (a re-run backfill is a no-op), and
     /// the return value says how many rows actually landed.
     pub fn record_field_events(&mut self, events: &[FieldEvent]) -> Result<usize, IndexError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut seq: i64 = tx
             .query_row("SELECT COALESCE(MAX(seq), 0) FROM field_events", [], |r| {
                 r.get(0)
