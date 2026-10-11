@@ -63,11 +63,11 @@ locally.**
   automatically, so the switch is not in `.dit/config.yaml`.
 - **A blocked loop is a visible state, not a silent stop.** Each tick records
   its outcome — `synced`, `offline`, `dirty tree`, `needs a human`,
-  `no remote` — with the time. The server keeps it in memory for the UI and
-  `dit doctor`; it is also written to `.dit-cache/sync.json` (disposable, via
-  `dit-store::atomic`) so other processes on the machine can see whether a
-  live loop exists. A conflict stops the loop until resolved, exactly as
-  `dit sync` exits 1 today: a conflict is a state (§5.3), never retried away.
+  `no remote` — with the time, in `.dit-cache/sync.json` (disposable, via
+  `dit-store::atomic`). `dit doctor` reports it, warning when the loop is held
+  up, and other processes on the machine read it to see whether a live loop
+  exists. A conflict stops the loop until resolved, exactly as `dit sync`
+  exits 1 today: a conflict is a state (§5.3), never retried away.
 
 ### 2. Sync takes the write lock — for the rebase only
 
@@ -76,9 +76,9 @@ locally.**
   moves remote-tracking refs, and push reads the branch ref once — a commit
   landing during a push simply goes out on the next tick.
 - Network I/O never runs under the server's `Dit` mutex either. The loop
-  fetches and pushes through its own `dit_vcs::Repo` handle on the same
-  directory and takes the mutex only for the rebase and reindex, so reads stay
-  fast while the network is slow.
+  holds its own `Dit` on the same directory — what a `dit sync` from another
+  terminal does — so reads stay fast while the network is slow, and the server
+  learns what arrived through its watcher (ADR 0017) like any other commit.
 - A writer that finds the lock held by `sync` retries for up to 5 s before
   reporting `Busy` (exit 3); a sync waits the same 5 s for a writer. A rebase is local and short; failing an agent's
   `dit issue set` because a tick was in flight would turn background sync into
@@ -290,6 +290,13 @@ The lock rule, the arrivals and `dit wait` are covered by
 untouched while a writer holds the lock, a push going out while it does, and
 a wait woken by another machine's sync and by another session on the same
 machine — and end to end in `crates/dit-cli/tests/cli.rs` (`wait_*`).
+
+The loop, its supervisor and the `dit doctor` line are covered by
+`crates/dit-core/tests/core/sync_loop.rs` — a pull from another machine, a
+local commit pushed within seconds of landing rather than an interval later,
+a dirty tree reported and then synced past, a mid-rebase conflict left
+untouched, and only the workspaces switched on being synced — and end to end
+by `sync_watch_pulls_what_another_machine_pushed_until_stopped`.
 
 Still to verify when the browser side (§5) is built: the Notification API is
 available to a page served from `http://127.0.0.1:<port>` (a potentially
