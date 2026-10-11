@@ -15,6 +15,10 @@ pub const REGISTRY_FILE: &str = "workspaces.yaml";
 pub struct WorkspaceEntry {
     pub name: String,
     pub path: PathBuf,
+    /// Seconds between background syncs (ADR 0036), or `None` when this
+    /// machine does not sync the workspace by itself. Per machine, never per
+    /// repository: a repository must not be able to make its clones push.
+    pub sync_every: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,9 +112,19 @@ impl Registry {
                 ) else {
                     return Err(bad("every workspace needs a `name` and a `path`"));
                 };
+                let sync_every = match item.get("sync").and_then(|v| v.as_str()) {
+                    None => None,
+                    Some(secs) => Some(
+                        secs.parse::<u64>()
+                            .ok()
+                            .filter(|s| *s > 0)
+                            .ok_or_else(|| bad("`sync` is a number of seconds"))?,
+                    ),
+                };
                 registry.workspaces.push(WorkspaceEntry {
                     name: name.to_owned(),
                     path: PathBuf::from(path),
+                    sync_every,
                 });
             }
         }
@@ -239,6 +253,21 @@ impl Registry {
         self.save()
     }
 
+    /// Switch background sync for `name` on (every `secs` seconds) or off,
+    /// and save the list. A name that is not registered is `Missing`.
+    pub fn set_sync(&mut self, name: &str, secs: Option<u64>) -> Result<(), DitError> {
+        if secs == Some(0) {
+            return Err(DitError::Refuse(
+                "a sync interval is at least one second".to_owned(),
+            ));
+        }
+        let Some(entry) = self.workspaces.iter_mut().find(|w| w.name == name) else {
+            return Err(DitError::Missing(format!("workspace `{name}`")));
+        };
+        entry.sync_every = secs;
+        self.save()
+    }
+
     /// Marks `name` as the default workspace and saves the list. A name
     /// that is not registered is `Missing`.
     pub fn set_default(&mut self, name: &str) -> Result<(), DitError> {
@@ -250,7 +279,11 @@ impl Registry {
     }
 
     fn push(&mut self, name: String, path: PathBuf) -> Result<(), DitError> {
-        self.workspaces.push(WorkspaceEntry { name, path });
+        self.workspaces.push(WorkspaceEntry {
+            name,
+            path,
+            sync_every: None,
+        });
         if let Err(e) = self.save() {
             self.workspaces.pop();
             return Err(e);
@@ -266,8 +299,12 @@ impl Registry {
         }
         out.push_str("workspaces:\n");
         for w in &self.workspaces {
+            let sync = w
+                .sync_every
+                .map(|secs| format!(", sync: {secs}"))
+                .unwrap_or_default();
             out.push_str(&format!(
-                "  - {{ name: {}, path: {} }}\n",
+                "  - {{ name: {}, path: {}{sync} }}\n",
                 w.name,
                 quoted_path(&w.path)?
             ));

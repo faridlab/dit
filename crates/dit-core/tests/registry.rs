@@ -171,3 +171,44 @@ fn a_path_with_quotes_and_spaces_survives_the_file() {
         fine.canonicalize().unwrap()
     );
 }
+
+#[test]
+fn background_sync_is_off_until_switched_on_and_survives_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    let folder = tmp.path().join("acme");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut registry = Registry::load(&config).unwrap();
+    registry.add(Some("acme"), &folder, false).unwrap();
+    assert_eq!(
+        registry.get("acme").unwrap().sync_every,
+        None,
+        "off by default"
+    );
+
+    registry.set_sync("acme", Some(20)).unwrap();
+    let reloaded = Registry::load(&config).unwrap();
+    assert_eq!(reloaded.get("acme").unwrap().sync_every, Some(20));
+
+    let mut reloaded = reloaded;
+    reloaded.set_sync("acme", None).unwrap();
+    assert_eq!(
+        Registry::load(&config)
+            .unwrap()
+            .get("acme")
+            .unwrap()
+            .sync_every,
+        None
+    );
+
+    // Switching a workspace that is not on the list is `Missing`, like the
+    // other registry edits; a zero interval would spin and is refused.
+    assert!(matches!(
+        reloaded.set_sync("ghost", Some(15)),
+        Err(DitError::Missing(_))
+    ));
+    assert!(matches!(
+        reloaded.set_sync("acme", Some(0)),
+        Err(DitError::Refuse(_))
+    ));
+}
