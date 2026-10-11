@@ -37,6 +37,9 @@ const ADDRESS_FAILURES_ALLOWED: u32 = 50;
 
 const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 
+/// How long the first admin's setup link works.
+const SETUP_VALID_FOR: Duration = Duration::from_secs(60 * 60);
+
 /// Who made a request, as the guard established it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
@@ -54,6 +57,8 @@ pub struct TeamGate {
     config_dir: PathBuf,
     sessions: Mutex<Sessions>,
     failures: Mutex<HashMap<String, (u32, Instant)>>,
+    /// The first admin's one-time setup token, until it is used or expires.
+    setup: Mutex<Option<(String, Instant)>>,
 }
 
 impl std::fmt::Debug for TeamGate {
@@ -78,7 +83,34 @@ impl TeamGate {
             config_dir: config_dir.to_path_buf(),
             sessions: Mutex::new(sessions),
             failures: Mutex::new(HashMap::new()),
+            setup: Mutex::new(None),
         }))
+    }
+
+    /// A one-time token for making the first admin, valid for an hour. Only
+    /// a server with nobody on it yet issues one — after that, people join
+    /// by an admin's invite.
+    pub fn issue_setup_token(&self) -> Result<String, String> {
+        let team = Team::load(&self.config_dir).map_err(|e| e.to_string())?;
+        if !team.accounts().is_empty() {
+            return Err("this server already has people — an admin invites the rest".into());
+        }
+        let token = dit_core::generate_token().map_err(|e| e.to_string())?;
+        *self.setup.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((token.clone(), Instant::now() + SETUP_VALID_FOR));
+        Ok(token)
+    }
+
+    /// Use up the setup token if `offered` is it and it has not expired.
+    fn take_setup_token(&self, offered: &str) -> bool {
+        let mut setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
+        let valid = setup
+            .as_ref()
+            .is_some_and(|(token, until)| Instant::now() < *until && same_bytes(token, offered));
+        if valid {
+            *setup = None;
+        }
+        valid
     }
 
     /// The hostname a `Host` header must name.
@@ -102,7 +134,9 @@ impl TeamGate {
         if !path.contains("/api/") {
             return next.run(req).await;
         }
-        if path == "/api/auth/login" {
+        // Signing in and the first admin's setup are how a person gets a
+        // session; they cannot require one.
+        if path == "/api/auth/login" || path == "/api/auth/setup" {
             return next.run(req).await;
         }
         let Some(actor) = self.actor(&req) else {
@@ -370,6 +404,69 @@ pub async fn login(
         );
     };
     gate.forget_failures(&alias);
+    signed_in(&gate, &account)
+}
+
+#[derive(Deserialize)]
+pub struct SetupDto {
+    token: String,
+    alias: String,
+    name: String,
+    email: String,
+    password: String,
+}
+
+// Neither the token nor the password reaches a log.
+impl std::fmt::Debug for SetupDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetupDto")
+            .field("alias", &self.alias)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `POST /api/auth/setup`: the first admin, from the link `dit serve --init`
+/// printed. Signs them in.
+pub async fn setup(gate: Option<Arc<TeamGate>>, body: SetupDto) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    if !gate.take_setup_token(&body.token) {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "this setup link is used or expired — run `dit serve --init` again",
+        );
+    }
+    let config = gate.config_dir.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        let mut team = Team::load(&config)?;
+        if !team.accounts().is_empty() {
+            return Err(dit_core::DitError::Refuse(
+                "this server already has people".into(),
+            ));
+        }
+        team.add(
+            dit_core::team::NewAccount {
+                alias: body.alias.trim().to_owned(),
+                name: body.name.trim().to_owned(),
+                email: body.email.trim().to_owned(),
+                role: Role::Admin,
+            },
+            &body.password,
+        )
+        .cloned()
+    })
+    .await;
+    let account = match made {
+        Ok(Ok(account)) => account,
+        Ok(Err(e)) => return refuse(StatusCode::BAD_REQUEST, &e.to_string()),
+        Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "setup failed"),
+    };
+    signed_in(&gate, &account)
+}
+
+/// The response that signs `account` in: a new session in its cookie.
+fn signed_in(gate: &TeamGate, account: &dit_core::team::Account) -> Response {
     let id = match gate.sessions().start_now(&account.alias) {
         Ok(id) => id,
         Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -388,6 +485,15 @@ pub async fn login(
         res.headers_mut().insert(header::SET_COOKIE, value);
     }
     res
+}
+
+/// Equal strings, compared in time that does not depend on where they differ.
+fn same_bytes(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 /// `POST /api/auth/logout`: the session ends and the cookie is cleared.

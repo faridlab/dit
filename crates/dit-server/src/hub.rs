@@ -162,6 +162,7 @@ pub fn hub_app(hub: Arc<Hub>) -> Router {
         .route("/api/workspaces/{name}", delete(remove_workspace))
         .route("/api/workspaces/{name}/default", post(set_default))
         .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/setup", post(auth_setup))
         .route("/api/auth/logout", post(auth_logout))
         .route("/api/auth/me", get(crate::team::me))
         .route("/api/{*rest}", any(no_workspace_here))
@@ -191,6 +192,13 @@ async fn auth_login(
     Json(body): Json<crate::team::LoginDto>,
 ) -> Response {
     crate::team::login(hub.options.team.clone(), headers, body).await
+}
+
+async fn auth_setup(
+    State(hub): State<Arc<Hub>>,
+    Json(body): Json<crate::team::SetupDto>,
+) -> Response {
+    crate::team::setup(hub.options.team.clone(), body).await
 }
 
 async fn auth_logout(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {

@@ -615,3 +615,112 @@ async fn every_write_is_in_the_name_of_whoever_is_signed_in() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+// -- the first admin ---------------------------------------------------------------
+
+/// A server with a workspace and nobody on it yet.
+fn empty_fixture() -> (
+    axum::Router,
+    std::sync::Arc<dit_server::TeamGate>,
+    tempfile::TempDir,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    let root = tmp.path().join("srv");
+    let exe = std::env::current_exe().unwrap();
+    dit_core::Registry::load(&config)
+        .unwrap()
+        .create("acme", &root, &exe)
+        .unwrap();
+    let gate = dit_server::TeamGate::open(PUBLIC, &config).unwrap();
+    let hub = dit_server::Hub::new(dit_server::HubOptions {
+        token: "local-token".into(),
+        bind_host: "127.0.0.1".into(),
+        me: None,
+        config_dir: config,
+        workspace_root: root,
+        driver: exe,
+        live_updates: false,
+        folder_chooser: None,
+        team: Some(gate.clone()),
+    });
+    (dit_server::hub_app(hub), gate, tmp)
+}
+
+fn setup_body(token: &str) -> Value {
+    json!({
+        "token": token,
+        "alias": "farid",
+        "name": "Farid",
+        "email": "farid@example.com",
+        "password": "correct horse battery",
+    })
+}
+
+#[tokio::test]
+async fn the_setup_link_makes_the_first_admin_once() {
+    let (app, gate, _tmp) = empty_fixture();
+    let token = gate.issue_setup_token().unwrap();
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/auth/setup",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(setup_body("not-the-token")),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, headers, body) = call(
+        &app,
+        "POST",
+        "/api/auth/setup",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(setup_body(&token)),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["role"], "admin");
+    let cookie = headers.get("set-cookie").unwrap().to_str().unwrap();
+    assert!(cookie.starts_with("__Host-dit_session="), "{cookie}");
+
+    // Used up, and the server now has people: no second admin by link.
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/auth/setup",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(setup_body(&token)),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(gate.issue_setup_token().is_err(), "people exist already");
+}
+
+#[tokio::test]
+async fn a_setup_link_from_another_site_is_refused() {
+    let (app, gate, _tmp) = empty_fixture();
+    let token = gate.issue_setup_token().unwrap();
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/auth/setup",
+        Call {
+            origin: Some("https://evil.example"),
+            body: Some(setup_body(&token)),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

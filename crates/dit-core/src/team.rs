@@ -54,6 +54,7 @@ pub enum Role {
 }
 
 impl Role {
+    /// The role as it is written in the accounts file and on the wire.
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Viewer => "viewer",
@@ -62,6 +63,7 @@ impl Role {
         }
     }
 
+    /// The role written `text`, or `None` for anything else.
     pub fn parse(text: &str) -> Option<Role> {
         match text {
             "viewer" => Some(Role::Viewer),
@@ -173,6 +175,7 @@ impl Team {
         self.stored.iter().map(|s| &s.account).collect()
     }
 
+    /// The account of `alias`, if there is one.
     pub fn get(&self, alias: &str) -> Option<&Account> {
         self.find(alias).map(|s| &s.account)
     }
