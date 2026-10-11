@@ -48,12 +48,13 @@ struct ListParams {
 
 async fn list_issues(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Query(params): Query<ListParams>,
 ) -> Result<Json<IssueListDto>, ApiError> {
     let q = params.q.unwrap_or_default();
     let limit = params.limit.unwrap_or(100).clamp(1, 500);
     let offset = params.offset.unwrap_or(0);
-    let me = state.me();
+    let me = who.alias.clone();
     // The total is every match, not the page: a client counting the
     // workspace from it would otherwise stop at the first page.
     let page = read_dit(&state, move |dit| {
@@ -89,6 +90,7 @@ async fn get_issue(
 
 async fn create_issue(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Json(input): Json<dto::NewIssueDto>,
 ) -> Result<(StatusCode, Json<IssueDto>), ApiError> {
     let kind = match &input.kind {
@@ -105,7 +107,7 @@ async fn create_issue(
         ),
         None => None,
     };
-    let me = state.me();
+    let me = who.alias.clone();
     let title = input.title.clone();
     let issue = write_dit(&state, move |dit| {
         let draft = dit_core::IssueDraft {
@@ -147,12 +149,13 @@ async fn create_issue(
 
 async fn patch_issue(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(id): Path<String>,
     Json(input): Json<dto::SetIssueDto>,
 ) -> Result<Json<IssueDto>, ApiError> {
     let patch = dto::to_field_patch(input.set).map_err(ServerError::BadRequest)?;
     let force = input.force;
-    let me = state.me();
+    let me = who.alias.clone();
     let needle = id;
     let issue = write_dit(&state, move |dit| {
         let target = resolve(dit, &needle)?;
@@ -175,9 +178,10 @@ async fn patch_issue(
 /// tolerates a subject that no longer exists.
 async fn delete_issue(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     let needle = id;
     write_dit(&state, move |dit| {
         let target = resolve(dit, &needle)?;
@@ -195,10 +199,11 @@ async fn delete_issue(
 
 async fn put_body(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(id): Path<String>,
     Json(input): Json<dto::BodyDto>,
 ) -> Result<Json<IssueDto>, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     let needle = id;
     let issue = write_dit(&state, move |dit| {
         let target = resolve(dit, &needle)?;
@@ -234,10 +239,11 @@ async fn list_comments(
 
 async fn post_comment(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(id): Path<String>,
     Json(input): Json<dto::CommentInputDto>,
 ) -> Result<(StatusCode, Json<CommentDto>), ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     let needle = id;
     let comment = write_dit(&state, move |dit| {
         let target = resolve(dit, &needle)?;
@@ -360,6 +366,7 @@ async fn get_related(
 /// server's alias — identity is server-side state, never client input.
 async fn post_claim(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(id): Path<String>,
     Json(input): Json<dto::ClaimRequestDto>,
 ) -> Result<Json<dto::ClaimReportDto>, ApiError> {
@@ -388,7 +395,7 @@ async fn post_claim(
         force: input.force,
         ..opts
     };
-    let me = state.me();
+    let me = who.alias.clone();
     let needle = id;
     let report = write_dit(&state, move |dit| {
         let target = resolve(dit, &needle)?;

@@ -39,6 +39,7 @@ async fn list_releases(
 /// create route: a plan is written by `dit release plan` (v0.9) or by hand.
 async fn patch_release(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(version): Path<String>,
     Json(input): Json<dto::ReleasePatchDto>,
 ) -> Result<Json<ReleaseDto>, ApiError> {
@@ -47,7 +48,7 @@ async fn patch_release(
     dit_core::validate_release_version(&version)
         .map_err(|e| ServerError::BadRequest(e.to_string()))?;
     let patch = dto::to_release_patch(input).map_err(ServerError::BadRequest)?;
-    let me = state.me();
+    let me = who.alias.clone();
     let release = write_dit(&state, move |dit| {
         let mut tx = dit.transaction(&me).map_err(ServerError::Dit)?;
         tx.set_release(&version, patch).map_err(ServerError::Dit)?;

@@ -108,6 +108,20 @@ impl TeamGate {
         let Some(actor) = self.actor(&req) else {
             return refuse(StatusCode::UNAUTHORIZED, "sign in to continue");
         };
+        // Roles are checked here, for every route at once, so no handler can
+        // forget: writes need a member, the server's own settings and its
+        // workspaces need an admin. Signing out is nobody's change.
+        if is_write && path != "/api/auth/logout" {
+            if is_admin_path(&path) && !actor.role.can_admin() {
+                return refuse(StatusCode::FORBIDDEN, "only an admin can change this");
+            }
+            if !actor.role.can_write() {
+                return refuse(
+                    StatusCode::FORBIDDEN,
+                    "you can read this workspace but not change it — ask an admin",
+                );
+            }
+        }
         req.extensions_mut().insert(actor);
         next.run(req).await
     }
@@ -169,6 +183,58 @@ impl TeamGate {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&format!("alias:{alias}"));
+    }
+}
+
+/// Paths only an admin may write to: the server's workspaces, people and
+/// invites, and a workspace's settings. Matched on the path as the hub and
+/// as a workspace router see it (`/w/<name>` prefix or not).
+fn is_admin_path(path: &str) -> bool {
+    let local = path
+        .strip_prefix("/w/")
+        .and_then(|rest| rest.split_once('/'))
+        .map_or(path, |(_, rest)| rest);
+    let local = local.trim_start_matches('/');
+    local.starts_with("api/workspaces")
+        || local.starts_with("api/people")
+        || local.starts_with("api/invites")
+        || local == "api/settings"
+}
+
+/// Who a request acts as, for attribution: the signed-in person on a team
+/// server, this machine's alias on a local one (where whoever holds the
+/// token is the owner of the machine). A team server that somehow reached a
+/// handler without a person refuses rather than falling back to an alias.
+#[derive(Debug, Clone)]
+pub struct Who {
+    pub alias: String,
+    pub role: Role,
+    /// Team mode: the alias is an account and cannot be renamed from a page.
+    pub team: bool,
+}
+
+impl axum::extract::FromRequestParts<Arc<crate::state::AppState>> for Who {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &Arc<crate::state::AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        match parts.extensions.get::<Actor>() {
+            Some(actor) => Ok(Who {
+                alias: actor.alias.clone(),
+                role: actor.role,
+                team: true,
+            }),
+            None if state.team.is_some() => {
+                Err(refuse(StatusCode::UNAUTHORIZED, "sign in to continue"))
+            }
+            None => Ok(Who {
+                alias: state.me(),
+                role: Role::Admin,
+                team: false,
+            }),
+        }
     }
 }
 

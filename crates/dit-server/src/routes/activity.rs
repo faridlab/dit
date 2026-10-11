@@ -33,9 +33,10 @@ struct ArrivalsParams {
 /// server's own actor is left out: its writes came from this page.
 async fn get_arrivals(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Query(params): Query<ArrivalsParams>,
 ) -> Result<Json<dto::ArrivalsDto>, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     let arrivals = read_dit(&state, move |dit| {
         let me = (!me.is_empty()).then_some(me.as_str());
         let arrivals = dit.arrivals(&params.since, me).map_err(ServerError::Dit)?;

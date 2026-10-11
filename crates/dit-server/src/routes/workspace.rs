@@ -28,8 +28,11 @@ pub(super) fn router() -> Router<Arc<AppState>> {
         .route("/api/events", get(events))
 }
 
-async fn get_status(State(state): State<Arc<AppState>>) -> Result<Json<StatusInfo>, ApiError> {
-    let me = state.me();
+async fn get_status(
+    State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
+) -> Result<Json<StatusInfo>, ApiError> {
+    let me = who.alias.clone();
     let info = read_dit(&state, move |dit| {
         let repo = dit.status();
         Ok(StatusInfo {
@@ -61,8 +64,11 @@ async fn get_schema(State(state): State<Arc<AppState>>) -> Result<Json<SchemaDto
     Ok(Json(schema))
 }
 
-async fn get_settings(State(state): State<Arc<AppState>>) -> Result<Json<SettingsDto>, ApiError> {
-    let me = state.me();
+async fn get_settings(
+    State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
+) -> Result<Json<SettingsDto>, ApiError> {
+    let me = who.alias.clone();
     let settings = read_dit(&state, move |dit| Ok(dto::settings_dto(dit, &me))).await?;
     Ok(Json(settings))
 }
@@ -75,6 +81,7 @@ async fn get_settings(State(state): State<Arc<AppState>>) -> Result<Json<Setting
 /// sends one field at a time, and a refusal carries its own way out.
 async fn put_settings(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Json(input): Json<dto::SetSettingsDto>,
 ) -> Result<Json<SettingsDto>, ApiError> {
     let me = match &input.me {
@@ -112,8 +119,16 @@ async fn put_settings(
         ),
         None => None,
     };
+    // On a team server the alias is the person's account: a page cannot
+    // rename who is writing.
+    if who.team && me.is_some() {
+        return Err(ServerError::Forbidden(
+            "on a team server your alias is your account — an admin changes people".into(),
+        )
+        .into());
+    }
     let announce_state = state.clone();
-    let current_me = state.me();
+    let current_me = who.alias.clone();
     let settings = write_dit(&state, move |dit| {
         let me = match me {
             Some(alias) => {

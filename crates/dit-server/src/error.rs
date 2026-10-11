@@ -14,6 +14,8 @@ pub(crate) enum ServerError {
     BadRequest(String),
     /// Resolution found nothing under that id or short ref.
     NotFound(String),
+    /// The person asking may not do this (team mode, ADR 0037).
+    Forbidden(String),
     /// A state the workspace cannot be in after a successful write — the
     /// kind of thing that means a bug, reported rather than panicked on.
     Internal(String),
@@ -113,6 +115,10 @@ impl From<ServerError> for ApiError {
             },
             ServerError::BadRequest(m) => ApiError::bad_request(m),
             ServerError::NotFound(m) => ApiError::not_found(m),
+            ServerError::Forbidden(m) => ApiError {
+                status: StatusCode::FORBIDDEN,
+                message: m,
+            },
             ServerError::Internal(m) => ApiError::internal(&m),
         }
     }

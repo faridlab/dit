@@ -81,10 +81,11 @@ struct AttachParams {
 /// relative link to put in the markdown.
 async fn post_attachment(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Query(params): Query<AttachParams>,
     body: axum::body::Bytes,
 ) -> Result<Json<dto::AttachedDto>, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     let attached = write_dit(&state, move |dit| {
         let target = match (params.doc, params.issue, params.comment) {
             (Some(doc), None, None) => dit_core::AttachTarget::Doc(doc),
@@ -133,10 +134,11 @@ async fn get_doc(
 /// can show exactly what landed.
 async fn put_doc(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(path): Path<String>,
     Json(input): Json<dto::BodyDto>,
 ) -> Result<Json<DocBodyDto>, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     let saved = write_dit(&state, move |dit| {
         let mut tx = dit.transaction(&me).map_err(ServerError::Dit)?;
         tx.write_doc(&path, &input.body).map_err(ServerError::Dit)?;
@@ -152,9 +154,10 @@ async fn put_doc(
 
 async fn delete_doc(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(path): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     write_dit(&state, move |dit| {
         let mut tx = dit.transaction(&me).map_err(ServerError::Dit)?;
         tx.delete_doc(&path).map_err(ServerError::Dit)?;
@@ -173,9 +176,10 @@ async fn delete_doc(
 /// `DocPath` must end in `.md`.
 async fn move_doc(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Json(input): Json<dto::MoveDocDto>,
 ) -> Result<StatusCode, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     write_dit(&state, move |dit| {
         let mut tx = dit.transaction(&me).map_err(ServerError::Dit)?;
         tx.move_doc(&input.from, &input.to)
@@ -205,9 +209,10 @@ async fn list_doc_templates(
 /// Make a page from a template (ADR 0031) and answer it as written.
 async fn doc_from_template(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Json(input): Json<dto::NewDocFromTemplateDto>,
 ) -> Result<(StatusCode, Json<DocBodyDto>), ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     let page = write_dit(&state, move |dit| {
         let mut tx = dit.transaction(&me).map_err(ServerError::Dit)?;
         let path = tx

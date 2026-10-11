@@ -30,6 +30,7 @@ fn fixture() -> Fixture {
     for (alias, role, password) in [
         ("farid", Role::Admin, "correct horse battery"),
         ("dina", Role::Member, "dina's own password"),
+        ("vera", Role::Viewer, "vera only looks around"),
     ] {
         team.add(
             NewAccount {
@@ -465,4 +466,152 @@ fn the_public_url_is_https_unless_it_is_this_machine() {
             "{good}"
         );
     }
+}
+
+// -- roles and attribution ---------------------------------------------------------
+
+/// A write as the page makes it: the session cookie and the public origin.
+async fn write(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    id: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let (status, _, value) = call(
+        app,
+        method,
+        uri,
+        Call {
+            cookie: Some(id),
+            origin: Some(PUBLIC),
+            body: Some(body),
+            ..Call::default()
+        },
+    )
+    .await;
+    (status, value)
+}
+
+#[tokio::test]
+async fn a_viewer_reads_everything_and_changes_nothing() {
+    let f = fixture();
+    let vera = sign_in(&f.app, "vera", "vera only looks around").await;
+    let (status, _, _) = call(
+        &f.app,
+        "GET",
+        "/w/acme/api/issues",
+        Call {
+            cookie: Some(&vera),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for (method, uri, body) in [
+        (
+            "POST",
+            "/w/acme/api/issues",
+            json!({ "title": "x", "type": "task" }),
+        ),
+        (
+            "PUT",
+            "/w/acme/api/settings",
+            json!({ "numbering": "local" }),
+        ),
+        ("POST", "/api/workspaces", json!({ "name": "beta" })),
+    ] {
+        let (status, _) = write(&f.app, method, uri, &vera, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    // Signing out is not a change to anything.
+    let (status, _) = write(&f.app, "POST", "/api/auth/logout", &vera, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn settings_and_workspaces_are_an_admins_and_issues_a_members() {
+    let f = fixture();
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+
+    let (status, _) = write(
+        &f.app,
+        "PUT",
+        "/w/acme/api/settings",
+        &dina,
+        json!({ "numbering": "local" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = write(
+        &f.app,
+        "POST",
+        "/api/workspaces",
+        &dina,
+        json!({ "name": "beta" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = write(
+        &f.app,
+        "POST",
+        "/w/acme/api/issues",
+        &dina,
+        json!({ "title": "Hers", "type": "task" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, value) = write(
+        &f.app,
+        "PUT",
+        "/w/acme/api/settings",
+        &farid,
+        json!({ "numbering": "local" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+}
+
+#[tokio::test]
+async fn every_write_is_in_the_name_of_whoever_is_signed_in() {
+    let f = fixture();
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+
+    let (status, issue) = write(
+        &f.app,
+        "POST",
+        "/w/acme/api/issues",
+        &dina,
+        json!({ "title": "Login page", "type": "task" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{issue}");
+    assert_eq!(issue["reporter"], "dina", "{issue}");
+
+    let id = issue["id"].as_str().unwrap();
+    let (status, comment) = write(
+        &f.app,
+        "POST",
+        &format!("/w/acme/api/issues/{id}/comments"),
+        &farid,
+        json!({ "body": "Looks good." }),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {comment}");
+    assert_eq!(comment["author"], "farid", "{comment}");
+
+    // On a team server the alias is the account; the settings panel cannot
+    // rename the person writing.
+    let (status, _) = write(
+        &f.app,
+        "PUT",
+        "/w/acme/api/settings",
+        &farid,
+        json!({ "me": "dina" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

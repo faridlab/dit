@@ -95,9 +95,10 @@ async fn get_spec_candidates(
 
 async fn register_morse_spec(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Json(input): Json<dto::MorseRegisterSpecDto>,
 ) -> Result<Json<dto::MorseReportDto>, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     let report = write_dit(&state, move |dit| {
         dit.morse_register_spec(input.id.trim(), &input.path, input.repo.as_deref(), &me)
             .map_err(ServerError::Dit)?;
@@ -111,9 +112,10 @@ async fn register_morse_spec(
 
 async fn unregister_morse_spec(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(id): Path<String>,
 ) -> Result<Json<dto::MorseReportDto>, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     let report = write_dit(&state, move |dit| {
         dit.morse_unregister_spec(&id, &me)
             .map_err(ServerError::Dit)?;
@@ -229,6 +231,7 @@ async fn preview_morse_import(
 
 async fn morse_import(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Json(input): Json<dto::MorseImportDto>,
 ) -> Result<Json<dto::MorseImportedDto>, ApiError> {
     let source = input.source().map_err(ServerError::BadRequest)?;
@@ -239,7 +242,7 @@ async fn morse_import(
         .ok_or_else(|| {
             ServerError::BadRequest("say which document the scenarios go in (`doc`)".into())
         })?;
-    let me = state.me();
+    let me = who.alias.clone();
     let done = write_dit(&state, move |dit| {
         let outcome = dit
             .morse_import(&source, input.spec.as_deref(), &doc, &me)
@@ -361,12 +364,13 @@ async fn get_morse_scenario(
 /// Save one step into its fence — replace by id, or append. One commit.
 async fn save_morse_step(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(scenario): Path<String>,
     Json(input): Json<dto::MorseSaveStepDto>,
 ) -> Result<Json<dto::MorseScenarioDetailDto>, ApiError> {
     let step = dto::morse_step_from(&input.step).map_err(ServerError::BadRequest)?;
     let request = input.define_request.as_ref().map(dto::inline_request_from);
-    let me = state.me();
+    let me = who.alias.clone();
     let detail = write_dit(&state, move |dit| {
         dit.morse_save_step(&scenario, step, request, &me)
             .map_err(ServerError::Dit)?;
@@ -379,10 +383,11 @@ async fn save_morse_step(
 
 async fn edit_morse_scenario(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(scenario): Path<String>,
     Json(input): Json<dto::MorseScenarioEditDto>,
 ) -> Result<Json<dto::MorseScenarioDetailDto>, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     let detail = write_dit(&state, move |dit| {
         let name = dit
             .morse_edit_scenario(&scenario, input.into(), &me)
@@ -396,9 +401,10 @@ async fn edit_morse_scenario(
 
 async fn delete_morse_scenario(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Path(scenario): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let me = state.me();
+    let me = who.alias.clone();
     write_dit(&state, move |dit| {
         dit.morse_delete_scenario(&scenario, &me)
             .map_err(ServerError::Dit)
@@ -409,10 +415,11 @@ async fn delete_morse_scenario(
 
 async fn create_morse_scenario(
     State(state): State<Arc<AppState>>,
+    who: crate::team::Who,
     Json(input): Json<dto::MorseCreateDto>,
 ) -> Result<(StatusCode, Json<dto::MorseScenarioDetailDto>), ApiError> {
     let step = dto::morse_step_from(&input.step).map_err(ServerError::BadRequest)?;
-    let me = state.me();
+    let me = who.alias.clone();
     let detail = write_dit(&state, move |dit| {
         dit.morse_create_scenario(
             &input.doc,
