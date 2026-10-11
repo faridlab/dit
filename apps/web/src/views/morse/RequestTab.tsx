@@ -98,7 +98,8 @@ export function RequestTab({
   env: MorseEnvDto | null;
   envName: string | null;
   result: RunState | undefined;
-  onSend: () => void;
+  /** Absent on a team server (ADR 0037): it sends nothing. */
+  onSend?: () => void;
   onSave?: () => void;
   save?: SaveState;
   scenario?: { name: string; doc: string };
@@ -128,7 +129,7 @@ export function RequestTab({
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key === "Enter") {
         e.preventDefault();
-        sendRef.current();
+        sendRef.current?.();
       } else if (mod && e.key.toLowerCase() === "s" && saveRef.current) {
         e.preventDefault();
         saveRef.current();
@@ -294,16 +295,23 @@ export function RequestTab({
             ) : null}
           </span>
         </div>
-        <button
-          type="button"
-          className="mw-btn pri mw-send"
-          onClick={onSend}
-          disabled={result?.state === "pending"}
-          title="Send (⌘Enter)"
-        >
-          <Play className="i" aria-hidden />
-          Send
-        </button>
+        {onSend ? (
+          <button
+            type="button"
+            className="mw-btn pri mw-send"
+            onClick={onSend}
+            disabled={result?.state === "pending"}
+            title="Send (⌘Enter)"
+          >
+            <Play className="i" aria-hidden />
+            Send
+          </button>
+        ) : (
+          <span className="mw-hint" style={{ margin: 0 }}>
+            A team server sends no requests — save it as a scenario and prove it from your machine with{" "}
+            <code>dit morse sync</code>.
+          </span>
+        )}
       </div>
 
       {inline && requestProblem(inline.def.method, inline.def.path) ? (

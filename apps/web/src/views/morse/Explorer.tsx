@@ -45,13 +45,17 @@ export function Explorer({
   /** Open what a kept run was of, with that run shown in the tab. */
   onHistory: (ref: TabRef, run: MorseRunDto) => void;
   /** Create an environment on this machine (ADR 0027). */
-  onNewEnv: (name: string) => void;
+  /** Absent when this person may not do it (a team server's viewer, ADR 0037). */
+  onNewEnv?: (name: string) => void;
   /** A request no spec describes: a method and a path (ADR 0027). */
-  onNewRequest: () => void;
+  /** Absent when this person may not do it (a team server's viewer, ADR 0037). */
+  onNewRequest?: () => void;
   /** Bring in a curl line, a Postman collection or environment (ADR 0027). */
-  onImport: () => void;
+  /** Absent when this person may not do it (a team server's viewer, ADR 0037). */
+  onImport?: () => void;
   /** Register an OpenAPI document as a spec (ADR 0027). */
-  onRegisterSpec: () => void;
+  /** Absent when this person may not do it (a team server's viewer, ADR 0037). */
+  onRegisterSpec?: () => void;
 }) {
   const [filter, setFilter] = useState("");
   const q = filter.trim().toLowerCase();
@@ -142,9 +146,11 @@ export function Explorer({
         <div className="mw-sec">
           Specs
           <span className="mw-sp" />
-          <button type="button" className="mw-secbtn" aria-label="Register a spec" title="Register an OpenAPI spec" onClick={onRegisterSpec}>
-            <Plus className="i" aria-hidden />
-          </button>
+          {onRegisterSpec ? (
+            <button type="button" className="mw-secbtn" aria-label="Register a spec" title="Register an OpenAPI spec" onClick={onRegisterSpec}>
+              <Plus className="i" aria-hidden />
+            </button>
+          ) : null}
         </div>
         {report.specs.map((s) => {
           const key = `s:${s.id}`;
@@ -194,10 +200,12 @@ export function Explorer({
       <div className="mw-note">
         No specs registered yet. Register the OpenAPI document your API publishes — committed to this repository — and
         its operations appear here.
-        <button type="button" className="mw-btn sm" style={{ marginTop: 8 }} onClick={onRegisterSpec}>
-          <Plus className="i" aria-hidden />
-          Register a spec
-        </button>
+        {onRegisterSpec ? (
+          <button type="button" className="mw-btn sm" style={{ marginTop: 8 }} onClick={onRegisterSpec}>
+            <Plus className="i" aria-hidden />
+            Register a spec
+          </button>
+        ) : null}
       </div>
     );
   } else if (seg === "scenarios") {
@@ -244,21 +252,23 @@ export function Explorer({
         <div className="mw-sec">
           On this machine
           <span className="mw-sp" />
-          <MenuButton
-            align="end"
-            items={[
-              {
-                kind: "input",
-                placeholder: "Name, like staging",
-                button: "Create",
-                run: (name) => name && onNewEnv(name),
-              },
-            ]}
-          >
-            <button type="button" className="mw-secbtn" aria-label="New environment" title="New environment">
-              <Plus className="i" aria-hidden />
-            </button>
-          </MenuButton>
+          {onNewEnv ? (
+            <MenuButton
+              align="end"
+              items={[
+                {
+                  kind: "input",
+                  placeholder: "Name, like staging",
+                  button: "Create",
+                  run: (name) => name && onNewEnv(name),
+                },
+              ]}
+            >
+              <button type="button" className="mw-secbtn" aria-label="New environment" title="New environment">
+                <Plus className="i" aria-hidden />
+              </button>
+            </MenuButton>
+          ) : null}
         </div>
         {list.map((e) => (
           <button
@@ -370,16 +380,22 @@ export function Explorer({
         />
         {hits ? <span className="n">{hits.total.toLocaleString()}</span> : null}
       </label>
-      <div className="mw-newrow">
-        <button type="button" className="mw-btn sm" onClick={onNewRequest} title="A method and a path on one of your specs' servers">
-          <Plus className="i" aria-hidden />
-          New request
-        </button>
-        <button type="button" className="mw-btn sm" onClick={onImport} title="From a curl command, a Postman collection or environment">
-          <Download className="i" aria-hidden />
-          Import
-        </button>
-      </div>
+      {onNewRequest || onImport ? (
+        <div className="mw-newrow">
+          {onNewRequest ? (
+            <button type="button" className="mw-btn sm" onClick={onNewRequest} title="A method and a path on one of your specs' servers">
+              <Plus className="i" aria-hidden />
+              New request
+            </button>
+          ) : null}
+          {onImport ? (
+            <button type="button" className="mw-btn sm" onClick={onImport} title="From a curl command, a Postman collection or environment">
+              <Download className="i" aria-hidden />
+              Import
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="mw-tree">{body}</div>
     </aside>
   );

@@ -238,6 +238,7 @@ export function EnvTab({
   onSet,
   onRename,
   onDelete,
+  readOnly = false,
 }: {
   envs: MorseEnvsDto | undefined;
   report: MorseReportDto;
@@ -248,6 +249,9 @@ export function EnvTab({
   onSet: (input: MorseEnvSetDto) => void;
   onRename: (to: string) => void;
   onDelete: () => void;
+  /** On a team server or for a viewer (ADR 0037): shown, never changed —
+   *  a team server keeps no one's secrets. */
+  readOnly?: boolean;
 }) {
   const e = envs?.envs.find((x) => x.name === name);
   const [server, setServer] = useState(e?.server ?? "");
@@ -288,11 +292,13 @@ export function EnvTab({
           </button>
         )}
         <span className="mw-sp" />
-        <MenuButton items={menu} align="end">
-          <button type="button" className="mw-btn" aria-label="Rename or delete this environment">
-            <MoreHorizontal className="i" aria-hidden />
-          </button>
-        </MenuButton>
+        {readOnly ? null : (
+          <MenuButton items={menu} align="end">
+            <button type="button" className="mw-btn" aria-label="Rename or delete this environment">
+              <MoreHorizontal className="i" aria-hidden />
+            </button>
+          </MenuButton>
+        )}
       </div>
       <p>
         Kept in <code>.dit/morse.local.yaml</code> on this machine — gitignored, and <code>dit doctor</code> reports an
@@ -309,13 +315,16 @@ export function EnvTab({
         <input
           aria-label="Server address"
           value={server}
+          readOnly={readOnly}
           spellCheck={false}
           placeholder="Empty: the spec's own servers: — or https://api.staging.example.com"
           onChange={(event) => setServer(event.target.value)}
         />
-        <button type="submit" className="mw-btn pri" disabled={!serverChanged}>
-          Save
-        </button>
+        {readOnly ? null : (
+          <button type="submit" className="mw-btn pri" disabled={!serverChanged}>
+            Save
+          </button>
+        )}
         {e.server ? (
           allowed ? (
             <span className="mw-pill fresh">
@@ -367,7 +376,7 @@ export function EnvTab({
                   )}
                 </td>
                 <td>
-                  <form
+                  {readOnly ? <span className="note">—</span> : <form
                     className="mw-envvalue"
                     onSubmit={(event) => {
                       event.preventDefault();
@@ -387,11 +396,11 @@ export function EnvTab({
                         Set
                       </button>
                     ) : null}
-                  </form>
+                  </form>}
                 </td>
                 <td className="note">{by.join(", ") || "—"}</td>
                 <td className="rm">
-                  {set ? (
+                  {set && !readOnly ? (
                     <button
                       type="button"
                       className="mw-ib"
@@ -406,7 +415,7 @@ export function EnvTab({
               </tr>
             );
           })}
-          <tr>
+          {readOnly ? null : <tr>
             <td colSpan={5}>
               <form
                 className="mw-envadd"
@@ -426,7 +435,7 @@ export function EnvTab({
                 </button>
               </form>
             </td>
-          </tr>
+          </tr>}
         </tbody>
       </table>
       <p className="mw-hint">

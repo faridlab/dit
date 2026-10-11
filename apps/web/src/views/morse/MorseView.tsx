@@ -47,7 +47,9 @@ import {
   useRunMorse,
   useSaveMorseStep,
   useSendMorse,
+  useCanWrite,
 } from "../../lib/queries";
+import { isTeamServer } from "../../lib/api";
 import type { MorseRunDto, MorseScenarioEditDto, MorseStepDto } from "../../lib/types";
 import { ErrorBox, Loading } from "../../components/states";
 import { type Tab, type TabRef, tabKey, Verb } from "./common";
@@ -98,6 +100,12 @@ export function MorseView() {
   const editScenario = useEditMorseScenario();
   const deleteScenario = useDeleteMorseScenario();
   const editEnv = useEditMorseEnv();
+  // On a team server (ADR 0037) nothing is sent from the server and no one's
+  // secrets are kept there; a viewer changes nothing at all.
+  const team = isTeamServer();
+  const canEdit = useCanWrite();
+  const canSend = !team;
+  const canEditEnvs = canEdit && !team;
 
   const [seg, setSeg] = useState<Seg>(() => load("dit.morse.seg", "specs"));
   const [open, setOpen] = useState<Set<string>>(() => new Set(load<string[]>("dit.morse.open", [])));
@@ -585,6 +593,7 @@ export function MorseView() {
               setEnvName(r.env);
               toast.success(`Requests now use the ${r.env} environment`);
             }}
+            readOnly={!canEditEnvs}
             onSet={(input) =>
               editEnv.mutate(
                 { kind: "set", name: r.env, input },
@@ -630,6 +639,8 @@ export function MorseView() {
             envName={effectiveEnv}
             result={results[key]}
             onRun={() => doRun(r.scenario)}
+            canRun={canSend}
+            readOnly={!canEdit}
             onOpenStep={(step) => openTab({ kind: "step", scenario: r.scenario, step }, true)}
             envNames={envsQ.data?.envs.map((e) => e.name) ?? []}
             onEdit={(edit) => doEditScenario(r.scenario, edit)}
@@ -692,9 +703,9 @@ export function MorseView() {
             env={env}
             envName={effectiveEnv}
             result={results[key]}
-            onSend={() => doSend(activeTab)}
+            onSend={canSend ? () => doSend(activeTab) : undefined}
             onSave={
-              r.kind === "op" || r.kind === "req"
+              canEdit && (r.kind === "op" || r.kind === "req")
                 ? () => {
                     if (secretHeaders(draft).length) {
                       toast.error("Save is blocked: a header holds a credential literal");
@@ -708,7 +719,7 @@ export function MorseView() {
             save={saves[key]}
             scenario={r.kind === "step" ? { name: r.scenario, doc: view?.path ?? detailQ.data?.path ?? "" } : undefined}
             capturedEarlier={capturedEarlier}
-            editable={r.kind !== "step" || detailQ.data?.editable !== false}
+            editable={canEdit && (r.kind !== "step" || detailQ.data?.editable !== false)}
             inline={def ? { def, specs: report.specs, onChange: (next) => onInlineChange(activeTab, next) } : undefined}
             fence={detailQ.data?.fence ?? ""}
             showFence={showFence}
@@ -735,17 +746,20 @@ export function MorseView() {
         onOpen={(ref) => openTab(ref)}
         onPin={(ref) => openTab(ref, true)}
         onHistory={openFromHistory}
-        onNewRequest={newRequest}
-        onImport={() => setImporting(true)}
-        onRegisterSpec={() => setRegistering(true)}
-        onNewEnv={(name) =>
-          editEnv.mutate(
-            { kind: "set", name, input: { vars: [] } },
-            {
-              onSuccess: () => openTab({ kind: "env", env: name }, true),
-              onError: (error) => toast.error(message(error)),
-            },
-          )
+        onNewRequest={canEdit ? newRequest : undefined}
+        onImport={canEdit ? () => setImporting(true) : undefined}
+        onRegisterSpec={canEdit ? () => setRegistering(true) : undefined}
+        onNewEnv={
+          canEditEnvs
+            ? (name) =>
+                editEnv.mutate(
+                  { kind: "set", name, input: { vars: [] } },
+                  {
+                    onSuccess: () => openTab({ kind: "env", env: name }, true),
+                    onError: (error) => toast.error(message(error)),
+                  },
+                )
+            : undefined
         }
       />
       <section className="mw-main">
@@ -875,6 +889,7 @@ export function MorseView() {
           open
           onOpenChange={setImporting}
           report={report}
+          allowEnv={canEditEnvs}
           onImported={(names) => {
             toast.success(`Imported ${names.join(", ")}`);
             const first = names[0];

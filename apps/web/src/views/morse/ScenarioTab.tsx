@@ -49,6 +49,8 @@ export function ScenarioTab({
   envNames,
   onEdit,
   onDelete,
+  canRun = true,
+  readOnly = false,
 }: {
   view: MorseScenarioDto | undefined;
   detail: MorseScenarioDetailDto | undefined;
@@ -64,6 +66,11 @@ export function ScenarioTab({
   /** One change, written back as one commit (ADR 0027). */
   onEdit: (edit: MorseScenarioEditDto) => void;
   onDelete: () => void;
+  /** False on a team server (ADR 0037): it runs nothing; the sync command
+   *  for a developer's machine is still offered. */
+  canRun?: boolean;
+  /** A viewer's scenario: shown, never changed. */
+  readOnly?: boolean;
 }) {
   if (!view) {
     return (
@@ -72,7 +79,7 @@ export function ScenarioTab({
       </div>
     );
   }
-  const runnable = view.health === "fresh" || view.health === "stale";
+  const runnable = canRun && (view.health === "fresh" || view.health === "stale");
   const run: MorseRunDto | null = result?.state === "done" ? result.run : view.last_run;
   const effectiveEnv = envName ?? view.env;
   const missing = env ? view.requires.filter((v) => !env.vars.includes(v)) : [];
@@ -80,7 +87,7 @@ export function ScenarioTab({
   for (const st of detail?.steps ?? []) for (const c of st.capture) if (c.name) produced.set(c.name, st.id);
   // A fence with a comment is read-only here: rewriting it would drop the
   // comment. Nothing below offers to change it then.
-  const editable = detail?.editable === true;
+  const editable = detail?.editable === true && !readOnly;
   const scenarioMenu: MenuItem[] = [
     {
       kind: "input",

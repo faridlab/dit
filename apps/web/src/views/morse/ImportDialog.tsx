@@ -21,6 +21,7 @@ export function ImportDialog({
   report,
   onImported,
   onEnvImported,
+  allowEnv = true,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -28,6 +29,8 @@ export function ImportDialog({
   /** The scenarios written, to open the first. */
   onImported: (scenarios: string[]) => void;
   onEnvImported: (name: string) => void;
+  /** False on a team server (ADR 0037): it keeps no one's environment. */
+  allowEnv?: boolean;
 }) {
   const [kind, setKind] = useState<Kind>("curl");
   const [text, setText] = useState("");
@@ -103,7 +106,7 @@ export function ImportDialog({
                 [
                   ["curl", "curl command"],
                   ["postman", "Postman collection"],
-                  ["env", "Postman environment"],
+                  ...(allowEnv ? [["env", "Postman environment"]] : []),
                 ] as Array<[Kind, string]>
               ).map(([value, label]) => (
                 <label key={value}>

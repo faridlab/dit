@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { MorseEnvsDto, MorseReportDto, MorseRunDto, MorseScenarioDetailDto, MorseSendDto } from "../../lib/types";
+import { setTeamServer } from "../../lib/api";
 
 const REPORT: MorseReportDto = {
   clean: false,
@@ -107,6 +108,7 @@ const mutation = <T,>(record: (input: T) => void, result: unknown) => ({
 });
 
 vi.mock("../../lib/queries", () => ({
+  useCanWrite: () => true,
   useMorse: () => ({ data: REPORT, isPending: false, isError: false, error: null }),
   useMorseEnvs: () => ({ data: ENVS }),
   useMorseRuns: () => ({ data: [] }),
@@ -203,6 +205,28 @@ describe("the Morse workbench", () => {
     expect(panel).toContain("175 B");
     expect(panel).toContain("captured party_name");
     expect(panel).toContain("stayed on the server");
+  });
+
+  it("on a team server, sends nothing and says where a scenario is proven instead", () => {
+    setTeamServer(true);
+    try {
+      render();
+      openOperation("Get Party by ID");
+      expect(container.querySelector(".mw-send"), "no Send on a team server").toBeNull();
+      expect(container.textContent).toContain("dit morse sync");
+      // Its environments are not kept there either: no way to make one.
+      click([...container.querySelectorAll('[role="tab"]')].find((t) => t.textContent?.includes("Envs"))!);
+      expect(container.textContent).toContain("On this machine");
+      expect(container.querySelector('[aria-label="New environment"]')).toBeNull();
+    } finally {
+      setTeamServer(false);
+    }
+  });
+
+  it("offers a new environment on this machine's own server", () => {
+    render();
+    click([...container.querySelectorAll('[role="tab"]')].find((t) => t.textContent?.includes("Envs"))!);
+    expect(container.querySelector('[aria-label="New environment"]')).not.toBeNull();
   });
 
   it("blocks Save while a header holds a credential written out", () => {
