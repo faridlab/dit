@@ -7,6 +7,7 @@
 //! The alias is the person's commit author and comment-file name, so it
 //! follows the same rule as every other alias ([`crate::check_alias`]).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -14,10 +15,21 @@ use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, Salt
 use argon2::Argon2;
 use dit_store::atomic;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use crate::{check_alias, DitError};
+
+/// Where the open sessions live, inside the config directory.
+pub const SESSIONS_FILE: &str = "team/sessions.json";
+
+/// A session unused this long ends.
+pub const SESSION_IDLE_DAYS: i64 = 30;
+
+/// A session's last use is written back at most this often, so a busy
+/// browser does not rewrite the file on every request.
+const TOUCH_EVERY_SECS: i64 = 3600;
 
 /// Where the accounts live, inside the config directory.
 pub const ACCOUNTS_FILE: &str = "team/accounts.json";
@@ -289,6 +301,131 @@ impl Team {
         atomic::write_private(&self.file, &(text + "\n"))?;
         Ok(())
     }
+}
+
+/// The open sessions of one server. The browser holds a random id; this
+/// file holds only its SHA-256, so reading the file signs nobody in. A
+/// session is good while its person still has an account and has used it
+/// within [`SESSION_IDLE_DAYS`]; their role is read from the accounts on
+/// every check, so a change applies at once.
+pub struct Sessions {
+    file: PathBuf,
+    /// SHA-256 of the id (hex) → (alias, last use in seconds since the epoch).
+    open: HashMap<String, (String, i64)>,
+}
+
+// Session digests stay out of debug output.
+impl std::fmt::Debug for Sessions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sessions")
+            .field("file", &self.file)
+            .field("open", &self.open.len())
+            .finish()
+    }
+}
+
+impl Sessions {
+    /// Read the open sessions under `config_dir`; a missing or unreadable
+    /// file is no open sessions — everyone signs in again, nothing worse.
+    pub fn load(config_dir: &Path) -> Result<Sessions, DitError> {
+        let file = config_dir.join(SESSIONS_FILE);
+        let mut sessions = Sessions {
+            file: file.clone(),
+            open: HashMap::new(),
+        };
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            return Ok(sessions);
+        };
+        refuse_if_readable_by_others(&file)?;
+        if let Ok(root) = serde_json::from_str::<Value>(&text) {
+            for item in root["sessions"].as_array().into_iter().flatten() {
+                if let (Some(digest), Some(alias), Some(used)) = (
+                    item["digest"].as_str(),
+                    item["alias"].as_str(),
+                    item["used"].as_i64(),
+                ) {
+                    sessions
+                        .open
+                        .insert(digest.to_owned(), (alias.to_owned(), used));
+                }
+            }
+        }
+        Ok(sessions)
+    }
+
+    /// Open a session for `alias` and return its id — 256 random bits as
+    /// hex, for the browser's cookie and nowhere else.
+    pub fn start(&mut self, alias: &str, now: OffsetDateTime) -> Result<String, DitError> {
+        let id = crate::generate_token()?;
+        self.open
+            .insert(digest(&id), (alias.to_owned(), now.unix_timestamp()));
+        self.save()?;
+        Ok(id)
+    }
+
+    /// The person behind `id`, with their current role — or `None` when the
+    /// id is unknown, unused too long, or its person has been removed.
+    pub fn check(&mut self, id: &str, team: &Team, now: OffsetDateTime) -> Option<Account> {
+        let key = digest(id);
+        let (alias, used) = self.open.get(&key)?.clone();
+        let now = now.unix_timestamp();
+        let expired = now.saturating_sub(used) > SESSION_IDLE_DAYS * 86_400;
+        let account = team.get(&alias).cloned();
+        if expired || account.is_none() {
+            self.open.remove(&key);
+            let _ = self.save();
+            return None;
+        }
+        if now.saturating_sub(used) > TOUCH_EVERY_SECS {
+            self.open.insert(key, (alias, now));
+            let _ = self.save();
+        }
+        account
+    }
+
+    /// Sign out: the id stops working.
+    pub fn end(&mut self, id: &str) -> Result<(), DitError> {
+        if self.open.remove(&digest(id)).is_some() {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// End every session of `alias` — after a password change, or when they
+    /// leave.
+    pub fn end_all_for(&mut self, alias: &str) -> Result<(), DitError> {
+        let before = self.open.len();
+        self.open.retain(|_, (who, _)| who != alias);
+        if self.open.len() != before {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    fn save(&self) -> Result<(), DitError> {
+        let sessions: Vec<Value> = self
+            .open
+            .iter()
+            .map(
+                |(digest, (alias, used))| json!({ "digest": digest, "alias": alias, "used": used }),
+            )
+            .collect();
+        let doc = json!({
+            "_": "DIT team server sessions (ADR 0037): SHA-256 of each id, never the id. Keep private.",
+            "sessions": sessions,
+        });
+        let text =
+            serde_json::to_string_pretty(&doc).map_err(|e| DitError::Refuse(e.to_string()))?;
+        atomic::write_private(&self.file, &(text + "\n"))?;
+        Ok(())
+    }
+}
+
+fn digest(id: &str) -> String {
+    Sha256::digest(id.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn check_password(password: &str) -> Result<(), DitError> {

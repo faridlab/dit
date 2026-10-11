@@ -127,3 +127,91 @@ fn the_accounts_file_is_private_and_a_readable_one_is_refused() {
         "{err:?}"
     );
 }
+
+// -- sessions -------------------------------------------------------------------
+
+use dit_core::team::{Sessions, SESSION_IDLE_DAYS};
+use time::{Duration, OffsetDateTime};
+
+fn team_with_dina(dir: &std::path::Path) -> Team {
+    let mut team = Team::load(dir).unwrap();
+    team.add(farid(), "correct horse battery").unwrap();
+    team.add(
+        NewAccount {
+            alias: "dina".into(),
+            name: "Dina".into(),
+            email: "dina@example.com".into(),
+            role: Role::Member,
+        },
+        "dina's own password",
+    )
+    .unwrap();
+    team
+}
+
+#[test]
+fn a_session_opens_for_its_person_and_ends_on_sign_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let team = team_with_dina(tmp.path());
+    let now = OffsetDateTime::now_utc();
+    let mut sessions = Sessions::load(tmp.path()).unwrap();
+
+    let id = sessions.start("dina", now).unwrap();
+    assert_eq!(id.len(), 64, "256 random bits, hex");
+    let who = sessions.check(&id, &team, now).unwrap();
+    assert_eq!((who.alias.as_str(), who.role), ("dina", Role::Member));
+    assert!(sessions.check("not-a-session", &team, now).is_none());
+    assert!(sessions.check("", &team, now).is_none());
+
+    sessions.end(&id).unwrap();
+    assert!(sessions.check(&id, &team, now).is_none());
+}
+
+#[test]
+fn sessions_survive_a_restart_and_the_file_never_holds_the_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let team = team_with_dina(tmp.path());
+    let now = OffsetDateTime::now_utc();
+    let id = Sessions::load(tmp.path())
+        .unwrap()
+        .start("dina", now)
+        .unwrap();
+
+    let mut restarted = Sessions::load(tmp.path()).unwrap();
+    assert!(restarted.check(&id, &team, now).is_some());
+    let text = std::fs::read_to_string(tmp.path().join("team/sessions.json")).unwrap();
+    assert!(!text.contains(&id), "a stolen file must not sign anyone in");
+}
+
+#[test]
+fn a_session_ends_when_unused_too_long_or_when_its_person_is_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut team = team_with_dina(tmp.path());
+    let now = OffsetDateTime::now_utc();
+    let mut sessions = Sessions::load(tmp.path()).unwrap();
+
+    let idle = sessions.start("farid", now).unwrap();
+    let in_use = sessions.start("farid", now).unwrap();
+    // Each use pushes the expiry out; only the unused one runs out.
+    let halfway = now + Duration::days(SESSION_IDLE_DAYS / 2 + 1);
+    assert!(sessions.check(&in_use, &team, halfway).is_some());
+    let later = now + Duration::days(SESSION_IDLE_DAYS + 1);
+    assert!(sessions.check(&idle, &team, later).is_none());
+    assert!(sessions.check(&in_use, &team, later).is_some());
+
+    // Removed means out, on the very next request.
+    let dina = sessions.start("dina", now).unwrap();
+    team.remove("dina").unwrap();
+    assert!(sessions.check(&dina, &team, now).is_none());
+}
+
+#[test]
+fn a_role_change_applies_to_open_sessions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut team = team_with_dina(tmp.path());
+    let now = OffsetDateTime::now_utc();
+    let mut sessions = Sessions::load(tmp.path()).unwrap();
+    let id = sessions.start("dina", now).unwrap();
+    team.set_role("dina", Role::Viewer).unwrap();
+    assert_eq!(sessions.check(&id, &team, now).unwrap().role, Role::Viewer);
+}
