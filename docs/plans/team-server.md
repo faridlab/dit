@@ -56,7 +56,7 @@ The foundation; nothing user-visible is reachable without it.
    `<public-url>/#/setup/<token>`; the server side, `POST /api/auth/setup`,
    is built — the page it opens is Phase 2).
 
-### Phase 2 — the pages people see (`apps/web`, `dit-server`)
+### Phase 2 — the pages people see (`apps/web`, `dit-server`) — done 2026-10-11
 
 1. **Setup page** for the first admin (from the `--init` link).
 2. **Sign-in page**, with the rate limit's delay shown as a wait, not an error.
@@ -65,8 +65,10 @@ The foundation; nothing user-visible is reachable without it.
 4. **People page** (admin): invite with a role, copy the link, change a role,
    remove a person.
 5. **The shell knows who you are**: the status bar shows the signed-in person;
-   sign-out in the account menu; controls a `viewer` cannot use are not
-   shown, never shown-and-dead (no dead controls).
+   sign-out in Settings; controls a `viewer` cannot use are not shown, never
+   shown-and-dead (no dead controls) — `useCanWrite()` / `useIsAdmin()` in
+   `lib/queries.ts`. Morse's editing controls are gated with Phase 3, which
+   reworks Morse on a team server anyway.
 6. Risk #7 language on these pages and on sync state: "Saved", "In sync",
    "Needs attention" — never commit, rebase or conflict.
 
