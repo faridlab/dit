@@ -36,10 +36,13 @@ export default function CodeMirrorEditor({
   value,
   onChange,
   onSave,
+  readOnly = false,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSave: () => void;
+  /** Show the source without letting it change — a team server's viewer. */
+  readOnly?: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -50,6 +53,7 @@ export default function CodeMirrorEditor({
   onSaveRef.current = onSave;
   // Capture the initial text once: the editor owns the document from here.
   const initialValue = useRef(value);
+  const readOnlyAtStart = useRef(readOnly);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -61,6 +65,7 @@ export default function CodeMirrorEditor({
         basicSetup,
         markdown({ base: markdownLanguage }),
         EditorView.lineWrapping,
+        EditorView.editable.of(!readOnlyAtStart.current),
         theme,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) onChangeRef.current(update.state.doc.toString());

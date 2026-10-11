@@ -25,7 +25,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useDeleteDoc, useDocs, useMoveDoc, usePutDoc } from "../../lib/queries";
+import { useCanWrite, useDeleteDoc, useDocs, useMoveDoc, usePutDoc } from "../../lib/queries";
 import { pathSegment } from "../../lib/slug";
 import { DocTemplateDialog } from "../DocTemplateDialog";
 import { PaneSection } from "../PaneSection";
@@ -74,6 +74,9 @@ export function DocsPane({
   const put = usePutDoc();
   const move = useMoveDoc();
   const remove = useDeleteDoc();
+  // A viewer on a team server (ADR 0037) browses and reads; nothing here
+  // makes, moves, renames or deletes a page for them.
+  const canWrite = useCanWrite();
 
   const [expanded, setExpanded] = useState<Set<string>>(() =>
     loadStringSet(EXPANDED_KEY, DOC_ROOTS),
@@ -345,6 +348,21 @@ export function DocsPane({
 
   const rowItems = (row: TreeRow): MenuItem[] => {
     const items: MenuItem[] = [{ kind: "head", label: row.path }];
+    if (!canWrite) {
+      if (!row.folder) {
+        items.push({
+          label: "Open in a pinned tab",
+          icon: <FileText className="i" aria-hidden />,
+          run: () => onOpen(row.path),
+        });
+      }
+      items.push({
+        label: "Copy path",
+        icon: <Copy className="i" aria-hidden />,
+        run: () => void copyText(row.path, "Path copied"),
+      });
+      return items;
+    }
     if (row.folder) {
       items.push(
         {
@@ -436,8 +454,8 @@ export function DocsPane({
             expanded={expanded.has(row.path)}
             selected={selectedDir === row.path}
             onFold={selectFolder}
-            onRename={setRenaming}
-            onDelete={deleteEmptyFolder}
+            onRename={canWrite ? setRenaming : () => undefined}
+            onDelete={canWrite ? deleteEmptyFolder : () => undefined}
           />
         ) : (
           <FileRow
@@ -449,14 +467,16 @@ export function DocsPane({
               onSelect(path);
             }}
             onOpen={onOpen}
-            onRename={setRenaming}
+            fixed={!canWrite}
+            onRename={canWrite ? setRenaming : () => undefined}
             // The Delete key asks the same way the menu does: a second click.
-            onDelete={(path) =>
+            onDelete={(path) => {
+              if (!canWrite) return;
               setFollowUp({
                 path,
                 items: [{ kind: "head", label: path }, deletePageItem(path)],
-              })
-            }
+              });
+            }}
           />
         )}
       </RowMenus>
@@ -470,16 +490,20 @@ export function DocsPane({
       fill
       actions={
         <>
-        <MenuButton items={newPageItems(targetDir)} align="end">
-          <button type="button" title={`New page in ${targetDir}/`}>
-            <Plus className="i" aria-hidden />
-          </button>
-        </MenuButton>
-        <MenuButton items={newFolderItems(targetDir)} align="end">
-          <button type="button" title={`New folder in ${targetDir}/`}>
-            <Folder className="i" aria-hidden />
-          </button>
-        </MenuButton>
+        {canWrite ? (
+          <>
+            <MenuButton items={newPageItems(targetDir)} align="end">
+              <button type="button" title={`New page in ${targetDir}/`}>
+                <Plus className="i" aria-hidden />
+              </button>
+            </MenuButton>
+            <MenuButton items={newFolderItems(targetDir)} align="end">
+              <button type="button" title={`New folder in ${targetDir}/`}>
+                <Folder className="i" aria-hidden />
+              </button>
+            </MenuButton>
+          </>
+        ) : null}
         <button
           type="button"
           title={anyFolded ? "Expand all" : "Collapse all"}
@@ -499,6 +523,7 @@ export function DocsPane({
           // the way an empty explorer offers itself.
           if (event.target instanceof Element && event.target.closest(".row"))
             return;
+          if (!canWrite) return;
           createDoc(targetDir, "untitled");
         }}
       >

@@ -14,7 +14,7 @@
 import { useMemo, type ReactNode } from "react";
 import { Copy, List, Plus, Tag, User } from "lucide-react";
 import { toast } from "sonner";
-import { useIssues, usePatchRelease, useReleases, useSchema } from "../lib/queries";
+import { useCanWrite, useIssues, usePatchRelease, useReleases, useSchema } from "../lib/queries";
 import { useRegisterPeekList } from "../lib/peeklist";
 import { navigate } from "../lib/router";
 import { doneIds, isDone } from "../lib/lists";
@@ -78,6 +78,8 @@ export function RoadmapView({ onOpen }: { onOpen: (id: string) => void }) {
   const schema = useSchema();
   const releases = useReleases();
   const patchRelease = usePatchRelease();
+  // A viewer on a team server (ADR 0037) reads the roadmap; no date moves.
+  const canWrite = useCanWrite();
   const options = useRoadmapOptions();
   const tip = useTip();
 
@@ -248,6 +250,8 @@ export function RoadmapView({ onOpen }: { onOpen: (id: string) => void }) {
         );
       },
     },
+    ...(canWrite
+      ? ([
     { kind: "sep" },
     {
       kind: "input",
@@ -263,6 +267,8 @@ export function RoadmapView({ onOpen }: { onOpen: (id: string) => void }) {
         );
       },
     },
+        ] as MenuItem[])
+      : []),
   ];
 
   /** What a click on a lane does: an epic opens, a release shows its menu,

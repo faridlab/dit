@@ -2,7 +2,7 @@
 
 import { Check, Copy, Hash, Link2, Maximize2, PanelRight, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { useCreateIssue, useDeleteIssue, usePatchIssue, useSchema } from "../../lib/queries";
+import { useCreateIssue, useDeleteIssue, usePatchIssue, useSchema, useCanWrite } from "../../lib/queries";
 import { type PeekHost, type Route, navigate, routeToHash, withPeek } from "../../lib/router";
 import { isStarred, toggleStar } from "../../lib/starred";
 import type { IssueDto } from "../../lib/types";
@@ -52,6 +52,7 @@ export function useMoreMenu({
   const create = useCreateIssue();
   const remove = useDeleteIssue();
   const refresh = useRefreshIssue(issue);
+  const canWrite = useCanWrite();
   const starred = isStarred(issue.short_ref);
   const statuses = schema.data?.workflow.statuses ?? [];
   const doneStatus = statuses.find((each) => each.category === "done");
@@ -85,7 +86,15 @@ export function useMoreMenu({
       icon: <Star className="i" aria-hidden />,
       run: () => starWithToast(issue.short_ref),
     },
-    {
+    { kind: "sep" },
+  ];
+
+  // A viewer on a team server (ADR 0037) gets the reading half of the menu.
+  if (!canWrite) {
+    items.pop();
+    return items;
+  }
+  items.splice(items.length - 1, 0, {
       label: "Duplicate",
       icon: <Copy className="i" aria-hidden />,
       disabled: create.isPending,
@@ -111,9 +120,7 @@ export function useMoreMenu({
           },
         );
       },
-    },
-    { kind: "sep" },
-  ];
+    });
 
   if (isDone ? todoStatus : doneStatus) {
     const target = isDone ? todoStatus : doneStatus;

@@ -15,7 +15,7 @@ import { openQuery } from "../lib/dql";
 import { relativeTime } from "../lib/format";
 import { INBOX_DEFINITION, doneIds, filtersToDql, isInbox, matchesFilters } from "../lib/lists";
 import { useRegisterPeekList } from "../lib/peeklist";
-import { useBulkPatchIssue, useIssues, useSchema, useStatus } from "../lib/queries";
+import { useBulkPatchIssue, useCanWrite, useIssues, useSchema, useStatus } from "../lib/queries";
 import { routeToHash, useRoute } from "../lib/router";
 import { useStarred } from "../lib/starred";
 import type { FieldPatch, IssueDto, StatusDto } from "../lib/types";
@@ -69,6 +69,9 @@ export function IssuesView({
   const { filters, toggleMine, toggleContext, toggleType, sort, setSort, selected, toggleSelected, setSelected } =
     useViewOptions();
   const bulk = useBulkPatchIssue();
+  // A viewer on a team server (ADR 0037) reads the list; selecting is only
+  // for changing, so there is nothing to select.
+  const canWrite = useCanWrite();
   const stars = useStarred();
 
   // Without a route query the table shows the open pool; with no schema yet
@@ -248,7 +251,7 @@ export function IssuesView({
         )}
       </div>
 
-      {selected.size > 0 ? (
+      {selected.size > 0 && canWrite ? (
         <div className="bulk">
           <b>{selected.size} selected</b>
           <MenuButton items={statusItems}>
@@ -285,17 +288,21 @@ export function IssuesView({
         <div style={{ overflow: "auto", flex: 1 }}>
           <div className="tbl">
             <div className="tr th">
-              <button
-                type="button"
-                className={cn("chk", allSelected && "on")}
-                title="Select all"
-                aria-label="Select all"
-                aria-pressed={allSelected}
-                style={{ opacity: 1 }}
-                onClick={toggleAll}
-              >
-                <Check aria-hidden />
-              </button>
+              {canWrite ? (
+                <button
+                  type="button"
+                  className={cn("chk", allSelected && "on")}
+                  title="Select all"
+                  aria-label="Select all"
+                  aria-pressed={allSelected}
+                  style={{ opacity: 1 }}
+                  onClick={toggleAll}
+                >
+                  <Check aria-hidden />
+                </button>
+              ) : (
+                <span />
+              )}
               {th("number", "#")}
               <span />
               <span />
@@ -318,7 +325,7 @@ export function IssuesView({
                   onClick={() => onOpen(issue.short_ref)}
                   onKeyDown={(event) => onRowKeyDown(event, issue.short_ref)}
                 >
-                  <button
+                  {canWrite ? <button
                     type="button"
                     className={cn("chk selrow", isSelected && "on")}
                     title="Select"
@@ -332,7 +339,7 @@ export function IssuesView({
                     onKeyDown={(event) => event.stopPropagation()}
                   >
                     <Check aria-hidden />
-                  </button>
+                  </button> : <span />}
                   <IssueHandle shortRef={issue.short_ref} number={issue.number} />
                   <TypeBadge type={issue.type} />
                   <PriorityDot priority={issue.priority} />

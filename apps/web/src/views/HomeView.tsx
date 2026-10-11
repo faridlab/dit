@@ -12,7 +12,7 @@
 import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import type { ConnectionState } from "../lib/events";
-import { useCreateIssue, useIssues, useOpenPool, usePatchIssue, useSchema, useStatus } from "../lib/queries";
+import { useCreateIssue, useIssues, useOpenPool, usePatchIssue, useSchema, useStatus, useCanWrite } from "../lib/queries";
 import { contextOf, dueInfo } from "../lib/format";
 import type { IssueDto, StatusDto } from "../lib/types";
 import { cn } from "../lib/cn";
@@ -193,6 +193,8 @@ function InboxRow({
   onOpen: (id: string) => void;
 }) {
   const patch = usePatchIssue(issue.id);
+  // A viewer on a team server (ADR 0037) gets the row, not its triage buttons.
+  const canWrite = useCanWrite();
   const stop = (event: React.SyntheticEvent) => event.stopPropagation();
   return (
     <div
@@ -212,7 +214,7 @@ function InboxRow({
       <TypeBadge type={issue.type} />
       <PriorityDot priority={issue.priority} />
       <span className="t">{issue.title}</span>
-      <span className="tri" onClick={stop} onKeyDown={stop}>
+      {canWrite ? <span className="tri" onClick={stop} onKeyDown={stop}>
         {me ? (
           <button
             type="button"
@@ -241,7 +243,7 @@ function InboxRow({
             Done
           </button>
         ) : null}
-      </span>
+      </span> : null}
     </div>
   );
 }
@@ -257,6 +259,7 @@ export function HomeView(props: {
   onSearch: (q: string) => void;
 }) {
   const { onOpen } = props;
+  const canWrite = useCanWrite();
   const status = useStatus();
   const schema = useSchema();
   const open = useOpenPool();
@@ -338,7 +341,7 @@ export function HomeView(props: {
     // `margin: 0 auto` would otherwise shrink the column to its content
     // instead of centering it inside the 1080px cap.
     <div className="home w-full">
-      <Capture firstStatus={firstStatus} onOpen={onOpen} />
+      {canWrite ? <Capture firstStatus={firstStatus} onOpen={onOpen} /> : null}
 
       <Section>
         <div className="sec-h">

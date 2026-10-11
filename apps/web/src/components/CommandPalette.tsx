@@ -132,7 +132,8 @@ export function CommandPalette({
   onOpenChange: (open: boolean) => void;
   onNavigate: (route: Route) => void;
   onOpenIssue: (shortRef: string) => void;
-  onNewIssue: () => void;
+  /** Absent when this person may not create issues (a team server's viewer). */
+  onNewIssue?: () => void;
   onOpenDoc: (path: string) => void;
   onToggleSidebar: () => void;
   sidebarHidden: boolean;
@@ -193,7 +194,7 @@ export function CommandPalette({
   // `code` marks the actions that touch only this browser, the ones code-only
   // mode keeps.
   const actions: Array<{ label: string; icon: Icon; kbd?: string; run: () => void; code?: boolean }> = [
-    { label: "New issue", icon: Plus, kbd: "C", run: onNewIssue },
+    ...(onNewIssue ? [{ label: "New issue", icon: Plus, kbd: "C", run: onNewIssue }] : []),
     { label: sidebarHidden ? "Show sidebar" : "Hide sidebar", icon: PanelLeft, kbd: "⌘B", run: onToggleSidebar },
     {
       label: dark ? "Switch to light theme" : "Switch to dark theme",

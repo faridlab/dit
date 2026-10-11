@@ -3,9 +3,10 @@
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
 import { relativeTime } from "../../lib/format";
-import { usePatchIssue } from "../../lib/queries";
+import { usePatchIssue, useCanWrite } from "../../lib/queries";
 import type { IssueDto } from "../../lib/types";
 import { BodyEditor } from "../BodyEditor";
+import { Markdown } from "../Markdown";
 import { HeadingNote, SectionHeading, Sp } from "../chrome";
 import { useRefreshIssue } from "./hooks";
 
@@ -15,6 +16,8 @@ import { useRefreshIssue } from "./hooks";
 export function IssueTitle({ issue, as, className }: { issue: IssueDto; as: "h1" | "h2"; className?: string }) {
   const patch = usePatchIssue(issue.id);
   const refresh = useRefreshIssue(issue);
+  // A viewer on a team server (ADR 0037) reads the title; it is not a field.
+  const canWrite = useCanWrite();
   const Tag = as;
   const commit = (element: HTMLElement) => {
     const title = element.textContent?.trim() ?? "";
@@ -38,10 +41,10 @@ export function IssueTitle({ issue, as, className }: { issue: IssueDto; as: "h1"
       // overwrites what someone is typing unless the title itself moved.
       key={issue.title}
       className={cn("ttl issue-title", className)}
-      contentEditable
+      contentEditable={canWrite}
       suppressContentEditableWarning
       spellCheck={false}
-      title="Edit the title — Enter commits"
+      title={canWrite ? "Edit the title — Enter commits" : undefined}
       onKeyDown={(event) => {
         if (event.key === "Enter") {
           event.preventDefault();
@@ -67,6 +70,16 @@ export function IssueTitle({ issue, as, className }: { issue: IssueDto; as: "h1"
  *  the repo, "editing" while it does not. */
 export function DescriptionSection({ issue }: { issue: IssueDto }) {
   const refresh = useRefreshIssue(issue);
+  const canWrite = useCanWrite();
+  // A viewer reads the description as the server rendered it — no editor.
+  if (!canWrite) {
+    return (
+      <div className="desc">
+        <SectionHeading className="mb-2">Description</SectionHeading>
+        <Markdown html={issue.body_html} className="md" baseDir={issue.dir} />
+      </div>
+    );
+  }
   return (
     <div className="group/desc">
       <BodyEditor

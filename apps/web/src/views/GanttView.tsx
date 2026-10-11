@@ -26,7 +26,7 @@ import {
 import { createPortal } from "react-dom";
 import { Calendar, Layers, X } from "lucide-react";
 import { toast } from "sonner";
-import { useBulkPatchIssue, useIssues, usePatchIssue, useSchema, useStatus } from "../lib/queries";
+import { useBulkPatchIssue, useIssues, usePatchIssue, useSchema, useStatus, useCanWrite } from "../lib/queries";
 import { useRegisterPeekList } from "../lib/peeklist";
 import { useViewOptions } from "../lib/viewopts";
 import { doneIds, filtersToDql, isDone, matchesFilters, POOL_LIMIT } from "../lib/lists";
@@ -144,6 +144,8 @@ export function GanttView({ onOpen }: { onOpen: (id: string) => void }) {
   // The tray schedules through the same endpoint every other edit uses: one
   // PATCH per issue, one commit per file on the server.
   const bulk = useBulkPatchIssue();
+  // A viewer on a team server (ADR 0037) reads the plan: no scheduling.
+  const canWrite = useCanWrite();
   const tip = useTip();
   const scroller = useRef<HTMLDivElement>(null);
   const leftRows = useRef<HTMLDivElement>(null);
@@ -483,9 +485,9 @@ export function GanttView({ onOpen }: { onOpen: (id: string) => void }) {
 
       <div className="tray">
         <SectionHeading>
-          Unscheduled <HeadingNote>no start, no due — drag onto the chart or schedule from the estimate</HeadingNote>
+          Unscheduled <HeadingNote>{canWrite ? "no start, no due — drag onto the chart or schedule from the estimate" : "no start, no due"}</HeadingNote>
           <Sp />
-          {unscheduled.length > 0 ? (
+          {unscheduled.length > 0 && canWrite ? (
             <Btn onClick={scheduleAll} disabled={bulk.isPending}>
               <Calendar className="i" aria-hidden />
               Schedule all from estimates
@@ -509,10 +511,12 @@ export function GanttView({ onOpen }: { onOpen: (id: string) => void }) {
                 <span className="est mono" style={{ fontSize: 11, color: "var(--muted)" }}>
                   {issue.estimate ? `${issue.estimate}pt → ${durationDays(issue)}d` : "no estimate"}
                 </span>
-                <Btn onClick={() => scheduleOne(issue)} disabled={bulk.isPending}>
-                  <Calendar className="i" aria-hidden />
-                  Schedule
-                </Btn>
+                {canWrite ? (
+                  <Btn onClick={() => scheduleOne(issue)} disabled={bulk.isPending}>
+                    <Calendar className="i" aria-hidden />
+                    Schedule
+                  </Btn>
+                ) : null}
               </div>
             ))
           )}
@@ -569,6 +573,7 @@ function GanttBar({
   onOpen: (id: string) => void;
 }) {
   const patch = usePatchIssue(issue.short_ref);
+  const canWrite = useCanWrite();
   const [drag, setDrag] = useState<Drag | null>(null);
 
   const live = drag?.cur ?? { start: span.start, end: span.end };
@@ -588,7 +593,7 @@ function GanttBar({
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !canWrite) return;
     const target = event.target as HTMLElement;
     const mode: DragMode = target.classList.contains("gh-l") ? "l" : target.classList.contains("gh-r") ? "r" : "m";
     setDrag({ mode, x0: event.clientX, cur: null });

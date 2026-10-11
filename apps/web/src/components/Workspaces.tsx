@@ -9,9 +9,9 @@ import { AlertTriangle, Check, FolderOpen, FolderPlus, Plus, Star, X } from "luc
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import { addWorkspace, chooseFolder, createWorkspace, removeWorkspace, setDefaultWorkspace } from "../lib/api";
+import { addWorkspace, chooseFolder, createWorkspace, isTeamServer, removeWorkspace, setDefaultWorkspace } from "../lib/api";
 import type { FolderPurpose } from "../lib/types";
-import { useWorkspaces } from "../lib/queries";
+import { useIsAdmin, useWorkspaces } from "../lib/queries";
 import { workspaceHref, workspaceName } from "../lib/workspace";
 import type { MenuItem } from "./chrome";
 
@@ -412,9 +412,16 @@ export function useWorkspaceSwitcher(): { items: MenuItem[]; dialogs: ReactNode 
   const current = workspaceName();
   const data = list.data;
 
+  const admin = useIsAdmin();
+  const team = isTeamServer();
   const items = useMemo<MenuItem[]>(() => {
     if (!data || current === null) return [];
     const isDefault = data.default === current;
+    // On a team server (ADR 0037) the list is everyone's to switch between
+    // and an admin's to change; a folder on the server's own disk is never
+    // added from a browser.
+    const manage = admin;
+    const addFolder = admin && !team;
     return [
       { kind: "head", label: "Workspaces" },
       ...data.workspaces.map(
@@ -430,13 +437,19 @@ export function useWorkspaceSwitcher(): { items: MenuItem[]; dialogs: ReactNode 
           },
         }),
       ),
-      { label: "New workspace…", icon: <Plus className="i" aria-hidden />, run: () => setDialog({ kind: "new" }) },
-      {
-        label: "Add existing workspace…",
-        icon: <FolderPlus className="i" aria-hidden />,
-        run: () => setDialog({ kind: "add" }),
-      },
-      ...(isDefault
+      ...(manage
+        ? [{ label: "New workspace…", icon: <Plus className="i" aria-hidden />, run: () => setDialog({ kind: "new" }) } satisfies MenuItem]
+        : []),
+      ...(addFolder
+        ? [
+            {
+              label: "Add existing workspace…",
+              icon: <FolderPlus className="i" aria-hidden />,
+              run: () => setDialog({ kind: "add" }),
+            } satisfies MenuItem,
+          ]
+        : []),
+      ...(isDefault || !manage
         ? []
         : [
             {
@@ -452,14 +465,18 @@ export function useWorkspaceSwitcher(): { items: MenuItem[]; dialogs: ReactNode 
               },
             } satisfies MenuItem,
           ]),
-      {
-        label: "Remove from list…",
-        icon: <X className="i" aria-hidden />,
-        run: () => setDialog({ kind: "remove", name: current }),
-      },
+      ...(manage
+        ? [
+            {
+              label: "Remove from list…",
+              icon: <X className="i" aria-hidden />,
+              run: () => setDialog({ kind: "remove", name: current }),
+            } satisfies MenuItem,
+          ]
+        : []),
       { kind: "sep" },
     ];
-  }, [data, current, queryClient]);
+  }, [data, current, queryClient, admin, team]);
 
   const dialogs = data ? (
     <WorkspaceDialogs

@@ -197,6 +197,7 @@ export function FileRow({
   onClick,
   onPointerDown,
   onKeyDown,
+  fixed = false,
   ...rest
 }: {
   row: TreeRow;
@@ -208,9 +209,12 @@ export function FileRow({
   onOpen: (path: string) => void;
   onRename: (path: string) => void;
   onDelete: (path: string) => void;
+  /** A page that cannot be moved by dragging — a team server's viewer's. */
+  fixed?: boolean;
 } & RowButtonProps) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `${FILE_DRAG_PREFIX}${row.path}`,
+    disabled: fixed,
   });
   return (
     <button

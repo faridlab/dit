@@ -28,6 +28,7 @@ import { Copy, EyeOff, MoreHorizontal, Plus, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import {
   useBulkPatchIssue,
+  useCanWrite,
   useCreateIssue,
   useIssues,
   useMoveIssue,
@@ -342,7 +343,8 @@ const Card = memo(function Card({
       ref={setNodeRef}
       {...attributes}
       {...listeners}
-      title={draggable ? undefined : EPIC_DRAG_TITLE}
+      // A viewer's cards stay put without a note: nothing here is theirs to move.
+      title={draggable || groupBy !== "epic" ? undefined : EPIC_DRAG_TITLE}
       onClick={() => onOpen(issue.short_ref)}
       className={cn("card", selected && "sel", isDragging && "opacity-30")}
       data-id={issue.short_ref}
@@ -430,6 +432,8 @@ function Column({
   onCloseQuickAdd: () => void;
   onOpen: (id: string) => void;
 }) {
+  // A viewer on a team server (ADR 0037) reads the board: no dragging, no adding.
+  const canWrite = useCanWrite();
   const droppable = column.landing !== null;
   const { setNodeRef, isOver } = useDroppable({
     id: `${COLUMN_DRAG_PREFIX}${column.key}`,
@@ -512,12 +516,12 @@ function Column({
             status={statusById.get(issue.status)}
             epicTitle={issue.epic !== null ? (titleById.get(issue.epic) ?? null) : null}
             selected={selectedRef === issue.short_ref}
-            draggable={groupBy !== "epic"}
+            draggable={groupBy !== "epic" && canWrite}
             onOpen={onOpen}
           />
         ))}
       </div>
-      {quickAddOpen ? (
+      {!canWrite ? null : quickAddOpen ? (
         <QuickAdd column={column} onClose={onCloseQuickAdd} />
       ) : (
         <button type="button" className="qadd" onClick={() => onQuickAdd(column.key)}>

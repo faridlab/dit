@@ -23,7 +23,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Copy, FileText, Pen, X } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError } from "../lib/api";
-import { queryKeys, useDoc, usePutDoc } from "../lib/queries";
+import { queryKeys, useDoc, usePutDoc, useCanWrite } from "../lib/queries";
 import { useViewOptions } from "../lib/viewopts";
 import type { DocTabs } from "../lib/doctabs";
 import type { DocBodyDto } from "../lib/types";
@@ -171,6 +171,8 @@ export function DocsView({
   const client = useQueryClient();
   const doc = useDoc(p);
   const put = usePutDoc();
+  // A viewer on a team server (ADR 0037) reads pages; nothing is saved.
+  const canWrite = useCanWrite();
   // The header's Source button flips this; the view only reads it.
   const { docSource, setDocSource } = useViewOptions();
 
@@ -262,6 +264,7 @@ export function DocsView({
   // the buffer, when the shortcut came from outside the editor), without
   // waiting out the pause.
   const saveNow = (markdown?: string) => {
+    if (!canWrite) return;
     if (p === null || put.isPending) return;
     const body = markdown ?? draft;
     if (body === undefined) return;
@@ -382,6 +385,7 @@ export function DocsView({
                       value={draft}
                       onChange={(next) => tabs.setDraft(p, next)}
                       onSave={saveNow}
+                      readOnly={!canWrite}
                     />
                   </div>
                 ) : (
@@ -401,23 +405,26 @@ export function DocsView({
                       onFallbackToSource={() => setDocSource(true)}
                       className=""
                       attach={{ target: { doc: p }, baseDir: dirOf(p) }}
+                      readOnly={!canWrite}
                     />
                   </div>
                 )}
               </Suspense>
             )}
-            <p
-              style={
-                {
-                  color: "var(--faint)",
-                  fontSize: 12,
-                  marginTop: 20,
-                } as CSSProperties
-              }
-            >
-              Type <kbd>/</kbd> for blocks: heading, list, table, code,
-              dit-diagram. <kbd>⌘S</kbd> commits now.
-            </p>
+            {canWrite ? (
+              <p
+                style={
+                  {
+                    color: "var(--faint)",
+                    fontSize: 12,
+                    marginTop: 20,
+                  } as CSSProperties
+                }
+              >
+                Type <kbd>/</kbd> for blocks: heading, list, table, code,
+                dit-diagram. <kbd>⌘S</kbd> commits now.
+              </p>
+            ) : null}
           </article>
         )}
       </div>

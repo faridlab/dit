@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { useLiveEvents } from "../lib/events";
 import { useArrivalNotices } from "../lib/notify";
 import { useDocTabs } from "../lib/doctabs";
-import { invalidateWorkspaceData, useIssue, useStatus, useWorkspaces } from "../lib/queries";
+import { invalidateWorkspaceData, useIssue, useStatus, useWorkspaces, useCanWrite } from "../lib/queries";
 import { parseHash, peekHost, peekOf, replaceRoute, useNavigate, useRoute, withPeek, type Route } from "../lib/router";
 import { stepPeek, usePeekList } from "../lib/peeklist";
 import { useTheme } from "../lib/theme";
@@ -349,6 +349,9 @@ function WorkspaceShell() {
   // New issues are a page, not a dialog: the composer looks like the detail
   // view it becomes, editor ready, nothing committed until it is created.
   const openNewIssue = useCallback(() => navigate({ name: "new-issue" }), [navigate]);
+  // A viewer on a team server (ADR 0037) is never offered a write.
+  const canWrite = useCanWrite();
+  const newIssue = canWrite ? openNewIssue : undefined;
   const openSearch = useCallback((q: string) => navigate({ name: "search", q }), [navigate]);
   const selectDoc = useCallback((p: string | null) => navigate({ name: "docs", p }), [navigate]);
   // Filtering from the sidebar stays inside the list you are on.
@@ -389,6 +392,7 @@ function WorkspaceShell() {
         // `/` opens the palette, J/K walk the list behind an open panel.
         if (event.altKey || event.shiftKey || isTypingTarget(event.target)) return;
         if (event.key === "c") {
+          if (!canWrite) return;
           event.preventDefault();
           openNewIssue();
         } else if (event.key === "/") {
@@ -437,7 +441,7 @@ function WorkspaceShell() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closePeek, expandPeek, navigate, notesOpen, openNewIssue, peekId, peekList, route, stepPeekTo, toggleSidebar]);
+  }, [canWrite, closePeek, expandPeek, navigate, notesOpen, openNewIssue, peekId, peekList, route, stepPeekTo, toggleSidebar]);
 
   // `dit serve` opens the browser without a fragment; default to Home so
   // the address bar always reflects where you are.
@@ -691,7 +695,7 @@ function WorkspaceShell() {
               back={back}
               right={right}
               onToggleSidebar={toggleSidebar}
-              onNewIssue={openNewIssue}
+              onNewIssue={newIssue}
               onNotes={() => setNotesOpen((open) => !open)}
               notesOpen={notesOpen}
             />
@@ -701,7 +705,7 @@ function WorkspaceShell() {
               back={back}
               right={right}
               onToggleSidebar={toggleSidebar}
-              onNewIssue={openNewIssue}
+              onNewIssue={newIssue}
               onNotes={() => setNotesOpen((open) => !open)}
               notesOpen={notesOpen}
             />
@@ -746,7 +750,11 @@ function WorkspaceShell() {
             {/* A created issue opens as the page the composer just became —
                 the panel is for triaging a list, not for filling one in. */}
             {route.name === "new-issue" ? (
-              <NewIssueView onCreated={(id) => navigate({ name: "issue", id, from: "issues" })} />
+              canWrite ? (
+                <NewIssueView onCreated={(id) => navigate({ name: "issue", id, from: "issues" })} />
+              ) : (
+                <p className="p-6 text-sm text-ink-2">You can read this workspace but not add to it. Ask an admin to make you a member.</p>
+              )
             ) : null}
             {route.name === "settings" ? <SettingsView /> : null}
           </div>
@@ -776,7 +784,7 @@ function WorkspaceShell() {
         onOpenChange={setPaletteOpen}
         onNavigate={navigate}
         onOpenIssue={openIssue}
-        onNewIssue={openNewIssue}
+        onNewIssue={newIssue}
         onOpenDoc={previewDoc}
         onToggleSidebar={toggleSidebar}
         sidebarHidden={!panelOpen}

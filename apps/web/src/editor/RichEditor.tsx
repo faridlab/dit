@@ -62,6 +62,7 @@ export default function RichEditor({
   placeholder,
   flushRef,
   attach,
+  readOnly = false,
 }: {
   value: string;
   onChange: (markdown: string) => void;
@@ -83,6 +84,9 @@ export default function RichEditor({
    *  relative links resolve against (ADR 0026). Without it (an issue not
    *  created yet) pictures cannot be added. */
   attach?: AttachContext;
+  /** Show the document without letting it change — a team server's viewer
+   *  (ADR 0037). No caret, no block tools, and ⌘S saves nothing. */
+  readOnly?: boolean;
 }) {
   const attachRef = useRef(attach);
   attachRef.current = attach;
@@ -177,6 +181,7 @@ export default function RichEditor({
   const editor = useEditor(
     {
       content: initialDoc ?? { type: "doc", content: [] },
+      editable: !readOnly,
       extensions: ditExtensions({
         placeholder,
         resolveImageSrc: attach ? (src) => resolveAttachmentSrc(src, attach.baseDir) : undefined,
@@ -186,7 +191,7 @@ export default function RichEditor({
       editorProps: {
         attributes: { class: "dit-rich", spellcheck: "true" },
         handleKeyDown: (_view, event) => {
-          if ((event.metaKey || event.ctrlKey) && (event.key === "Enter" || event.key.toLowerCase() === "s")) {
+          if (!readOnly && (event.metaKey || event.ctrlKey) && (event.key === "Enter" || event.key.toLowerCase() === "s")) {
             event.preventDefault();
             // Flush the pending serialization, then save those exact bytes —
             // the parent's state may not have the last keystrokes yet.
@@ -329,10 +334,10 @@ export default function RichEditor({
   return (
     <div className={className ?? "h-full"}>
       <EditorContent editor={editor} />
-      {compact ? null : <BlockHandle editor={editor} />}
+      {compact || readOnly ? null : <BlockHandle editor={editor} />}
       <BubbleToolbar editor={editor} />
-      <TableToolbar editor={editor} />
-      <InsertDialog editor={editor} attach={attach} />
+      {readOnly ? null : <TableToolbar editor={editor} />}
+      {readOnly ? null : <InsertDialog editor={editor} attach={attach} />}
     </div>
   );
 }

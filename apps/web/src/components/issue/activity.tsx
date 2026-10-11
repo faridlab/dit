@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { mergeActivity } from "../../lib/activity";
 import { cn } from "../../lib/cn";
 import { fullTimestamp, relativeTime, resolveIdValue } from "../../lib/format";
-import { useAddComment, useComments, useSchema } from "../../lib/queries";
+import { useAddComment, useComments, useSchema, useCanWrite } from "../../lib/queries";
 import type { FieldEventDto, IssueDto, Priority, StatusDto } from "../../lib/types";
 import { Markdown } from "../Markdown";
 import { Avatar, PriorityDot, StatusPill } from "../badges";
@@ -87,6 +87,8 @@ export function IssueActivity({
 }) {
   const comments = useComments(issue.id);
   const add = useAddComment(issue.id);
+  // A viewer on a team server (ADR 0037) reads the thread; no composer, no reply.
+  const canWrite = useCanWrite();
   const refresh = useRefreshIssue(issue);
   const schema = useSchema();
   const statuses = schema.data?.workflow.statuses ?? [];
@@ -230,7 +232,7 @@ export function IssueActivity({
                 <div className="cm">
                   <Markdown html={entry.html} className="md" baseDir={`${issue.dir}/comments`} />
                 </div>
-                <button
+                {canWrite ? <button
                   type="button"
                   className="replyBtn"
                   onClick={() =>
@@ -239,7 +241,7 @@ export function IssueActivity({
                   title="Answer in this thread"
                 >
                   <Reply className="i" aria-hidden /> Reply
-                </button>
+                </button> : null}
               </div>
             </div>
           ) : (
@@ -284,7 +286,7 @@ export function IssueActivity({
           </p>
         ) : null}
       </div>
-      <div className="composer">
+      {canWrite ? <div className="composer">
         <MessageSquare className="i" aria-hidden />
         <Suspense fallback={<div className="cmIn cmWait">Loading editor…</div>}>
           <RichEditor
@@ -326,7 +328,7 @@ export function IssueActivity({
             <kbd>⌘↵</kbd>
           </Btn>
         </div>
-      </div>
+      </div> : null}
     </div>
   );
 }

@@ -817,3 +817,21 @@ export function useRevokeInvite() {
     onError: onTeamError,
   });
 }
+
+/** Whether this page may change the workspace: always on a server for this
+ *  machine; on a team server, unless the person is a viewer. While who is
+ *  signed in is still loading, the answer is no — a control appearing a
+ *  moment late beats one that is refused (ADR 0037). */
+export function useCanWrite(): boolean {
+  const me = useMe();
+  if (!api.isTeamServer()) return true;
+  return me.data !== undefined && me.data.role !== "viewer";
+}
+
+/** Whether this page may manage the server itself — its workspaces, its
+ *  people. On a server for this machine, the person at it does. */
+export function useIsAdmin(): boolean {
+  const me = useMe();
+  if (!api.isTeamServer()) return true;
+  return me.data?.role === "admin";
+}

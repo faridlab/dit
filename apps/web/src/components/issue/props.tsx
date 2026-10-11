@@ -6,7 +6,7 @@ import { Calendar, ChevronDown, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../lib/cn";
 import { dueInfo, relativeTime } from "../../lib/format";
-import { usePatchIssue, useSchema } from "../../lib/queries";
+import { usePatchIssue, useSchema, useCanWrite } from "../../lib/queries";
 import type { FieldEventDto, FieldPatch, IssueDto, Priority, StatusDto } from "../../lib/types";
 import { AssigneeCircles, Avatar, Chip, PriorityDot, StatusPill, TypeBadge } from "../badges";
 import { MenuButton, type MenuItem } from "../chrome";
@@ -29,6 +29,7 @@ function PropRow({
   align,
   blame,
   readOnly = false,
+  why = "Derived from git — not editable",
   children,
 }: {
   label: string;
@@ -37,6 +38,8 @@ function PropRow({
   align?: "start" | "end";
   blame?: ReactNode;
   readOnly?: boolean;
+  /** Why a read-only row cannot be changed, for its hover text. */
+  why?: string;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -44,7 +47,7 @@ function PropRow({
     return (
       <>
         <div className="k">{label}</div>
-        <div className="v prop ro" data-f={field} title="Derived from git — not editable">
+        <div className="v prop ro" data-f={field} title={why}>
           {children}
           <span className="blame" />
         </div>
@@ -157,6 +160,9 @@ export function IssueProps({
   const schema = useSchema();
   const patch = usePatchIssue(issue.id);
   const refresh = useRefreshIssue(issue);
+  // A viewer on a team server (ADR 0037) sees every field, changes none.
+  const canWrite = useCanWrite();
+  const viewer = canWrite ? {} : { readOnly: true, why: "You can read this workspace but not change it" };
   const people = useKnownPeople();
   const labels = useKnownLabels();
   const pool = useIssuePool();
@@ -343,17 +349,17 @@ export function IssueProps({
 
   return (
     <div className="props">
-      <PropRow label="Status" field="status" items={statusItems} blame={blame("status")}>
+      <PropRow label="Status" field="status" {...viewer} items={statusItems} blame={blame("status")}>
         {status ? <StatusPill status={status} /> : <StatusPill label={issue.status} />}
         <ChevronDown className="i" aria-hidden />
       </PropRow>
 
-      <PropRow label="Priority" field="priority" items={priorityItems} blame={blame("priority")}>
+      <PropRow label="Priority" field="priority" {...viewer} items={priorityItems} blame={blame("priority")}>
         <PriorityDot priority={priority} />
         <span>{priority ? priority.toUpperCase() : <span className="ph">No priority</span>}</span>
       </PropRow>
 
-      <PropRow label="Assignees" field="assignees" items={assigneeItems} blame={blame("assignees")}>
+      <PropRow label="Assignees" field="assignees" {...viewer} items={assigneeItems} blame={blame("assignees")}>
         {issue.assignees.length > 0 ? (
           <>
             <AssigneeCircles assignees={issue.assignees} hollow={false} />
@@ -364,7 +370,7 @@ export function IssueProps({
         )}
       </PropRow>
 
-      <PropRow label="Labels" field="labels" items={labelItems} blame={blame("labels")}>
+      <PropRow label="Labels" field="labels" {...viewer} items={labelItems} blame={blame("labels")}>
         <span className="lbls">
           {issue.labels.map((label) => (
             <Chip key={label} label={label} />
@@ -378,7 +384,7 @@ export function IssueProps({
         </span>
       </PropRow>
 
-      <PropRow label="Epic" field="epic" items={epicItems} blame={blame("epic")}>
+      <PropRow label="Epic" field="epic" {...viewer} items={epicItems} blame={blame("epic")}>
         {issue.epic ? (
           <>
             <TypeBadge type="story" />
@@ -389,7 +395,7 @@ export function IssueProps({
         )}
       </PropRow>
 
-      <PropRow label="Estimate" field="estimate" items={estimateItems} blame={blame("estimate")}>
+      <PropRow label="Estimate" field="estimate" {...viewer} items={estimateItems} blame={blame("estimate")}>
         {issue.estimate !== null ? (
           <span className="mono">{issue.estimate} pt</span>
         ) : (
@@ -397,7 +403,7 @@ export function IssueProps({
         )}
       </PropRow>
 
-      <PropRow label="Due" field="due" items={dueItems} blame={blame("due")}>
+      <PropRow label="Due" field="due" {...viewer} items={dueItems} blame={blame("due")}>
         {due ? (
           <span className={cn("due", due.cls)} style={{ fontSize: 12.5 }}>
             {issue.due} · {due.text}
