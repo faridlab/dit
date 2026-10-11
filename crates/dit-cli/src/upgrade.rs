@@ -139,12 +139,13 @@ fn check_line(current: &str, latest: &str) -> String {
 /// latest release; `Some("0.1.9")` (with or without the `v`) that exact one.
 /// Returns a human line for the caller to print.
 pub fn upgrade(wanted: Option<&str>) -> Result<String, String> {
-    // Something else installed this binary: say so before downloading.
-    if let Some(why) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| managed_elsewhere(&exe))
-    {
-        return Err(why);
+    // Homebrew's binary is never replaced here; the caller hands it to
+    // Homebrew first (`manager`). Reaching this point with one is a bug.
+    if let Some(who) = std::env::current_exe().ok().and_then(|exe| manager(&exe)) {
+        return Err(format!(
+            "this dit is Homebrew's — run 'brew {}'",
+            who.brew_args().join(" ")
+        ));
     }
     let Some(triple) = triple() else {
         return Err(
@@ -203,23 +204,53 @@ pub fn upgrade(wanted: Option<&str>) -> Result<String, String> {
     ))
 }
 
-/// Why this binary is not ours to replace, when something else installed it.
+/// Who updates this binary, when it is not ours to replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Manager {
+    /// It is DIT.app's, from the Homebrew cask: the app, its menu bar and
+    /// this command move together.
+    App,
+    /// A Homebrew formula's.
+    Formula,
+}
+
+impl Manager {
+    /// The `brew` arguments that update it.
+    pub fn brew_args(self) -> &'static [&'static str] {
+        match self {
+            Manager::App => &["upgrade", "--cask", "dit"],
+            Manager::Formula => &["upgrade", "dit"],
+        }
+    }
+}
+
+/// Who manages this binary, when something else installed it.
 /// `current_exe` answers the path it was started by — Homebrew's symlink —
 /// so the real file is looked up before deciding.
-fn managed_elsewhere(exe: &std::path::Path) -> Option<String> {
+pub fn manager(exe: &std::path::Path) -> Option<Manager> {
     let real = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let path = real.to_string_lossy();
     if path.contains(".app/Contents/MacOS/") {
-        return Some(
-            "this dit is part of DIT.app — run 'brew upgrade --cask dit', which updates the app, \
-             its menu bar and this command together"
-                .to_string(),
-        );
+        return Some(Manager::App);
     }
     if path.contains("/Cellar/") || path.contains("/Caskroom/") {
-        return Some("this dit was installed by Homebrew — run 'brew upgrade' instead".to_string());
+        return Some(Manager::Formula);
     }
     None
+}
+
+/// Where Homebrew installs itself: Apple silicon, then Intel Macs. Only
+/// there — never a `brew` that happens to be first on `PATH`.
+const BREWS: [&str; 2] = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"];
+
+/// The first of `candidates` that exists.
+fn brew_in(candidates: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    candidates.iter().find(|p| p.is_file()).cloned()
+}
+
+/// This Mac's Homebrew, if it has one.
+pub fn homebrew() -> Option<std::path::PathBuf> {
+    brew_in(&BREWS.map(std::path::PathBuf::from))
 }
 
 // -- the network shell -------------------------------------------------------
@@ -415,9 +446,10 @@ mod tests {
     // and `current_exe` answers the symlink — so `dit upgrade` replaced
     // Homebrew's link with a loose binary, leaving the app and its menu bar
     // half on the old version and the next `brew upgrade` unable to link.
+    // Such a dit is Homebrew's to update, and `dit upgrade` hands it there.
     #[test]
     #[cfg(unix)]
-    fn a_dit_that_belongs_to_the_app_or_homebrew_is_left_to_them() {
+    fn a_dit_that_belongs_to_the_app_or_homebrew_is_updated_by_homebrew() {
         let tmp = tempfile::tempdir().unwrap();
         let inside = tmp.path().join("DIT.app/Contents/MacOS");
         std::fs::create_dir_all(&inside).unwrap();
@@ -427,23 +459,42 @@ mod tests {
         std::os::unix::fs::symlink(inside.join("dit"), bin.join("dit")).unwrap();
 
         for exe in [inside.join("dit"), bin.join("dit")] {
-            let why = managed_elsewhere(&exe).unwrap_or_default();
-            assert!(
-                why.contains("brew upgrade --cask dit"),
-                "{}: {why:?}",
-                exe.display()
-            );
+            assert_eq!(manager(&exe), Some(Manager::App), "{}", exe.display());
         }
+        assert_eq!(Manager::App.brew_args(), ["upgrade", "--cask", "dit"]);
+
         let cellar = tmp.path().join("Cellar/dit/0.13.0/bin");
         std::fs::create_dir_all(&cellar).unwrap();
         std::fs::write(cellar.join("dit"), "").unwrap();
-        assert!(managed_elsewhere(&cellar.join("dit")).is_some_and(|w| w.contains("brew upgrade")));
+        assert_eq!(manager(&cellar.join("dit")), Some(Manager::Formula));
+        assert_eq!(Manager::Formula.brew_args(), ["upgrade", "dit"]);
 
         // A binary of its own, as scripts/install.sh leaves it, is ours to replace.
         let own = tmp.path().join("cargo-bin");
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("dit"), "").unwrap();
-        assert_eq!(managed_elsewhere(&own.join("dit")), None);
+        assert_eq!(manager(&own.join("dit")), None);
+    }
+
+    #[test]
+    fn homebrew_is_found_where_it_installs_itself_and_nowhere_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let intel = tmp.path().join("usr/local/bin/brew");
+        let silicon = tmp.path().join("opt/homebrew/bin/brew");
+        assert_eq!(brew_in(&[silicon.clone(), intel.clone()]), None);
+        std::fs::create_dir_all(intel.parent().unwrap()).unwrap();
+        std::fs::write(&intel, "").unwrap();
+        assert_eq!(
+            brew_in(&[silicon.clone(), intel.clone()]),
+            Some(intel.clone())
+        );
+        std::fs::create_dir_all(silicon.parent().unwrap()).unwrap();
+        std::fs::write(&silicon, "").unwrap();
+        assert_eq!(
+            brew_in(&[silicon.clone(), intel]),
+            Some(silicon),
+            "Apple silicon first"
+        );
     }
 
     #[test]

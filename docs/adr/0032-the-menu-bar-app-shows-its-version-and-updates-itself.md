@@ -79,3 +79,8 @@ The quit itself was never the problem: `osascript -e 'tell application id
 status go to `~/Library/Logs/DIT/`, the one way a detached process reports back; the
 menu says how it ended if the app is still running when it does.
 
+**Since 0.20.1:** `dit upgrade` on a `dit` that is Homebrew's (DIT.app's, or a
+formula's) no longer stops at "run `brew upgrade --cask dit`" — it runs that
+command itself, from Homebrew's own location, in the open, and answers with
+Homebrew's exit code. It still never replaces Homebrew's file. A pinned
+version (`dit upgrade 0.19.0`) is refused there: Homebrew installs the latest.

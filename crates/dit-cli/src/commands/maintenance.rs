@@ -145,6 +145,37 @@ pub(crate) fn merge_driver(
     ))
 }
 
+/// `dit upgrade` for a dit Homebrew installed: run `brew upgrade` for it,
+/// in the open, and answer with Homebrew's own result.
+fn upgrade_through_homebrew(
+    who: upgrade::Manager,
+    version: Option<&str>,
+) -> Result<ExitCode, DitError> {
+    let args = who.brew_args();
+    let command = format!("brew {}", args.join(" "));
+    if let Some(version) = version {
+        eprintln!(
+            "dit upgrade: Homebrew installs the latest release only, not {version} — run '{command}' for the latest"
+        );
+        return Ok(ExitCode::FAILURE);
+    }
+    let Some(brew) = upgrade::homebrew() else {
+        eprintln!("dit upgrade: this dit is Homebrew's, but Homebrew is not where it installs itself — run '{command}'");
+        return Ok(ExitCode::FAILURE);
+    };
+    let whose = match who {
+        upgrade::Manager::App => "part of DIT.app",
+        upgrade::Manager::Formula => "installed by Homebrew",
+    };
+    eprintln!("dit upgrade: this dit is {whose} — updating through Homebrew ({command})");
+    let status = std::process::Command::new(&brew).args(args).status()?;
+    Ok(match status.code() {
+        Some(0) => ExitCode::SUCCESS,
+        Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        None => ExitCode::FAILURE,
+    })
+}
+
 pub(crate) fn upgrade(version: Option<String>, check: bool) -> Result<ExitCode, DitError> {
     if check {
         return match upgrade::check() {
@@ -157,6 +188,15 @@ pub(crate) fn upgrade(version: Option<String>, check: bool) -> Result<ExitCode, 
                 Ok(ExitCode::from(1))
             }
         };
+    }
+    // Homebrew installed this dit (DIT.app's, or a formula's): Homebrew
+    // updates it, as the menu bar app's Update does (ADR 0032) — replacing
+    // the file here would split the install.
+    if let Some(who) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| upgrade::manager(&exe))
+    {
+        return upgrade_through_homebrew(who, version.as_deref());
     }
     // No workspace needed: this command is about the binary itself.
     // Its failures are download/verify problems, not workspace
