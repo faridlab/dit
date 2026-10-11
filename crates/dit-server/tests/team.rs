@@ -1092,6 +1092,8 @@ async fn only_an_admin_adds_a_workspace_and_only_from_a_forge_address() {
     );
 }
 
+/// Unix-only: it runs `ssh-keygen`, and a team server is a Linux machine.
+#[cfg(unix)]
 #[tokio::test]
 async fn the_server_key_is_an_admins_to_see_and_made_once() {
     let f = fixture();

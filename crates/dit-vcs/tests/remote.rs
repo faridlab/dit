@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use dit_vcs::remote::{ensure_ssh_key, CheckedRemote};
+use dit_vcs::remote::CheckedRemote;
 
 #[test]
 fn a_forge_url_is_accepted_as_written() {
@@ -60,6 +60,7 @@ fn anything_that_could_run_a_command_or_read_the_disk_is_refused() {
 #[cfg(unix)]
 #[test]
 fn the_server_key_is_made_once_and_never_replaced() {
+    use dit_vcs::remote::ensure_ssh_key;
     let home = tempfile::tempdir().unwrap();
     let first = ensure_ssh_key(home.path()).unwrap();
     assert!(first.starts_with("ssh-ed25519 "), "{first}");

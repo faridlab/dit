@@ -259,7 +259,14 @@ mod tests {
         work.commit("first").unwrap();
         let bare = tmp.path().join("remote.git");
         Repo::clone_to_bare(&tmp.path().join("work"), &bare).unwrap();
-        let url = format!("file://{}", bare.display());
+        // A file URL in the form git takes on every platform:
+        // file:///tmp/x, and file:///C:/Users/x on Windows.
+        let path = bare.display().to_string().replace('\\', "/");
+        let url = if path.starts_with('/') {
+            format!("file://{path}")
+        } else {
+            format!("file:///{path}")
+        };
 
         let cloned = clone_allowing(&url, &tmp.path().join("srv/plan"), &["file"]).unwrap();
         assert!(cloned.root().join("README.md").exists());
