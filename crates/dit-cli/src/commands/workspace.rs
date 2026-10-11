@@ -154,6 +154,7 @@ fn serve_hub(
         driver: std::env::current_exe()?,
         live_updates: true,
         folder_chooser: dit_server::system_folder_chooser(),
+        team: None,
     });
     // Background sync for the workspaces this machine switched on
     // (ADR 0036); it stops with the server.

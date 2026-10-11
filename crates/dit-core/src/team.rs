@@ -383,6 +383,16 @@ impl Sessions {
         account
     }
 
+    /// [`Sessions::start`] at the current time.
+    pub fn start_now(&mut self, alias: &str) -> Result<String, DitError> {
+        self.start(alias, OffsetDateTime::now_utc())
+    }
+
+    /// [`Sessions::check`] at the current time.
+    pub fn check_now(&mut self, id: &str, team: &Team) -> Option<Account> {
+        self.check(id, team, OffsetDateTime::now_utc())
+    }
+
     /// Sign out: the id stops working.
     pub fn end(&mut self, id: &str) -> Result<(), DitError> {
         if self.open.remove(&digest(id)).is_some() {

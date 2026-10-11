@@ -1,0 +1,468 @@
+//! A team server's guards (ADR 0037): only its public host, a session
+//! cookie instead of the local token, writes and the live socket only from
+//! its own origin, and sign-in that does not tell an attacker anything.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use dit_core::team::{NewAccount, Role, Team};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const PUBLIC: &str = "https://dit.example.com";
+const HOST: &str = "dit.example.com";
+
+struct Fixture {
+    app: axum::Router,
+    _tmp: tempfile::TempDir,
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config");
+    let root = tmp.path().join("srv");
+    let exe = std::env::current_exe().unwrap();
+    let mut registry = dit_core::Registry::load(&config).unwrap();
+    registry.create("acme", &root, &exe).unwrap();
+    let mut team = Team::load(&config).unwrap();
+    for (alias, role, password) in [
+        ("farid", Role::Admin, "correct horse battery"),
+        ("dina", Role::Member, "dina's own password"),
+    ] {
+        team.add(
+            NewAccount {
+                alias: alias.into(),
+                name: alias.into(),
+                email: format!("{alias}@example.com"),
+                role,
+            },
+            password,
+        )
+        .unwrap();
+    }
+    let gate = dit_server::TeamGate::open(PUBLIC, &config).unwrap();
+    let hub = dit_server::Hub::new(dit_server::HubOptions {
+        token: "local-token".into(),
+        bind_host: "127.0.0.1".into(),
+        me: None,
+        config_dir: config,
+        workspace_root: root,
+        driver: exe,
+        live_updates: false,
+        folder_chooser: None,
+        team: Some(gate),
+    });
+    Fixture {
+        app: dit_server::hub_app(hub),
+        _tmp: tmp,
+    }
+}
+
+#[derive(Default)]
+struct Call<'a> {
+    host: Option<&'a str>,
+    cookie: Option<&'a str>,
+    origin: Option<&'a str>,
+    fetch_site: Option<&'a str>,
+    bearer: Option<&'a str>,
+    body: Option<Value>,
+}
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    c: Call<'_>,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let mut b = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", c.host.unwrap_or(HOST));
+    if let Some(id) = c.cookie {
+        b = b.header("cookie", format!("theme=dark; __Host-dit_session={id}"));
+    }
+    if let Some(origin) = c.origin {
+        b = b.header("origin", origin);
+    }
+    if let Some(site) = c.fetch_site {
+        b = b.header("sec-fetch-site", site);
+    }
+    if let Some(token) = c.bearer {
+        b = b.header("authorization", format!("Bearer {token}"));
+    }
+    let req = match c.body {
+        Some(json) => b
+            .header("content-type", "application/json")
+            .body(Body::from(json.to_string()))
+            .unwrap(),
+        None => b.body(Body::empty()).unwrap(),
+    };
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        headers,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// Sign in and return the session id from the cookie the server set.
+async fn sign_in(app: &axum::Router, alias: &str, password: &str) -> String {
+    let (status, headers, body) = call(
+        app,
+        "POST",
+        "/api/auth/login",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(json!({ "alias": alias, "password": password })),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cookie = headers
+        .get("set-cookie")
+        .expect("a session cookie")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    cookie
+        .strip_prefix("__Host-dit_session=")
+        .and_then(|rest| rest.split(';').next())
+        .expect("the session cookie")
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_team_server_answers_only_to_its_public_host() {
+    let f = fixture();
+    for host in [
+        "localhost:7700",
+        "127.0.0.1:7700",
+        "10.0.0.5",
+        "evil.example",
+    ] {
+        let (status, _, _) = call(
+            &f.app,
+            "GET",
+            "/api/workspaces",
+            Call {
+                host: Some(host),
+                ..Call::default()
+            },
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{host}");
+    }
+    let (status, _, _) = call(&f.app, "GET", "/api/workspaces", Call::default()).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the right host, but nobody signed in"
+    );
+}
+
+#[tokio::test]
+async fn without_a_session_there_is_no_api_and_the_local_token_is_no_way_in() {
+    let f = fixture();
+    for uri in ["/api/workspaces", "/w/acme/api/status", "/api/auth/me"] {
+        let (status, _, _) = call(&f.app, "GET", uri, Call::default()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        let (status, _, _) = call(
+            &f.app,
+            "GET",
+            uri,
+            Call {
+                bearer: Some("local-token"),
+                ..Call::default()
+            },
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{uri} with the local token"
+        );
+    }
+    let (status, _, _) = call(
+        &f.app,
+        "GET",
+        "/w/acme/api/status",
+        Call {
+            cookie: Some("forged"),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn signing_in_sets_a_private_cookie_that_opens_the_api() {
+    let f = fixture();
+    let (status, headers, _) = call(
+        &f.app,
+        "POST",
+        "/api/auth/login",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(json!({ "alias": "dina", "password": "dina's own password" })),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = headers.get("set-cookie").unwrap().to_str().unwrap();
+    for part in [
+        "__Host-dit_session=",
+        "Path=/",
+        "HttpOnly",
+        "Secure",
+        "SameSite=Strict",
+    ] {
+        assert!(cookie.contains(part), "{part} in {cookie}");
+    }
+    assert!(
+        !cookie.contains("Domain="),
+        "a __Host- cookie names no domain"
+    );
+
+    let id = sign_in(&f.app, "dina", "dina's own password").await;
+    let (status, _, me) = call(
+        &f.app,
+        "GET",
+        "/api/auth/me",
+        Call {
+            cookie: Some(&id),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["alias"], "dina");
+    assert_eq!(me["role"], "member");
+    let (status, _, _) = call(
+        &f.app,
+        "GET",
+        "/w/acme/api/status",
+        Call {
+            cookie: Some(&id),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_wrong_password_and_an_unknown_person_look_the_same() {
+    let f = fixture();
+    let attempt = |alias: &'static str, password: &'static str| {
+        let app = f.app.clone();
+        async move {
+            call(
+                &app,
+                "POST",
+                "/api/auth/login",
+                Call {
+                    origin: Some(PUBLIC),
+                    body: Some(json!({ "alias": alias, "password": password })),
+                    ..Call::default()
+                },
+            )
+            .await
+        }
+    };
+    let (wrong, wrong_headers, wrong_body) = attempt("dina", "not her password").await;
+    let (nobody, _, nobody_body) = attempt("ghost", "not her password").await;
+    assert_eq!(wrong, StatusCode::UNAUTHORIZED);
+    assert_eq!(nobody, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong_body, nobody_body);
+    assert!(wrong_headers.get("set-cookie").is_none());
+}
+
+#[tokio::test]
+async fn repeated_failures_hold_an_alias_back_even_from_its_right_password() {
+    let f = fixture();
+    for _ in 0..dit_server::LOGIN_FAILURES_ALLOWED {
+        let (status, _, _) = call(
+            &f.app,
+            "POST",
+            "/api/auth/login",
+            Call {
+                origin: Some(PUBLIC),
+                body: Some(json!({ "alias": "dina", "password": "guess guess guess" })),
+                ..Call::default()
+            },
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, headers, _) = call(
+        &f.app,
+        "POST",
+        "/api/auth/login",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(json!({ "alias": "dina", "password": "dina's own password" })),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(headers.get("retry-after").is_some());
+    // Somebody else is not held back by dina's attacker.
+    sign_in(&f.app, "farid", "correct horse battery").await;
+}
+
+#[tokio::test]
+async fn writes_and_the_live_socket_come_only_from_the_public_origin() {
+    let f = fixture();
+    let id = sign_in(&f.app, "dina", "dina's own password").await;
+    let new_issue = || Some(json!({ "title": "From the browser", "type": "task" }));
+
+    // A page on another site, riding the cookie.
+    let (status, _, _) = call(
+        &f.app,
+        "POST",
+        "/w/acme/api/issues",
+        Call {
+            cookie: Some(&id),
+            origin: Some("https://evil.example"),
+            body: new_issue(),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // No origin information at all is not trusted for a write either.
+    let (status, _, _) = call(
+        &f.app,
+        "POST",
+        "/w/acme/api/issues",
+        Call {
+            cookie: Some(&id),
+            body: new_issue(),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Sign-in itself is a write: a foreign page cannot log a victim in.
+    let (status, _, _) = call(
+        &f.app,
+        "POST",
+        "/api/auth/login",
+        Call {
+            origin: Some("https://evil.example"),
+            body: Some(json!({ "alias": "dina", "password": "dina's own password" })),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The page itself: by Origin, or by Sec-Fetch-Site when Origin is absent.
+    let (status, _, _) = call(
+        &f.app,
+        "POST",
+        "/w/acme/api/issues",
+        Call {
+            cookie: Some(&id),
+            origin: Some(PUBLIC),
+            body: new_issue(),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _, _) = call(
+        &f.app,
+        "POST",
+        "/w/acme/api/issues",
+        Call {
+            cookie: Some(&id),
+            fetch_site: Some("same-origin"),
+            body: new_issue(),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // The live socket carries the cookie too: a foreign page must not open it.
+    let (status, _, _) = call(
+        &f.app,
+        "GET",
+        "/w/acme/api/events",
+        Call {
+            cookie: Some(&id),
+            origin: Some("https://evil.example"),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn signing_out_ends_the_session() {
+    let f = fixture();
+    let id = sign_in(&f.app, "dina", "dina's own password").await;
+    let (status, headers, _) = call(
+        &f.app,
+        "POST",
+        "/api/auth/logout",
+        Call {
+            cookie: Some(&id),
+            origin: Some(PUBLIC),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let cleared = headers.get("set-cookie").unwrap().to_str().unwrap();
+    assert!(cleared.contains("Max-Age=0"), "{cleared}");
+    let (status, _, _) = call(
+        &f.app,
+        "GET",
+        "/api/auth/me",
+        Call {
+            cookie: Some(&id),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[test]
+fn the_public_url_is_https_unless_it_is_this_machine() {
+    let tmp = tempfile::tempdir().unwrap();
+    for bad in [
+        "http://dit.example.com",
+        "dit.example.com",
+        "ftp://x",
+        "https://",
+    ] {
+        assert!(
+            dit_server::TeamGate::open(bad, tmp.path()).is_err(),
+            "{bad}"
+        );
+    }
+    for good in [
+        "https://dit.example.com",
+        "https://dit.example.com:8443/",
+        "http://localhost:7700",
+        "http://127.0.0.1:7700",
+    ] {
+        assert!(
+            dit_server::TeamGate::open(good, tmp.path()).is_ok(),
+            "{good}"
+        );
+    }
+}

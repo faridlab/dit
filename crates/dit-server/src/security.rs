@@ -20,6 +20,9 @@ use crate::state::host_hostname;
 pub struct Guard {
     pub token: String,
     pub allowed_hosts: Vec<String>,
+    /// Team mode (ADR 0037): sessions instead of the token, and one public
+    /// host instead of local names. `None` is a server on this machine.
+    pub team: Option<Arc<crate::team::TeamGate>>,
 }
 
 /// Refuse any request whose `Host` header is not a local name.
@@ -42,6 +45,16 @@ pub async fn require_local_host(
         return forbidden("no Host header");
     };
     let hostname = host_hostname(host);
+    // A team server answers to the one name it is published at — never to
+    // local names or private addresses, which any machine behind the same
+    // proxy or network could use to reach it around the public origin.
+    if let Some(team) = &state.team {
+        return if hostname == team.host() {
+            next.run(req).await
+        } else {
+            forbidden("this server only answers at its public address")
+        };
+    }
     if state.allowed_hosts.contains(&hostname) || is_private_ip(&hostname) {
         next.run(req).await
     } else {
@@ -90,6 +103,9 @@ pub async fn require_token(
     req: Request<Body>,
     next: Next,
 ) -> Response {
+    if let Some(team) = state.team.clone() {
+        return team.authenticate(req, next).await;
+    }
     // Paths outside /api are the UI shell: static files with no workspace
     // data in them, and the very page the token prompt lives on — they
     // cannot be asked to prove a token first.

@@ -38,6 +38,7 @@ fn fixture_with(bind_host: &str, chooser: Option<dit_server::FolderChooser>) -> 
         driver: exe,
         live_updates: false,
         folder_chooser: chooser,
+        team: None,
     });
     Fixture {
         app: dit_server::hub_app(hub),

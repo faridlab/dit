@@ -43,6 +43,7 @@ pub fn app(state: Arc<AppState>) -> Router {
     let guard = Arc::new(crate::security::Guard {
         token: state.token.clone(),
         allowed_hosts: state.allowed_hosts.clone(),
+        team: state.team.clone(),
     });
     Router::new()
         .merge(workspace::router())

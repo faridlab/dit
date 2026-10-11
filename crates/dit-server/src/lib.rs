@@ -19,6 +19,7 @@ pub mod hub;
 pub mod routes;
 pub mod security;
 pub mod state;
+pub mod team;
 
 /// The router `serve` takes, so a caller need not depend on axum itself.
 pub use axum::Router;
@@ -26,6 +27,7 @@ pub use folder_dialog::{system_folder_chooser, FolderChooser};
 pub use hub::{hub_app, Hub, HubOptions};
 pub use routes::app;
 pub use state::AppState;
+pub use team::{Actor, TeamGate, LOGIN_FAILURES_ALLOWED};
 
 /// Bind `host:port` and serve until the process is stopped. `on_bound` runs
 /// once the socket is live, so callers announce (or open a browser) only

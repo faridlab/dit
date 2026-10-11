@@ -44,6 +44,8 @@ pub struct HubOptions {
     /// The system's folder dialog (ADR 0030), when this machine has one.
     /// Used only while the server is bound to this machine.
     pub folder_chooser: Option<FolderChooser>,
+    /// Team mode (ADR 0037): `dit serve`. `None` is `dit ui`.
+    pub team: Option<Arc<crate::team::TeamGate>>,
 }
 
 // The token never appears in a debug dump, not even masked (as AppState).
@@ -85,6 +87,7 @@ impl Hub {
             guard: Arc::new(Guard {
                 token: options.token.clone(),
                 allowed_hosts: allowed,
+                team: options.team.clone(),
             }),
             options,
             open: Mutex::new(BTreeMap::new()),
@@ -158,6 +161,9 @@ pub fn hub_app(hub: Arc<Hub>) -> Router {
         .route("/api/workspaces/choose-folder", post(choose_folder))
         .route("/api/workspaces/{name}", delete(remove_workspace))
         .route("/api/workspaces/{name}/default", post(set_default))
+        .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/logout", post(auth_logout))
+        .route("/api/auth/me", get(crate::team::me))
         .route("/api/{*rest}", any(no_workspace_here))
         .route("/", get(root))
         // `/w/<name>/…` is matched by hand in the fallback, not as a route:
@@ -175,6 +181,20 @@ pub fn hub_app(hub: Arc<Hub>) -> Router {
         ))
         .layer(axum::middleware::from_fn(crate::security::security_headers))
         .with_state(hub)
+}
+
+// ---- signing in (team mode, ADR 0037) ----------------------------------------
+
+async fn auth_login(
+    State(hub): State<Arc<Hub>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<crate::team::LoginDto>,
+) -> Response {
+    crate::team::login(hub.options.team.clone(), headers, body).await
+}
+
+async fn auth_logout(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
+    crate::team::logout(hub.options.team.clone(), req).await
 }
 
 // ---- the list ---------------------------------------------------------------

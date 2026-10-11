@@ -27,6 +27,9 @@ pub struct AppState {
     pub allowed_hosts: Vec<String>,
     /// Fan-out for the WebSocket endpoint.
     events: broadcast::Sender<String>,
+    /// Team mode (ADR 0037), shared with the hub's guard; `None` on a
+    /// server for this machine.
+    pub team: Option<Arc<crate::team::TeamGate>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -49,6 +52,7 @@ impl AppState {
             token: token.to_owned(),
             allowed_hosts: local_host_names(),
             events,
+            team: None,
         })
     }
 
@@ -68,6 +72,7 @@ impl AppState {
             token: token.to_owned(),
             allowed_hosts: allowed,
             events,
+            team: None,
         })
     }
 
@@ -81,6 +86,7 @@ impl AppState {
             token: guard.token.clone(),
             allowed_hosts: guard.allowed_hosts.clone(),
             events,
+            team: guard.team.clone(),
         })
     }
 
