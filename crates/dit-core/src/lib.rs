@@ -36,6 +36,7 @@ pub mod registry;
 mod relations;
 mod releases;
 pub mod sync_loop;
+pub mod team;
 pub mod watch;
 
 pub use code::{
@@ -365,17 +366,7 @@ impl Dit {
     /// no later comment fails on a name that cannot be a file name.
     pub fn set_me(&self, alias: &str) -> Result<(), DitError> {
         let alias = alias.trim();
-        if alias.is_empty() {
-            return Err(DitError::Refuse("an alias is required".into()));
-        }
-        if !alias
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        {
-            return Err(DitError::Refuse(format!(
-                "`{alias}` cannot be an alias — use lowercase letters, digits and dashes"
-            )));
-        }
+        check_alias(alias)?;
         self.repo.set_alias(alias)?;
         Ok(())
     }
@@ -670,6 +661,24 @@ pub(crate) fn ensure_identity(repo: &Repo) -> Result<(), DitError> {
 fn rel_to_root(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path);
     rel.to_string_lossy().replace('\\', "/")
+}
+
+/// The shape of an alias: lowercase letters, digits and dashes — the
+/// comment-file rule, since an alias becomes part of comment file names and
+/// the author of commits. One rule for every place that accepts one.
+pub(crate) fn check_alias(alias: &str) -> Result<(), DitError> {
+    if alias.is_empty() {
+        return Err(DitError::Refuse("an alias is required".into()));
+    }
+    if !alias
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(DitError::Refuse(format!(
+            "`{alias}` cannot be an alias — use lowercase letters, digits and dashes"
+        )));
+    }
+    Ok(())
 }
 
 /// The name the sync takes the write lock under (ADR 0036) — what a busy

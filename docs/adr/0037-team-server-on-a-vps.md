@@ -75,7 +75,7 @@ service); the server's workspaces are clones that sync with the team's forge
 ### 2. People: accounts, invites, roles
 
 - **Accounts live on the server, never in a repository**:
-  `<config>/team/accounts.yaml`, written through `dit-store::atomic`. Each
+  `<config>/team/accounts.json`, written through `dit-store::atomic`. Each
   account has an alias (the same charset as today's aliases, because it becomes
   the commit author and comment file names), a display name, an email used as
   the commit author's email, a role, and a password hash. Passwords are

@@ -32,7 +32,7 @@ check get their failing tests before their code.
 The foundation; nothing user-visible is reachable without it.
 
 1. **Accounts store** — `dit-core/src/team.rs`: load and save
-   `<config>/team/accounts.yaml` through `dit-store::atomic` (mode 0600);
+   `<config>/team/accounts.json` through `dit-store::atomic` (mode 0600);
    alias rules shared with comment file names; Argon2id hashing behind two
    functions (`hash_password`, `verify_password`). `argon2` recorded in
    DESIGN §9 with the reason. Tests: round-trip, wrong password, a file

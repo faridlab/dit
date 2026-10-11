@@ -1,0 +1,355 @@
+//! The people of a team server (ADR 0037): one account per person, with a
+//! role and an Argon2id password hash, in a private file in the server's
+//! config directory. Never in a repository — a repository is shared with
+//! everyone who clones it, and this file is the most sensitive thing DIT
+//! keeps.
+//!
+//! The alias is the person's commit author and comment-file name, so it
+//! follows the same rule as every other alias ([`crate::check_alias`]).
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::Argon2;
+use dit_store::atomic;
+use serde_json::{json, Value};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use crate::{check_alias, DitError};
+
+/// Where the accounts live, inside the config directory.
+pub const ACCOUNTS_FILE: &str = "team/accounts.json";
+
+/// Shorter passwords are refused. Long enough to rule out the guessable,
+/// short enough for a person who has never used a password manager.
+pub const MIN_PASSWORD_CHARS: usize = 10;
+
+/// Longer passwords are refused: hashing cost grows with length, and nobody
+/// types a kilobyte.
+const MAX_PASSWORD_BYTES: usize = 1024;
+
+/// What a person may do on the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Reads everything, writes nothing.
+    Viewer,
+    /// Writes issues, docs and comments; claims and moves cards.
+    Member,
+    /// Also manages people, invites, workspaces and settings.
+    Admin,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Member => "member",
+            Role::Admin => "admin",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Role> {
+        match text {
+            "viewer" => Some(Role::Viewer),
+            "member" => Some(Role::Member),
+            "admin" => Some(Role::Admin),
+            _ => None,
+        }
+    }
+
+    /// May change the workspace.
+    pub fn can_write(self) -> bool {
+        matches!(self, Role::Member | Role::Admin)
+    }
+
+    /// May manage people, invites and workspaces.
+    pub fn can_admin(self) -> bool {
+        self == Role::Admin
+    }
+}
+
+/// One person, as everything outside this module sees them — no hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    pub alias: String,
+    pub name: String,
+    /// The commit author's email.
+    pub email: String,
+    pub role: Role,
+    /// RFC3339, when the account was made.
+    pub created: String,
+}
+
+/// What it takes to make an account; the password is passed beside it.
+#[derive(Debug, Clone)]
+pub struct NewAccount {
+    pub alias: String,
+    pub name: String,
+    pub email: String,
+    pub role: Role,
+}
+
+struct Stored {
+    account: Account,
+    hash: String,
+}
+
+/// The accounts of one server.
+pub struct Team {
+    file: PathBuf,
+    stored: Vec<Stored>,
+}
+
+// The hashes stay out of debug output, whoever prints a `Team`.
+impl std::fmt::Debug for Team {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Team")
+            .field("file", &self.file)
+            .field("accounts", &self.accounts())
+            .finish()
+    }
+}
+
+impl Team {
+    /// Read the accounts under `config_dir`; a missing file is a server
+    /// with nobody on it yet. A file other users can read is refused: the
+    /// hashes in it are worth stealing.
+    pub fn load(config_dir: &Path) -> Result<Team, DitError> {
+        let file = config_dir.join(ACCOUNTS_FILE);
+        let mut team = Team {
+            file: file.clone(),
+            stored: Vec::new(),
+        };
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(team),
+            Err(e) => return Err(e.into()),
+        };
+        refuse_if_readable_by_others(&file)?;
+        let bad = |why: &str| DitError::Refuse(format!("{}: {why}", file.display()));
+        let root: Value = serde_json::from_str(&text).map_err(|e| bad(&e.to_string()))?;
+        let items = root["accounts"]
+            .as_array()
+            .ok_or_else(|| bad("expected an `accounts` list"))?;
+        for item in items {
+            let field = |key: &str| {
+                item[key]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| bad(&format!("an account without `{key}`")))
+            };
+            let role = field("role")?;
+            team.stored.push(Stored {
+                account: Account {
+                    alias: field("alias")?,
+                    name: field("name")?,
+                    email: field("email")?,
+                    role: Role::parse(&role)
+                        .ok_or_else(|| bad(&format!("unknown role `{role}`")))?,
+                    created: field("created")?,
+                },
+                hash: field("hash")?,
+            });
+        }
+        Ok(team)
+    }
+
+    /// Every account, in the order they were made.
+    pub fn accounts(&self) -> Vec<&Account> {
+        self.stored.iter().map(|s| &s.account).collect()
+    }
+
+    pub fn get(&self, alias: &str) -> Option<&Account> {
+        self.find(alias).map(|s| &s.account)
+    }
+
+    /// The account `alias` when `password` is its password. An unknown alias
+    /// costs the same hashing work as a known one, so timing does not say
+    /// which aliases exist.
+    pub fn verify(&self, alias: &str, password: &str) -> Option<&Account> {
+        let Some(stored) = self.find(alias) else {
+            let _ = verify_hash(dummy_hash(), password);
+            return None;
+        };
+        verify_hash(&stored.hash, password).then_some(&stored.account)
+    }
+
+    /// Make an account and save the file.
+    pub fn add(&mut self, new: NewAccount, password: &str) -> Result<&Account, DitError> {
+        check_alias(&new.alias)?;
+        if self.find(&new.alias).is_some() {
+            return Err(DitError::Refuse(format!(
+                "`{}` is taken — pick another alias",
+                new.alias
+            )));
+        }
+        let hash = hash_password(password)?;
+        let created = OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .map_err(|e| DitError::Refuse(e.to_string()))?;
+        self.stored.push(Stored {
+            account: Account {
+                alias: new.alias,
+                name: new.name,
+                email: new.email,
+                role: new.role,
+                created,
+            },
+            hash,
+        });
+        if let Err(e) = self.save() {
+            self.stored.pop();
+            return Err(e);
+        }
+        Ok(&self.stored[self.stored.len() - 1].account)
+    }
+
+    /// Change a person's role. The last admin cannot be demoted.
+    pub fn set_role(&mut self, alias: &str, role: Role) -> Result<(), DitError> {
+        let current = self.require(alias)?.account.role;
+        if current == Role::Admin && role != Role::Admin {
+            self.refuse_if_last_admin()?;
+        }
+        if let Some(stored) = self.find_mut(alias) {
+            stored.account.role = role;
+        }
+        self.save()
+    }
+
+    /// Replace a person's password.
+    pub fn set_password(&mut self, alias: &str, password: &str) -> Result<(), DitError> {
+        self.require(alias)?;
+        let hash = hash_password(password)?;
+        if let Some(stored) = self.find_mut(alias) {
+            stored.hash = hash;
+        }
+        self.save()
+    }
+
+    /// Take a person off the server. Their commits keep their name; the last
+    /// admin cannot be removed.
+    pub fn remove(&mut self, alias: &str) -> Result<(), DitError> {
+        if self.require(alias)?.account.role == Role::Admin {
+            self.refuse_if_last_admin()?;
+        }
+        self.stored.retain(|s| s.account.alias != alias);
+        self.save()
+    }
+
+    fn find(&self, alias: &str) -> Option<&Stored> {
+        self.stored.iter().find(|s| s.account.alias == alias)
+    }
+
+    fn find_mut(&mut self, alias: &str) -> Option<&mut Stored> {
+        self.stored.iter_mut().find(|s| s.account.alias == alias)
+    }
+
+    fn require(&self, alias: &str) -> Result<&Stored, DitError> {
+        self.find(alias)
+            .ok_or_else(|| DitError::Missing(format!("person `{alias}`")))
+    }
+
+    fn refuse_if_last_admin(&self) -> Result<(), DitError> {
+        let admins = self
+            .stored
+            .iter()
+            .filter(|s| s.account.role == Role::Admin)
+            .count();
+        if admins <= 1 {
+            return Err(DitError::Refuse(
+                "this is the last admin — make someone else an admin first".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn save(&self) -> Result<(), DitError> {
+        let accounts: Vec<Value> = self
+            .stored
+            .iter()
+            .map(|s| {
+                json!({
+                    "alias": s.account.alias,
+                    "name": s.account.name,
+                    "email": s.account.email,
+                    "role": s.account.role.as_str(),
+                    "created": s.account.created,
+                    "hash": s.hash,
+                })
+            })
+            .collect();
+        let doc = json!({
+            "_": "DIT team server accounts (ADR 0037). Never commit this file; keep it private (chmod 600).",
+            "accounts": accounts,
+        });
+        let text =
+            serde_json::to_string_pretty(&doc).map_err(|e| DitError::Refuse(e.to_string()))?;
+        atomic::write_private(&self.file, &(text + "\n"))?;
+        Ok(())
+    }
+}
+
+fn check_password(password: &str) -> Result<(), DitError> {
+    if password.chars().count() < MIN_PASSWORD_CHARS {
+        return Err(DitError::Refuse(format!(
+            "a password needs at least {MIN_PASSWORD_CHARS} characters"
+        )));
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return Err(DitError::Refuse("that password is too long".to_owned()));
+    }
+    Ok(())
+}
+
+/// Argon2id with the crate's default parameters and a fresh 16-byte salt
+/// from the OS, as a PHC string (`$argon2id$v=19$…`).
+fn hash_password(password: &str) -> Result<String, DitError> {
+    check_password(password)?;
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).map_err(|e| DitError::Io(std::io::Error::other(e.to_string())))?;
+    let salt = SaltString::encode_b64(&salt).map_err(|e| DitError::Refuse(e.to_string()))?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|hash| hash.to_string())
+        .map_err(|e| DitError::Refuse(e.to_string()))
+}
+
+fn verify_hash(hash: &str, password: &str) -> bool {
+    if password.len() > MAX_PASSWORD_BYTES {
+        return false;
+    }
+    PasswordHash::new(hash)
+        .map(|parsed| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &parsed)
+                .is_ok()
+        })
+        .unwrap_or(false)
+}
+
+/// A hash no password matches, verified against for unknown aliases.
+fn dummy_hash() -> &'static str {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| hash_password("no account has this password").unwrap_or_default())
+}
+
+#[cfg(unix)]
+fn refuse_if_readable_by_others(file: &Path) -> Result<(), DitError> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(file)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        return Err(DitError::Refuse(format!(
+            "{} can be read by other users of this machine — run `chmod 600 {}`",
+            file.display(),
+            file.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn refuse_if_readable_by_others(_file: &Path) -> Result<(), DitError> {
+    Ok(())
+}
