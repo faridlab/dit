@@ -124,6 +124,11 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          # Static builds for servers whose glibc is older than the gnu
+          # builds need (2.39) — Ubuntu 22.04, Debian 12 — and for Alpine
+          # (ADR 0037). Built in Alpine, where musl is the native libc.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, musl: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, musl: true }
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: macos-latest, target: x86_64-apple-darwin }
     runs-on: ${{ matrix.os }}
@@ -139,7 +144,15 @@ jobs:
       - run: cargo install wasm-pack --locked
       - run: wasm-pack build crates/dit-wasm --target web --out-name dit_wasm --no-pack --out-dir ../../apps/web/src/editor/wasm
       - run: npm ci --prefix apps/web && npm run build --prefix apps/web
-      - run: cargo build --release --locked --features embed-ui -p dit-cli --target ${{ matrix.target }}
+      - if: ${{ !matrix.musl }}
+        run: cargo build --release --locked --features embed-ui -p dit-cli --target ${{ matrix.target }}
+      # The web UI above was built on the runner; the binary embedding it is
+      # built in Alpine, and lands in this checkout's target/ like the others.
+      - if: ${{ matrix.musl }}
+        run: >-
+          docker run --rm -v "$PWD":/src -w /src rust:1-alpine sh -c
+          'apk add --no-cache musl-dev g++ make perl git &&
+          cargo build --release --locked --features embed-ui -p dit-cli --target ${{ matrix.target }}'
       - run: tar -czf dit-${{ matrix.target }}.tar.gz -C target/${{ matrix.target }}/release dit
       # `dit upgrade` refuses any release without this digest — the first
       # release to carry one is the first built after this step landed.
