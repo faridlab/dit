@@ -35,6 +35,7 @@ pub mod morse;
 pub mod registry;
 mod relations;
 mod releases;
+pub mod sync_loop;
 pub mod watch;
 
 pub use code::{
@@ -109,6 +110,7 @@ pub use morse::{
     SyncOutcome, SEND_KEY_PREFIX,
 };
 pub use registry::{config_dir, default_workspace_root, Registry, WorkspaceEntry};
+pub use sync_loop::{SyncLoop, SyncState};
 // Delivery reports what a run did, so the shapes it reports come through
 // the facade rather than making every caller depend on the adapter.
 pub use activity::{ActivitySummary, CategoryCounts};

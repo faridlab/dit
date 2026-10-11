@@ -1,0 +1,244 @@
+//! The background sync loop (ADR 0036): one per workspace a machine has
+//! switched on, run by the server's supervisor or by `dit sync --watch`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dit_core::{Dit, Registry, SyncLoop, SyncState};
+use dit_vcs::Repo;
+
+use crate::{issue_with, sync_opts, two_machines, workspace};
+
+/// Poll the loop about as the supervisor does, until `want` matches a state
+/// it reports or `within` runs out. Returns every state seen.
+fn poll_until(
+    sync: &mut SyncLoop,
+    within: Duration,
+    want: impl Fn(&SyncState) -> bool,
+) -> Vec<SyncState> {
+    let deadline = Instant::now() + within;
+    let mut seen = Vec::new();
+    while Instant::now() < deadline {
+        if let Some(state) = sync.poll() {
+            let done = want(&state);
+            seen.push(state);
+            if done {
+                return seen;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("no matching state within {within:?}; saw {seen:?}");
+}
+
+#[test]
+fn a_loop_pulls_what_another_machine_pushed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    issue_with(&mut mac, "API endpoint", Default::default());
+    mac.sync(sync_opts()).unwrap();
+
+    let mut sync = SyncLoop::new(&tmp.path().join("pc"), Duration::from_millis(200));
+    poll_until(&mut sync, Duration::from_secs(10), |s| {
+        matches!(s, SyncState::Synced { pulled: 1, .. })
+    });
+    let pc = Dit::open(&tmp.path().join("pc")).unwrap();
+    assert_eq!(pc.count("", None).unwrap(), 1, "the index caught up too");
+}
+
+#[test]
+fn a_local_commit_goes_out_soon_without_waiting_a_full_interval() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_mac, _pc) = two_machines(tmp.path());
+    let pc_dir = tmp.path().join("pc");
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_secs(600));
+    // The first poll syncs at once; the next one is ten minutes away.
+    poll_until(&mut sync, Duration::from_secs(10), |s| {
+        matches!(s, SyncState::Synced { .. })
+    });
+
+    // An AI session commits on this machine…
+    let mut session = Dit::open(&pc_dir).unwrap();
+    issue_with(&mut session, "UI page", Default::default());
+    // …and it is pushed within seconds, not ten minutes.
+    poll_until(&mut sync, Duration::from_secs(10), |s| {
+        matches!(s, SyncState::Synced { pushed: 1, .. })
+    });
+}
+
+#[test]
+fn a_loop_says_what_holds_it_up_and_keeps_going() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    issue_with(&mut mac, "API endpoint", Default::default());
+    mac.sync(sync_opts()).unwrap();
+    let pc_dir = tmp.path().join("pc");
+    std::fs::write(pc_dir.join("notes.tmp"), "scratch\n").unwrap();
+
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_millis(200));
+    poll_until(
+        &mut sync,
+        Duration::from_secs(10),
+        |s| matches!(s, SyncState::Dirty(files) if files.contains("notes.tmp")),
+    );
+    // Once the stray file is gone, the same loop syncs.
+    std::fs::remove_file(pc_dir.join("notes.tmp")).unwrap();
+    poll_until(&mut sync, Duration::from_secs(10), |s| {
+        matches!(s, SyncState::Synced { pulled: 1, .. })
+    });
+}
+
+#[test]
+fn a_loop_in_a_workspace_without_a_remote_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    drop(workspace(tmp.path()));
+    let mut sync = SyncLoop::new(tmp.path(), Duration::from_millis(200));
+    poll_until(&mut sync, Duration::from_secs(5), |s| {
+        matches!(s, SyncState::NoRemote)
+    });
+}
+
+#[test]
+fn a_loop_stamps_what_dit_wait_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_mac, _pc) = two_machines(tmp.path());
+    let pc_dir = tmp.path().join("pc");
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_millis(200));
+    poll_until(&mut sync, Duration::from_secs(10), |s| {
+        matches!(s, SyncState::Synced { .. })
+    });
+
+    let stamp: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(pc_dir.join(".dit-cache/sync.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stamp["pid"].as_u64(), Some(u64::from(std::process::id())));
+    assert!(stamp["at"].as_u64().is_some(), "{stamp}");
+    assert_eq!(stamp["state"].as_str(), Some("synced"), "{stamp}");
+}
+
+/// A conflict left mid-rebase is a person's to resolve: the loop reports it
+/// and does not touch the repository. Unix-only — the failing driver is
+/// `/usr/bin/false`.
+#[cfg(unix)]
+#[test]
+fn a_loop_leaves_a_conflict_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    let id = issue_with(&mut mac, "API endpoint", Default::default());
+    mac.sync(sync_opts()).unwrap();
+    pc.sync(sync_opts()).unwrap();
+    for dir in ["mac", "pc"] {
+        Repo::open(&tmp.path().join(dir))
+            .unwrap()
+            .configure_merge_driver("/usr/bin/false %O %A %B")
+            .unwrap();
+    }
+    let status = |s: &str| dit_core::FieldPatch {
+        status: Some(s.into()),
+        ..Default::default()
+    };
+    let mut tx = mac.transaction("farid-mac").unwrap();
+    tx.set_fields(&id, status("in_progress")).unwrap();
+    tx.commit("update").unwrap();
+    mac.sync(sync_opts()).unwrap();
+    let mut tx = pc.transaction("farid-pc").unwrap();
+    tx.set_fields(&id, status("cancelled")).unwrap();
+    tx.commit("update").unwrap();
+    assert!(!pc.sync(sync_opts()).unwrap().needs_human.is_empty());
+    drop(pc);
+
+    let pc_dir = tmp.path().join("pc");
+    let repo = Repo::open(&pc_dir).unwrap();
+    let mid_rebase = repo.head().unwrap();
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_millis(200));
+    poll_until(
+        &mut sync,
+        Duration::from_secs(5),
+        |s| matches!(s, SyncState::NeedsHuman(paths) if paths.len() == 1),
+    );
+    assert!(
+        repo.rebase_in_progress(),
+        "the loop must not abort the rebase"
+    );
+    assert_eq!(repo.head().unwrap(), mid_rebase);
+}
+
+#[test]
+fn the_supervisor_syncs_only_the_workspaces_switched_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    let bare = tmp.path().join("remote.git");
+    let other = tmp.path().join("pc-off");
+    Repo::clone(&bare, &other)
+        .unwrap()
+        .set_identity("DIT Test", "dit@test.local")
+        .unwrap();
+    let off_before = Repo::open(&other).unwrap().head().unwrap();
+
+    let config = tmp.path().join("config");
+    let mut registry = Registry::load(&config).unwrap();
+    registry
+        .add(Some("on"), &tmp.path().join("pc"), false)
+        .unwrap();
+    registry.add(Some("off"), &other, false).unwrap();
+    registry.set_sync("on", Some(1)).unwrap();
+
+    issue_with(&mut mac, "API endpoint", Default::default());
+    mac.sync(sync_opts()).unwrap();
+    let pushed = Repo::open(&tmp.path().join("mac")).unwrap().head().unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let supervisor = dit_core::sync_loop::supervise(config, Arc::clone(&stop)).unwrap();
+    let on = Repo::open(&tmp.path().join("pc")).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while on.head().unwrap() != pushed && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    stop.store(true, Ordering::Relaxed);
+    supervisor.join().unwrap();
+
+    assert_eq!(on.head().unwrap(), pushed, "the switched-on clone pulled");
+    assert_eq!(
+        Repo::open(&other).unwrap().head().unwrap(),
+        off_before,
+        "a clone with sync off is left alone"
+    );
+}
+
+#[test]
+fn doctor_reports_a_background_sync_that_is_stuck() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    issue_with(&mut mac, "API endpoint", Default::default());
+    mac.sync(sync_opts()).unwrap();
+    let pc_dir = tmp.path().join("pc");
+    let sync_line = |dir: &std::path::Path| {
+        Dit::open(dir)
+            .unwrap()
+            .doctor()
+            .into_iter()
+            .find(|d| d.code == "sync")
+    };
+    assert!(
+        sync_line(&pc_dir).is_none(),
+        "nothing to say before any sync"
+    );
+
+    std::fs::write(pc_dir.join("notes.tmp"), "scratch\n").unwrap();
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_millis(200));
+    poll_until(&mut sync, Duration::from_secs(10), |s| {
+        matches!(s, SyncState::Dirty(_))
+    });
+    let stuck = sync_line(&pc_dir).unwrap();
+    assert_eq!(stuck.level, dit_core::DiagnosticLevel::Warn, "{stuck:?}");
+    assert!(stuck.message.contains("notes.tmp"), "{stuck:?}");
+
+    std::fs::remove_file(pc_dir.join("notes.tmp")).unwrap();
+    poll_until(&mut sync, Duration::from_secs(10), |s| {
+        matches!(s, SyncState::Synced { .. })
+    });
+    let fine = sync_line(&pc_dir).unwrap();
+    assert_eq!(fine.level, dit_core::DiagnosticLevel::Ok, "{fine:?}");
+}

@@ -338,6 +338,11 @@ impl Dit {
                 "workflow.yaml and config.yaml parse",
             ));
         }
+        // The last background sync (ADR 0036): a loop held up by a stray
+        // file or a conflict keeps both machines apart without a sound.
+        if let Some(line) = crate::sync_loop::last_sync(&self.store.layout().cache_dir()) {
+            out.push(line);
+        }
         // The agent guide is generated, so a workspace can silently drift a
         // version behind the binary reading it (ADR 0021).
         let guide = self.repo.root().join(AGENT_DOC_PATH);

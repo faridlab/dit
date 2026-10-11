@@ -6,10 +6,10 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use dit_model::{Gate, IssueId, StoredFieldEvent};
-use dit_store::atomic;
-use dit_vcs::{SyncOptions, SyncReport, VcsError};
+use dit_vcs::{ConflictInfo, SyncReport};
 
 use crate::coordination::ReadyIssue;
+use crate::sync_loop::{sync_once, SyncState};
 use crate::{Dit, DitError};
 
 /// Above this many commits, arrivals are counted rather than listed: a
@@ -292,95 +292,42 @@ impl Dit {
         })
     }
 
-    /// One sync on behalf of a waiter. Returns the report when it stopped on
-    /// a conflict; every other way a sync can come up short — offline, a
-    /// stray file, a writer mid-commit — is a tick to report, not a reason
-    /// to stop waiting.
+    /// One sync on behalf of a waiter. Returns the report when a rebase
+    /// stopped on a conflict; every other way a sync can come up short —
+    /// offline, a stray file, a writer mid-commit — is a tick to report, not
+    /// a reason to stop waiting.
     fn wait_tick(
         &mut self,
         opts: &WaitOptions,
         on_tick: &mut dyn FnMut(&WaitTick),
     ) -> Result<Option<SyncReport>, DitError> {
-        if !self.repo.has_remote(&opts.remote) {
-            return Ok(None);
+        match sync_once(self, &opts.remote, &opts.branch, opts.every)? {
+            SyncState::NoRemote => {}
+            SyncState::Synced { pulled, pushed } => {
+                on_tick(&WaitTick::Synced { pulled, pushed });
+            }
+            SyncState::NeedsHuman(paths) => {
+                return Ok(Some(SyncReport {
+                    needs_human: paths
+                        .into_iter()
+                        .map(|path| ConflictInfo {
+                            path,
+                            detail: "both sides changed this file; conflict markers are in place"
+                                .to_owned(),
+                        })
+                        .collect(),
+                    ..SyncReport::default()
+                }));
+            }
+            state => on_tick(&WaitTick::Deferred(state.detail())),
         }
-        let stamp = self.store.layout().cache_dir().join(SYNC_STAMP);
-        if someone_else_syncs(&stamp, opts.every) {
-            on_tick(&WaitTick::Deferred(
-                "another process is syncing this workspace".to_owned(),
-            ));
-            return Ok(None);
-        }
-        let result = self.sync(SyncOptions {
-            remote: opts.remote.clone(),
-            branch: opts.branch.clone(),
-            ..SyncOptions::default()
-        });
-        stamp_sync(&stamp);
-        match result {
-            Ok(report) if !report.needs_human.is_empty() => Ok(Some(report)),
-            Ok(report) => {
-                on_tick(&WaitTick::Synced {
-                    pulled: report.pulled,
-                    pushed: report.pushed,
-                });
-                Ok(None)
-            }
-            Err(DitError::Busy { held_by }) => {
-                on_tick(&WaitTick::Deferred(format!("busy: {held_by}")));
-                Ok(None)
-            }
-            Err(DitError::Vcs(VcsError::DirtyWorktree(files))) => {
-                on_tick(&WaitTick::Deferred(format!(
-                    "the working tree has uncommitted changes ({files}) — commit or remove them \
-                     so this machine can sync"
-                )));
-                Ok(None)
-            }
-            Err(DitError::Vcs(e @ VcsError::Git { .. })) => {
-                on_tick(&WaitTick::Deferred(format!("offline or unreachable: {e}")));
-                Ok(None)
-            }
-            Err(e) => Err(e),
-        }
+        Ok(None)
     }
 }
 
 /// How often a waiter looks at the local HEAD between syncs — what another
 /// session on this machine committed shows up within this.
 const LOCAL_POLL: Duration = Duration::from_secs(1);
-
-/// The cache file a syncing process stamps, so others on the machine leave
-/// the syncing to it (ADR 0036). Disposable, like everything in the cache.
-const SYNC_STAMP: &str = "sync.json";
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
-/// Another live process stamped a sync within two of our intervals.
-fn someone_else_syncs(stamp: &std::path::Path, every: Duration) -> bool {
-    let Ok(text) = std::fs::read_to_string(stamp) else {
-        return false;
-    };
-    let Ok(stamp) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return false;
-    };
-    let (Some(pid), Some(at)) = (stamp["pid"].as_u64(), stamp["at"].as_u64()) else {
-        return false;
-    };
-    let window = (every * 2).as_secs().max(1);
-    pid != u64::from(std::process::id()) && at.saturating_add(window) >= now_secs()
-}
-
-fn stamp_sync(path: &std::path::Path) {
-    // `{"pid": …, "at": seconds since the epoch}`. Best effort: without the
-    // stamp, a second waiter syncs as well — slower, never wrong.
-    let stamp = serde_json::json!({ "pid": std::process::id(), "at": now_secs() });
-    let _ = atomic::write(path, &stamp.to_string());
-}
 
 /// What a waiter waits for.
 #[derive(Debug, Clone, PartialEq)]

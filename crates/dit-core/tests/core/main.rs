@@ -32,6 +32,7 @@ mod maintenance;
 mod morse;
 mod relations;
 mod releases;
+mod sync_loop;
 mod workspace;
 
 /// A repo-local identity so commits never depend on the machine's global
