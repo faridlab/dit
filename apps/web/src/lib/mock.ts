@@ -930,6 +930,23 @@ export function installMockApi(): void {
         next_before_seq: events.length === limit ? (events[events.length - 1]?.seq ?? null) : null,
       });
     }
+    // The mock has no other session and no live frames: nothing ever arrives.
+    if (path === "/api/arrivals" && method === "GET") {
+      const head = "9f8e7d6c5b4a3f2e1d0c";
+      return jsonResponse({
+        since: url.searchParams.get("since") ?? head,
+        head,
+        commits: 0,
+        reset: false,
+        truncated: false,
+        created: [],
+        finished: [],
+        claims: [],
+        changes: [],
+        comments: [],
+        now_ready: [],
+      });
+    }
     if (path === "/api/activity/summary" && method === "GET") {
       const all = mockEvents();
       const maxSeq = all.length > 0 ? (all[0]?.seq ?? 0) : 0;

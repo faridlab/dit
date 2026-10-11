@@ -13,6 +13,7 @@ export type NumberingPolicy = "local" | "on-merge";
 
 import type { ActivityEventDto as WireActivityEventDto } from "./schema/ActivityEventDto";
 import type { ActivityPageDto as WireActivityPageDto } from "./schema/ActivityPageDto";
+import type { ArrivalsDto as WireArrivalsDto } from "./schema/ArrivalsDto";
 import type { ActivitySummaryDto as WireActivitySummaryDto } from "./schema/ActivitySummaryDto";
 import type { BoardColumnDto as WireBoardColumnDto } from "./schema/BoardColumnDto";
 import type { CategoryCountsDto as WireCategoryCountsDto } from "./schema/CategoryCountsDto";
@@ -208,6 +209,8 @@ export type NewIssueInput = NewIssueDto;
 // server, never stored (invariant 5).
 export type ActivityEventDto = WireActivityEventDto;
 export type ActivityPageDto = WireActivityPageDto;
+// What other sessions changed since a HEAD (ADR 0036), for notifications.
+export type ArrivalsDto = WireArrivalsDto;
 export type ActivitySummaryDto = WireActivitySummaryDto;
 export type CategoryCountsDto = WireCategoryCountsDto;
 export type ChangeSummaryDto = WireChangeSummaryDto;

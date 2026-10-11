@@ -7,7 +7,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Maximize2, Moon, PanelRight, Sun } from "lucide-react";
+import { Bell, BellOff, Maximize2, Moon, PanelRight, Sun } from "lucide-react";
 import { toast } from "sonner";
 import { useIssues, usePutSettings, useSettings, useStatus } from "../lib/queries";
 import type { Layout, NumberingPolicy } from "../lib/types";
@@ -16,6 +16,7 @@ import { ErrorBox, Loading } from "../components/states";
 import { Btn, SectionHeading } from "../components/chrome";
 import { useTheme, type ThemePreference } from "../lib/theme";
 import { useViewOptions, type OpenAs } from "../lib/viewopts";
+import { useNotifyPreference } from "../lib/notify";
 
 interface Option<T extends string> {
   value: T;
@@ -158,6 +159,43 @@ function AliasField({
         ))}
       </datalist>
     </div>
+  );
+}
+
+/** "Notify me": a system notification when another session or machine
+ *  finishes an issue, makes one ready, or comments — while this tab is not
+ *  the one being looked at (ADR 0036). Per browser and per workspace. */
+function NotifySection() {
+  const notify = useNotifyPreference();
+  const denied = notify.permission === "denied";
+  const unsupported = notify.permission === "unsupported";
+  return (
+    <section className="sset" id="s-notify">
+      <SectionHeading>Notifications</SectionHeading>
+      <p>
+        Tell me when another session or machine finishes an issue, makes one ready to pick, or
+        comments — while this tab is in the background. The choice lives in this browser only.
+      </p>
+      <div style={{ display: "flex", gap: 8 }}>
+        <Btn
+          primary={notify.enabled}
+          aria-pressed={notify.enabled}
+          disabled={denied || unsupported}
+          onClick={() => void notify.enable()}
+        >
+          <Bell className="i" aria-hidden />
+          Notify me
+        </Btn>
+        <Btn primary={!notify.enabled} aria-pressed={!notify.enabled} onClick={notify.disable}>
+          <BellOff className="i" aria-hidden />
+          Off
+        </Btn>
+      </div>
+      {denied ? (
+        <p>This browser blocked notifications for DIT. Allow them in its site settings, then come back.</p>
+      ) : null}
+      {unsupported ? <p>This browser cannot show notifications.</p> : null}
+    </section>
   );
 }
 
@@ -307,6 +345,8 @@ export function SettingsView() {
           </div>
         </div>
       </section>
+
+      <NotifySection />
 
       <section className="sset" id="s-people">
         <SectionHeading>People &amp; attribution</SectionHeading>

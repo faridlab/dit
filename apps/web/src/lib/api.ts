@@ -17,6 +17,7 @@ import type {
   DocTemplateDto,
   DocEntryDto,
   ActivityPageDto,
+  ArrivalsDto,
   ActivitySummaryDto,
   FieldEventDto,
   FieldPatch,
@@ -436,6 +437,12 @@ export function getActivity(params: { beforeSeq?: number | null; limit?: number 
   if (params.limit !== undefined) qs.set("limit", String(params.limit));
   const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
   return request<ActivityPageDto>(`/api/activity${suffix}`);
+}
+
+/** What other sessions changed since `since`, the HEAD the page last
+ *  rendered (ADR 0036). `reset` means start again from the returned head. */
+export function getArrivals(since: string): Promise<ArrivalsDto> {
+  return request<ArrivalsDto>(`/api/arrivals?since=${encodeURIComponent(since)}`);
 }
 
 /** The board then, the board now, and the difference. `seq` is a position in

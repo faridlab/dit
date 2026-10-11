@@ -8,6 +8,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Code, Columns3, PanelRight, Settings, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { useLiveEvents } from "../lib/events";
+import { useArrivalNotices } from "../lib/notify";
 import { useDocTabs } from "../lib/doctabs";
 import { invalidateWorkspaceData, useIssue, useStatus, useWorkspaces } from "../lib/queries";
 import { parseHash, peekHost, peekOf, replaceRoute, useNavigate, useRoute, withPeek, type Route } from "../lib/router";
@@ -292,14 +293,18 @@ function CodeShell() {
 
 function WorkspaceShell() {
   const queryClient = useQueryClient();
-  // The watcher saw a new commit: everything it can have changed goes stale.
-  const conn = useLiveEvents(() => {
-    invalidateWorkspaceData(queryClient);
-  });
-
   const route = useRoute();
   const navigate = useNavigate();
   const status = useStatus();
+  // What another session or machine finished, told while this tab is hidden
+  // (ADR 0036) — only when this browser asked for it in Settings.
+  const noticeArrivals = useArrivalNotices(status.data?.head, (id) => navigate({ name: "issue", id }));
+  // The watcher saw a new commit: everything it can have changed goes stale.
+  const conn = useLiveEvents(() => {
+    invalidateWorkspaceData(queryClient);
+    noticeArrivals();
+  });
+
   const theme = useTheme();
   const options = useViewOptions();
   const [paletteOpen, setPaletteOpen] = useState(false);
