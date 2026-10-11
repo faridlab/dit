@@ -546,3 +546,125 @@ fn the_code_map_is_drawn_one_folder_at_a_time_and_one_file_in_focus() {
     let uses: Vec<&str> = page.uses.iter().map(|u| u.path.as_str()).collect();
     assert_eq!(uses, ["src/crud/hooks.ts", "src/pages/View.tsx"]);
 }
+
+/// On a team server (ADR 0037) the repository's own config cannot point the
+/// server at another checkout on its disk: `repos:` is content anyone with
+/// push access writes, and a linked path would let the code map read
+/// whatever git repository the server happens to hold.
+#[test]
+fn a_confined_workspace_reads_no_linked_checkout_from_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tmp.path().join("server-secret");
+    std::fs::create_dir_all(other.join("src")).unwrap();
+    std::fs::write(
+        other.join("src/secret.ts"),
+        "export const KEY = \"hunter2\";\n",
+    )
+    .unwrap();
+    let other_repo = Repo::init(&other).unwrap();
+    other_repo.set_identity("Ops", "ops@test.local").unwrap();
+    other_repo.add(".").unwrap();
+    other_repo.commit("not the team's").unwrap();
+
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    drop(workspace(&ws));
+    std::fs::create_dir_all(ws.join(".dit")).unwrap();
+    std::fs::write(
+        ws.join(".dit/config.yaml"),
+        format!(
+            "schema_version: 1\nlayout: root\nnumbering: local\nrepos:\n  - {{ name: other, remote: \"{}\" }}\ncode:\n  - {{ id: other, repo: other }}\n",
+            other.display()
+        ),
+    )
+    .unwrap();
+    let repo = Repo::open(&ws).unwrap();
+    repo.add(".").unwrap();
+    repo.commit("point at another checkout").unwrap();
+
+    // On a person's own machine, a linked checkout is the point.
+    let mut open = Dit::open(&ws).unwrap();
+    let report = open.refresh_code().unwrap();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert!(open
+        .code_overview("other", "")
+        .unwrap()
+        .units
+        .iter()
+        .any(|u| u.files > 0));
+
+    let mut confined = Dit::open(&ws).unwrap();
+    confined.confine().unwrap();
+    let report = confined.refresh_code().unwrap();
+    assert!(
+        report.problems.iter().any(|p| p.contains("team server")),
+        "{:?}",
+        report.problems
+    );
+    let read = confined.code_overview("other", "");
+    assert!(
+        read.map(|o| o.units.iter().all(|u| u.files == 0))
+            .unwrap_or(true),
+        "the confined workspace read the other checkout"
+    );
+}
+
+/// The same for a Morse spec: a confined workspace neither reads a linked
+/// checkout's document nor keeps what an unconfined reindex stored from it.
+#[test]
+fn a_confined_workspace_reads_no_spec_from_a_linked_checkout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tmp.path().join("service");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        other.join("openapi.yaml"),
+        "openapi: 3.0.0\ninfo: { title: Internal, version: \"1\" }\npaths:\n  /secrets:\n    get: { operationId: listSecrets }\n",
+    )
+    .unwrap();
+    let other_repo = Repo::init(&other).unwrap();
+    other_repo.set_identity("Ops", "ops@test.local").unwrap();
+    other_repo.add(".").unwrap();
+    other_repo.commit("a service's document").unwrap();
+
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    drop(workspace(&ws));
+    std::fs::create_dir_all(ws.join(".dit")).unwrap();
+    std::fs::write(
+        ws.join(".dit/config.yaml"),
+        format!(
+            "schema_version: 1\nlayout: root\nnumbering: local\nrepos:\n  - {{ name: service, remote: \"{}\" }}\nspecs:\n  - {{ id: svc, repo: service, path: openapi.yaml }}\n",
+            other.display()
+        ),
+    )
+    .unwrap();
+    let repo = Repo::open(&ws).unwrap();
+    repo.add(".").unwrap();
+    repo.commit("link a spec").unwrap();
+
+    let mut open = Dit::open(&ws).unwrap();
+    open.reindex(dit_core::ReindexMode::All).unwrap();
+    let spec = open.morse_report().unwrap().specs.remove(0);
+    assert_eq!(
+        spec.operations.len(),
+        1,
+        "unconfined, the linked spec is read"
+    );
+
+    let mut confined = Dit::open(&ws).unwrap();
+    confined.confine().unwrap();
+    let spec = confined.morse_report().unwrap().specs.remove(0);
+    assert!(spec.operations.is_empty(), "{spec:?}");
+    assert!(
+        spec.problem
+            .as_deref()
+            .is_some_and(|p| p.contains("team server")),
+        "{spec:?}"
+    );
+
+    // A full reindex — what a team server's sync loop runs after a pull —
+    // stays confined.
+    confined.reindex(dit_core::ReindexMode::All).unwrap();
+    let spec = confined.morse_report().unwrap().specs.remove(0);
+    assert!(spec.operations.is_empty(), "{spec:?}");
+}

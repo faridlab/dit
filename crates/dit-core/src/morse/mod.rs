@@ -537,6 +537,9 @@ impl Dit {
         let Some(name) = name else {
             return Ok(SpecRepo::Here(&self.repo));
         };
+        if self.confined {
+            return Err(format!("`repo: {name}`: {}", crate::code::CONFINED_LINKED));
+        }
         let Some(link) = self.config.repos.iter().find(|r| r.name == name) else {
             return Err(format!(
                 "`repo: {name}` is not one of the linked repos — add it under `repos:` first"

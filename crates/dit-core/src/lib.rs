@@ -163,6 +163,10 @@ pub struct Dit {
     /// Opened as a code map of a repository that is not a workspace: there
     /// are no issues to read and nothing may be written.
     code_only: bool,
+    /// Served by a team server (ADR 0037): the workspace's own content is
+    /// all it reads — a linked checkout named in `repos:` is never opened
+    /// from this machine's disk.
+    confined: bool,
 }
 
 impl std::fmt::Debug for Dit {
@@ -190,6 +194,7 @@ impl Dit {
             config: Config::default(),
             schema_problem: None,
             code_only: false,
+            confined: false,
         };
         dit.reload_schema();
         // Self-heal the cache before the first read: a version bump drops it,
@@ -276,6 +281,7 @@ impl Dit {
             config,
             schema_problem: None,
             code_only: true,
+            confined: false,
         })
     }
 

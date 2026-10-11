@@ -306,7 +306,34 @@ fn search_terms(text: &str) -> Vec<String> {
 }
 const EXTRACTOR_KEY: &str = "code-extractor";
 
+/// Why a confined workspace leaves a linked checkout alone (ADR 0037).
+pub(crate) const CONFINED_LINKED: &str = "a team server reads only the workspace itself — \
+    map a linked checkout on a developer's machine";
+
 impl Dit {
+    /// Serve this workspace from a team server (ADR 0037): from now on it
+    /// reads only its own repository. `repos:` in `.dit/config.yaml` is
+    /// content anyone with push access writes, so a linked checkout it names
+    /// is never opened from this machine's disk — for the code map or for a
+    /// Morse spec — and whatever an unconfined run indexed from one is
+    /// dropped now, so nothing stale can be read either.
+    pub fn confine(&mut self) -> Result<(), DitError> {
+        self.confined = true;
+        let linked: Vec<String> = self
+            .config
+            .code
+            .iter()
+            .filter(|r| r.repo.is_some())
+            .map(|r| r.id.clone())
+            .collect();
+        for id in linked {
+            self.index.remove_code_root(&id)?;
+        }
+        // The spec catalogue is rebuilt the confined way: a linked spec
+        // stays listed, with the reason it is not read, and nothing of it.
+        self.refresh_morse_specs()
+    }
+
     /// Bring the code map up to HEAD for every registered root. Parses only
     /// files whose blob changed; resolution runs over every stored import,
     /// so an import written before its target existed resolves when it lands.
@@ -327,6 +354,12 @@ impl Dit {
             }
         }
         for root in &roots {
+            if self.confined && root.repo.is_some() {
+                report
+                    .problems
+                    .push(format!("code root `{}`: {CONFINED_LINKED}", root.id));
+                continue;
+            }
             if let Err(problem) = self.refresh_root(root, &mut report) {
                 report
                     .problems
