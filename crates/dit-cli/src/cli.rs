@@ -102,6 +102,26 @@ pub(crate) enum Command {
         #[arg(long, hide = true)]
         stop_with_parent: bool,
     },
+    /// Run a team server (ADR 0037): one team's DIT at a public URL, behind a
+    /// reverse proxy that terminates TLS. People sign in with an alias and a
+    /// password; every change is a commit in their name. `--init` prints a
+    /// one-time link for making the first admin.
+    Serve {
+        /// Where people open DIT, e.g. https://dit.example.com — https, or
+        /// http://localhost while trying it out.
+        #[arg(long)]
+        public_url: String,
+        /// The folder the server keeps its workspaces in.
+        #[arg(long, default_value = "/var/lib/dit")]
+        root: std::path::PathBuf,
+        /// The local port the reverse proxy forwards to (bound on 127.0.0.1).
+        #[arg(long, default_value_t = 7700)]
+        port: u16,
+        /// Print a link, valid for an hour, that makes the first admin. Only
+        /// on a server with nobody on it yet.
+        #[arg(long)]
+        init: bool,
+    },
     /// Register this binary as the repository's merge driver.
     InstallDriver,
     /// Upgrade this binary to the latest release, or an exact one

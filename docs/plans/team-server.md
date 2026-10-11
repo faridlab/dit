@@ -27,7 +27,7 @@ commits that each state one reason. Security paths are test-first
 (CLAUDE.md): the `Host` check, the session, the CSRF check and the role
 check get their failing tests before their code.
 
-### Phase 1 — people, sessions and attribution (`dit-core`, `dit-server`)
+### Phase 1 — people, sessions and attribution (`dit-core`, `dit-server`) — done 2026-10-11
 
 The foundation; nothing user-visible is reachable without it.
 
@@ -52,7 +52,9 @@ The foundation; nothing user-visible is reachable without it.
    `member`, people and workspace administration demand `admin`. A test
    walks every write route with a `viewer` session and expects 403.
 5. **`dit serve`** — `dit-cli`: `--public-url`, `--root`, `--port`,
-   `--init` (prints a one-time setup link, valid one hour).
+   `--init` (prints a one-time setup link, valid one hour, at
+   `<public-url>/#/setup/<token>`; the server side, `POST /api/auth/setup`,
+   is built — the page it opens is Phase 2).
 
 ### Phase 2 — the pages people see (`apps/web`, `dit-server`)
 

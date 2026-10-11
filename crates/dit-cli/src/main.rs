@@ -85,6 +85,12 @@ fn run(cli: Cli) -> Result<ExitCode, DitError> {
             all,
             stop_with_parent,
         } => workspace::ui(host, port, all, stop_with_parent, explicit.as_deref()),
+        Command::Serve {
+            public_url,
+            root,
+            port,
+            init,
+        } => workspace::serve(&public_url, &root, port, init),
         Command::InstallDriver => maintenance::install_driver(),
         Command::Upgrade { version, check } => maintenance::upgrade(version, check),
         Command::Templates { cmd } => issues::templates(cmd),

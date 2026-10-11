@@ -1089,3 +1089,117 @@ fn sync_watch_pulls_what_another_machine_pushed_until_stopped() {
         stdout(&out)
     );
 }
+
+#[test]
+fn serve_refuses_a_public_url_that_would_carry_passwords_in_the_clear() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("srv");
+    let out = dit(
+        tmp.path(),
+        &[
+            "serve",
+            "--public-url",
+            "http://dit.example.com",
+            "--root",
+            root.to_str().unwrap(),
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("https"), "{}", stderr(&out));
+}
+
+/// A free local port, released for the server to take.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// One raw HTTP/1.1 GET against a local port; the status line.
+fn status_line(port: u16, path: &str, host: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response.lines().next().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn serve_init_prints_a_setup_link_and_answers_only_signed_in_people() {
+    use std::io::BufRead;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("srv");
+    let port = free_port();
+    let public = format!("http://localhost:{port}");
+    let mut server = command(tmp.path())
+        .args([
+            "serve",
+            "--public-url",
+            &public,
+            "--root",
+            root.to_str().unwrap(),
+            "--port",
+            &port.to_string(),
+            "--init",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(server.stdout.take().unwrap()).lines();
+    let setup = lines.next().unwrap().unwrap();
+    let listening = lines.next().unwrap().unwrap();
+
+    assert!(setup.contains(&format!("{public}/#/setup/")), "{setup}");
+    let token = setup.rsplit('/').next().unwrap();
+    assert_eq!(token.len(), 64, "{setup}");
+    assert!(listening.contains("published at"), "{listening}");
+    let host = format!("localhost:{port}");
+    assert!(status_line(port, "/api/auth/me", &host).contains("401"));
+    assert!(
+        status_line(port, "/api/auth/me", &format!("127.0.0.1:{port}")).contains("403"),
+        "only the public host is answered"
+    );
+    server.kill().unwrap();
+    let _ = server.wait();
+}
+
+#[test]
+fn serve_without_people_or_init_says_nobody_can_sign_in() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("srv");
+    let port = free_port();
+    let mut server = command(tmp.path())
+        .args([
+            "serve",
+            "--public-url",
+            &format!("http://localhost:{port}"),
+            "--root",
+            root.to_str().unwrap(),
+            "--port",
+            &port.to_string(),
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The warning is printed before the server announces itself; wait for
+    // the announcement rather than for a guess at how long start-up takes.
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(server.stdout.take().unwrap()));
+    let listening = lines.next().unwrap().unwrap();
+    assert!(listening.contains("published at"), "{listening}");
+    server.kill().unwrap();
+    let out = server.wait_with_output().unwrap();
+    assert!(
+        stderr(&out).contains("nobody can sign in yet"),
+        "{}",
+        stderr(&out)
+    );
+}

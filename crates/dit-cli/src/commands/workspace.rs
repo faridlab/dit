@@ -156,24 +156,78 @@ fn serve_hub(
         folder_chooser: dit_server::system_folder_chooser(),
         team: None,
     });
-    // Background sync for the workspaces this machine switched on
-    // (ADR 0036); it stops with the server.
+    with_background_sync(config, || {
+        serve_ui(
+            dit_server::hub_app(hub),
+            host,
+            display_host,
+            port,
+            path,
+            &token,
+        )
+    })
+}
+
+/// Run `serve` with background sync (ADR 0036) for the workspaces this
+/// machine switched on; the sync stops with the server.
+fn with_background_sync(
+    config: &std::path::Path,
+    serve: impl FnOnce() -> Result<ExitCode, DitError>,
+) -> Result<ExitCode, DitError> {
     let stop_sync = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let supervisor =
         dit_core::sync_loop::supervise(config.to_path_buf(), std::sync::Arc::clone(&stop_sync));
-    let served = serve_ui(
-        dit_server::hub_app(hub),
-        host,
-        display_host,
-        port,
-        path,
-        &token,
-    );
+    let served = serve();
     stop_sync.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Ok(supervisor) = supervisor {
         let _ = supervisor.join();
     }
     served
+}
+
+/// `dit serve` (ADR 0037): every workspace under `root`, for the people in
+/// this machine's team accounts, at `public_url` behind a reverse proxy.
+pub(crate) fn serve(
+    public_url: &str,
+    root: &std::path::Path,
+    port: u16,
+    init: bool,
+) -> Result<ExitCode, DitError> {
+    let config = dit_core::config_dir().ok_or_else(|| {
+        DitError::Refuse("there is no home folder to keep the server's people in".into())
+    })?;
+    let gate = dit_server::TeamGate::open(public_url, &config).map_err(DitError::Refuse)?;
+    std::fs::create_dir_all(root).map_err(|e| {
+        DitError::Refuse(format!(
+            "cannot use {} for workspaces ({e}) — create it for this user, or pass --root",
+            root.display()
+        ))
+    })?;
+    let public = public_url.trim_end_matches('/').to_owned();
+    if init {
+        let token = gate.issue_setup_token().map_err(DitError::Refuse)?;
+        println!("make the first admin within the hour: {public}/#/setup/{token}");
+    } else if dit_core::team::Team::load(&config)?.accounts().is_empty() {
+        eprintln!("dit: nobody can sign in yet — start once with --init to make the first admin");
+    }
+    let hub = dit_server::Hub::new(dit_server::HubOptions {
+        // Team mode never accepts it; the hub still wants one.
+        token: dit_core::generate_token()?,
+        bind_host: "127.0.0.1".into(),
+        me: None,
+        config_dir: config.clone(),
+        workspace_root: root.to_path_buf(),
+        driver: std::env::current_exe()?,
+        live_updates: true,
+        // A server never opens a window on its own screen (ADR 0030).
+        folder_chooser: None,
+        team: Some(gate),
+    });
+    with_background_sync(&config, || {
+        run_server(dit_server::hub_app(hub), "127.0.0.1", port, move || {
+            println!("DIT team server on 127.0.0.1:{port}, published at {public}");
+        })
+    })
 }
 
 /// `dit ui --stop-with-parent`: set once, read when serving starts.
@@ -190,6 +244,21 @@ fn serve_ui(
 ) -> Result<ExitCode, DitError> {
     let url = format!("http://{display_host}:{port}{path}#token={token}");
     let base = format!("http://{display_host}:{port}{path}");
+    run_server(app, host, port, move || {
+        println!("DIT listening on {base}");
+        println!("open: {url}");
+        open_browser(&url);
+    })
+}
+
+/// Bind, call `on_ready`, and serve until stopped — gracefully, so a write
+/// in flight finishes its commit.
+fn run_server(
+    app: dit_server::Router,
+    host: &str,
+    port: u16,
+    on_ready: impl FnOnce() + Send + 'static,
+) -> Result<ExitCode, DitError> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
@@ -197,11 +266,7 @@ fn serve_ui(
             app,
             host.to_owned(),
             port,
-            move || {
-                println!("DIT listening on {base}");
-                println!("open: {url}");
-                open_browser(&url);
-            },
+            on_ready,
             async {
                 if STOP_WITH_PARENT.load(std::sync::atomic::Ordering::Relaxed) {
                     tokio::select! {
