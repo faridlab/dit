@@ -913,3 +913,89 @@ fn ai_init_in_a_code_repository_points_it_at_the_workspace() {
         stderr(&flags)
     );
 }
+
+#[test]
+fn wait_returns_at_once_when_something_is_ready_and_names_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(dit(tmp.path(), &["init"]).status.success());
+    let new = dit(tmp.path(), &["--me", "farid", "issue", "new", "Login page"]);
+    assert!(new.status.success(), "{}", stderr(&new));
+
+    let out = dit(
+        tmp.path(),
+        &["--me", "farid", "wait", "ready", "--timeout", "10"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("ready:"), "{}", stdout(&out));
+    assert!(stdout(&out).contains("Login page"), "{}", stdout(&out));
+}
+
+#[test]
+fn wait_on_an_issue_wakes_when_another_session_finishes_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(dit(tmp.path(), &["init"]).status.success());
+    assert!(dit(
+        tmp.path(),
+        &["--me", "farid", "issue", "new", "API endpoint"]
+    )
+    .status
+    .success());
+
+    // The waiting session, as an agent would run it in the background.
+    let waiter = command(tmp.path())
+        .args(["--me", "farid-pc", "wait", "#1", "--timeout", "30"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    for status in ["in_progress", "done"] {
+        let set = dit(
+            tmp.path(),
+            &[
+                "--me",
+                "farid-mac",
+                "issue",
+                "set",
+                "#1",
+                &format!("status={status}"),
+            ],
+        );
+        assert!(set.status.success(), "{}", stderr(&set));
+    }
+
+    let out = waiter.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("API endpoint — done by farid-mac"), "{text}");
+    assert!(text.contains("is done"), "{text}");
+}
+
+#[test]
+fn wait_exit_codes_tell_refused_from_timed_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(dit(tmp.path(), &["init"]).status.success());
+    assert!(dit(
+        tmp.path(),
+        &["--me", "farid", "issue", "new", "API endpoint"]
+    )
+    .status
+    .success());
+
+    let refused = dit(tmp.path(), &["wait", "#1", "--status", "shipped-to-mars"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+
+    let unknown = dit(tmp.path(), &["wait", "#99"]);
+    assert_eq!(unknown.status.code(), Some(2), "{}", stderr(&unknown));
+
+    let timed_out = dit(
+        tmp.path(),
+        &["wait", "ready", "--lane", "nobody", "--timeout", "1"],
+    );
+    assert_eq!(timed_out.status.code(), Some(4), "{}", stderr(&timed_out));
+    assert!(
+        stdout(&timed_out).contains("timed out"),
+        "{}",
+        stdout(&timed_out)
+    );
+}

@@ -94,7 +94,7 @@ finish, never a corrupt file.
 |  | `dit issue comment <ref> <text>` | Add a comment. |
 |  | `dit list [DQL]` | List issues matching a query; no query = all. |
 |  | `dit board` | The board: one column per workflow status. |
-| **Coordination** | `dit ready`, `dit claim`, `dit inbox` | What a lane can start, exclusive intent on an issue, and the threads waiting on a lane. |
+| **Coordination** | `dit ready`, `dit claim`, `dit inbox`, `dit wait` | What a lane can start, exclusive intent on an issue, the threads waiting on a lane, and blocking until one of those holds — another machine's work included. |
 |  | `dit flow [name]` | Orchestration flows: issues sharing a name, as stages. |
 | **Documents** | `dit docs templates` | The kinds of document — BRD, PRD, SRS, FSD, business flow, TSD, data model, API contract, ADR, test plan, release notes. |
 |  | `dit docs new <kind> <title>` | Make a page from a template, placed in its stage folder. |

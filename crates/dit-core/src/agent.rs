@@ -364,7 +364,9 @@ attributed to you. Then work this loop:
    `[alias stale]` when their claim has expired and the work is takable again. That one
    command answers "who is doing what, and what is waiting on whom", without asking.
 2. **Take something nobody holds.** `dit ready --lane <your-lane>` narrows it to what is
-   pickable right now. Empty output means wait, not look harder.
+   pickable right now. Empty output means wait, not look harder: run
+   `dit wait ready --lane <your-lane>` in the background instead of polling. It syncs, returns
+   when something is pickable, and prints what other sessions finished on the way.
 3. **Claim it before the first edit.** `dit claim <issue>`, `--renew` if the session runs
    long, `--release` when you stop. Never edit an issue another session holds.
 4. **Join the orchestration.** `dit issue set <issue> flows=<flow>` when it is not a
@@ -499,6 +501,9 @@ flow falls back to computed stages and the screen says which document and line t
 - `dit ready --lane <lane>` answers "what can I start" — and names what is held for proof.
 - `dit flow show <flow>` answers "who is doing what, and what waits on whom".
 - `dit inbox --lane <lane>` lists the threads waiting on you.
+- `dit wait ready|inbox|<issue>` blocks until that holds, syncing on the way, then prints what
+  other sessions changed meanwhile and what became ready. Exit 4 means it timed out; 1 means a
+  sync needs a human. Give each session its own `DIT_ME`, or it cannot tell its writes from theirs.
 - `dit issue show <#n>` after `dit issue new` confirms the issue is indexed. `dit reindex`
   names any file it could not read, with the reason — a skipped file is a committed issue no
   command can find, so fix it rather than create a second one.

@@ -171,6 +171,32 @@ pub(crate) enum Command {
         #[arg(long)]
         lane: Option<String>,
     },
+    /// Wait until something holds, syncing on the way (ADR 0036): `ready`
+    /// (something is pickable), `inbox` (a thread waits on the lane), or an
+    /// issue reaching a status — the terminal one unless `--status`. Returns
+    /// at once when it already holds, then prints what other actors changed
+    /// while it waited. Exit 0 met, 1 a sync needs a human, 2 refused,
+    /// 3 busy, 4 timed out. Run it in the background instead of polling.
+    Wait {
+        /// `ready`, `inbox`, or an issue (`#N`, a short ref, an id).
+        target: String,
+        /// For `ready` and `inbox`: only this lane.
+        #[arg(long)]
+        lane: Option<String>,
+        /// For an issue: this status or later, instead of the terminal one.
+        #[arg(long)]
+        status: Option<String>,
+        /// Give up after this many seconds.
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Seconds between syncs.
+        #[arg(long, default_value_t = 15)]
+        every: u64,
+        #[arg(long, default_value = "origin")]
+        remote: String,
+        #[arg(long, default_value = "main")]
+        branch: String,
+    },
     /// The orchestration flows (ADR 0019): list them, or show one as a
     /// stage-by-stage text tree. Membership is `dit issue set flows=...`.
     Flow {

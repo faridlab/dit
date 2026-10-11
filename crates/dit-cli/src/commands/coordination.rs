@@ -2,7 +2,9 @@
 
 use std::process::ExitCode;
 
-use dit_core::{ClaimOptions, DitError, LaneSpec};
+use dit_core::{
+    Arrivals, ClaimOptions, DitError, LaneSpec, WaitFor, WaitOptions, WaitOutcome, WaitTick,
+};
 
 use super::{me_for, open, resolve};
 use crate::cli::WorkflowCmd;
@@ -235,4 +237,232 @@ pub(crate) fn inbox(lane: Option<String>) -> Result<ExitCode, DitError> {
         println!("  thread: {excerpt}");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What `dit wait` was asked for, as parsed.
+pub(crate) struct WaitArgs {
+    pub target: String,
+    pub lane: Option<String>,
+    pub status: Option<String>,
+    pub timeout: Option<u64>,
+    pub every: u64,
+    pub remote: String,
+    pub branch: String,
+}
+
+pub(crate) fn wait(args: WaitArgs, explicit: Option<&str>) -> Result<ExitCode, DitError> {
+    let mut dit = open()?;
+    let me = me_for(&dit, explicit);
+    let what = match args.target.as_str() {
+        "ready" => WaitFor::Ready {
+            lane: args.lane.clone(),
+        },
+        "inbox" => WaitFor::Inbox {
+            lane: args.lane.clone(),
+        },
+        reference => match resolve(&dit, reference) {
+            Ok(id) => WaitFor::Issue {
+                id,
+                status: args.status.clone(),
+            },
+            Err(e @ (DitError::Refuse(_) | DitError::Ambiguous { .. })) => {
+                eprintln!("dit: {e}");
+                return Ok(ExitCode::from(2));
+            }
+            Err(e) => return Err(e),
+        },
+    };
+    let opts = WaitOptions {
+        every: std::time::Duration::from_secs(args.every.max(1)),
+        timeout: args.timeout.map(std::time::Duration::from_secs),
+        me: Some(me),
+        remote: args.remote,
+        branch: args.branch,
+    };
+    eprintln!("dit: waiting for {}", describe(&dit, &what));
+    // One line per change of state, not one per tick: a waiter left running
+    // for an hour offline should say so once.
+    let mut last_deferred: Option<String> = None;
+    let mut on_tick = |tick: &WaitTick| match tick {
+        WaitTick::Synced { pulled, pushed } => {
+            last_deferred = None;
+            if *pulled > 0 || *pushed > 0 {
+                eprintln!("dit: synced — pulled {pulled}, pushed {pushed}");
+            }
+        }
+        WaitTick::Deferred(why) => {
+            if last_deferred.as_deref() != Some(why.as_str()) {
+                eprintln!("dit: not synced: {why}");
+                last_deferred = Some(why.clone());
+            }
+        }
+    };
+    let outcome = match dit.wait(&what, &opts, &mut on_tick) {
+        Ok(outcome) => outcome,
+        Err(DitError::Refuse(why)) => {
+            eprintln!("dit: {why}");
+            return Ok(ExitCode::from(2));
+        }
+        Err(e) => return Err(e),
+    };
+    match outcome {
+        WaitOutcome::Met { arrivals } => {
+            print_arrivals(&arrivals);
+            print_met(&dit, &what)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        WaitOutcome::NeedsHuman { report, arrivals } => {
+            print_arrivals(&arrivals);
+            for c in &report.needs_human {
+                println!("needs a human: {} — {}", c.path.display(), c.detail);
+            }
+            Ok(ExitCode::from(1))
+        }
+        WaitOutcome::TimedOut { arrivals } => {
+            print_arrivals(&arrivals);
+            println!("timed out — still waiting for {}", describe(&dit, &what));
+            Ok(ExitCode::from(4))
+        }
+    }
+}
+
+/// `#N (SHORT)` when the issue has a number — both, because two machines
+/// offline can mint the same number (ADR 0007) — else the short ref alone.
+fn handle(id: &dit_core::IssueId, number: Option<u32>) -> String {
+    let short = id.short_ref();
+    match number {
+        Some(n) => format!("#{n} ({})", short.as_str()),
+        None => short.as_str().to_owned(),
+    }
+}
+
+fn describe(dit: &dit_core::Dit, what: &WaitFor) -> String {
+    let lane = |lane: &Option<String>| {
+        lane.as_deref()
+            .map(|l| format!(" in lane {l}"))
+            .unwrap_or_default()
+    };
+    match what {
+        WaitFor::Ready { lane: l } => format!("an issue ready to pick{}", lane(l)),
+        WaitFor::Inbox { lane: l } => format!("a thread waiting on you{}", lane(l)),
+        WaitFor::Issue { id, status } => {
+            let number = dit
+                .get(id.as_str())
+                .ok()
+                .flatten()
+                .and_then(|i| i.issue.number);
+            let target = status.as_deref().unwrap_or("its terminal status");
+            format!("{} to reach {target}", handle(id, number))
+        }
+    }
+}
+
+fn print_arrivals(arrivals: &Arrivals) {
+    if arrivals.truncated {
+        println!(
+            "{} commits arrived — too many to list; `dit list` shows where things stand",
+            arrivals.commits
+        );
+        return;
+    }
+    let by = |author: &str| format!("by {author}");
+    for c in &arrivals.finished {
+        println!(
+            "{} {} — {} {}",
+            handle(&c.issue, c.number),
+            c.title,
+            c.new_value.as_deref().unwrap_or(""),
+            by(&c.author)
+        );
+    }
+    for c in &arrivals.created {
+        println!(
+            "{} {} — new, {}",
+            handle(&c.issue, c.number),
+            c.title,
+            by(&c.author)
+        );
+    }
+    for c in &arrivals.claims {
+        let what = match c.new_value.as_deref() {
+            Some(who) if !who.is_empty() => format!("claimed by {who}"),
+            _ => format!("released {}", by(&c.author)),
+        };
+        println!("{} {} — {what}", handle(&c.issue, c.number), c.title);
+    }
+    for c in &arrivals.changes {
+        println!(
+            "{} {} — {}: {} → {} {}",
+            handle(&c.issue, c.number),
+            c.title,
+            c.field,
+            c.old_value.as_deref().unwrap_or("(none)"),
+            c.new_value.as_deref().unwrap_or("(none)"),
+            by(&c.author)
+        );
+    }
+    for c in &arrivals.comments {
+        let first: String = c
+            .body
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .chars()
+            .take(72)
+            .collect();
+        println!(
+            "{} {} — comment {}: {first}",
+            handle(&c.issue, c.number),
+            c.title,
+            by(&c.author)
+        );
+    }
+    if !arrivals.now_ready.is_empty() {
+        println!("ready now:");
+        for r in &arrivals.now_ready {
+            let issue = &r.issue.issue;
+            println!("  {} {}", handle(&issue.id, issue.number), issue.title);
+        }
+    }
+}
+
+/// The condition that was met, in the words of the command that answers it.
+fn print_met(dit: &dit_core::Dit, what: &WaitFor) -> Result<(), DitError> {
+    match what {
+        WaitFor::Ready { lane } => {
+            println!("ready:");
+            for hit in dit.ready(lane.as_deref(), None)? {
+                let issue = &hit.issue.issue;
+                println!(
+                    "  {} {} ({})",
+                    handle(&issue.id, issue.number),
+                    issue.title,
+                    issue.lane.as_deref().unwrap_or("unlaned")
+                );
+            }
+        }
+        WaitFor::Inbox { lane } => {
+            println!("waiting on you:");
+            for item in dit.inbox(lane.as_deref())? {
+                let issue = &item.issue.issue;
+                println!(
+                    "  {} {} — last {}",
+                    handle(&issue.id, issue.number),
+                    issue.title,
+                    item.last_author
+                );
+            }
+        }
+        WaitFor::Issue { id, .. } => {
+            if let Some(indexed) = dit.get(id.as_str())? {
+                println!(
+                    "{} {} is {}",
+                    handle(id, indexed.issue.number),
+                    indexed.issue.title,
+                    indexed.issue.status
+                );
+            }
+        }
+    }
+    Ok(())
 }
