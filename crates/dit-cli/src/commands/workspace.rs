@@ -363,7 +363,7 @@ pub(crate) fn workspace(cmd: WorkspaceCmd) -> Result<ExitCode, DitError> {
             OnOff::On => {
                 registry.set_sync(&name, Some(every))?;
                 println!(
-                    "{name} syncs every {every}s while dit ui or the menu bar app runs on this machine"
+                    "{name} syncs every {every}s while dit ui, dit serve or the menu bar app runs on this machine"
                 );
             }
             OnOff::Off => {

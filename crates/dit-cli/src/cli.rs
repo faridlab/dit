@@ -500,8 +500,8 @@ pub(crate) enum WorkspaceCmd {
     Remove { name: String },
     /// Make a workspace the default — what `dit ui` opens first.
     Use { name: String },
-    /// Sync a workspace in the background while `dit ui` (or the menu bar
-    /// app) runs on this machine, or stop (ADR 0036). A setting of this
+    /// Sync a workspace in the background while `dit ui`, `dit serve` or the
+    /// menu bar app runs on this machine, or stop (ADR 0036). A setting of this
     /// machine, never of the repository.
     Sync {
         name: String,
