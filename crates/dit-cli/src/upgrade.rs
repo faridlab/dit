@@ -35,13 +35,29 @@ const USER_AGENT: &str = concat!(
 );
 
 /// The release triple this binary was built for, or `None` where no prebuilt
-/// release exists (Windows: CI does not publish one).
+/// release exists (Windows: CI does not publish one). A static musl build
+/// upgrades to the musl build: it is installed where the glibc one would not
+/// start (ADR 0037).
 pub fn triple() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
-        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
-        ("linux", "aarch64") => Some("aarch64-unknown-linux-gnu"),
-        ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
+    let env = if cfg!(target_env = "musl") {
+        "musl"
+    } else if cfg!(target_env = "gnu") {
+        "gnu"
+    } else {
+        ""
+    };
+    triple_for(std::env::consts::OS, std::env::consts::ARCH, env)
+}
+
+/// [`triple`] for a given OS, architecture and C library.
+fn triple_for(os: &str, arch: &str, env: &str) -> Option<&'static str> {
+    match (os, arch, env) {
+        ("macos", "aarch64", _) => Some("aarch64-apple-darwin"),
+        ("macos", "x86_64", _) => Some("x86_64-apple-darwin"),
+        ("linux", "aarch64", "musl") => Some("aarch64-unknown-linux-musl"),
+        ("linux", "x86_64", "musl") => Some("x86_64-unknown-linux-musl"),
+        ("linux", "aarch64", _) => Some("aarch64-unknown-linux-gnu"),
+        ("linux", "x86_64", _) => Some("x86_64-unknown-linux-gnu"),
         _ => None,
     }
 }
@@ -428,6 +444,29 @@ mod tests {
         std::fs::create_dir_all(&own).unwrap();
         std::fs::write(own.join("dit"), "").unwrap();
         assert_eq!(managed_elsewhere(&own.join("dit")), None);
+    }
+
+    #[test]
+    fn an_upgrade_keeps_the_build_it_was_installed_as() {
+        // A static musl binary on a server with an older glibc must upgrade
+        // to the musl build — the glibc one would not start there.
+        assert_eq!(
+            triple_for("linux", "x86_64", "musl"),
+            Some("x86_64-unknown-linux-musl")
+        );
+        assert_eq!(
+            triple_for("linux", "aarch64", "musl"),
+            Some("aarch64-unknown-linux-musl")
+        );
+        assert_eq!(
+            triple_for("linux", "x86_64", "gnu"),
+            Some("x86_64-unknown-linux-gnu")
+        );
+        assert_eq!(
+            triple_for("macos", "aarch64", ""),
+            Some("aarch64-apple-darwin")
+        );
+        assert_eq!(triple_for("windows", "x86_64", "msvc"), None);
     }
 
     #[test]
