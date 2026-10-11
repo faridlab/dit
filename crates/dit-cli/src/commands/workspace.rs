@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use dit_core::{DataLayout, Dit, DitError};
 
 use super::{me_for, registry, workspace_dir, NAMED_WORKSPACE};
-use crate::cli::{LayoutArg, WorkspaceCmd};
+use crate::cli::{LayoutArg, OnOff, WorkspaceCmd};
 
 pub(crate) fn init(layout: LayoutArg, ai: bool) -> Result<ExitCode, DitError> {
     let cwd = std::env::current_dir()?;
@@ -155,14 +155,24 @@ fn serve_hub(
         live_updates: true,
         folder_chooser: dit_server::system_folder_chooser(),
     });
-    serve_ui(
+    // Background sync for the workspaces this machine switched on
+    // (ADR 0036); it stops with the server.
+    let stop_sync = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let supervisor =
+        dit_core::sync_loop::supervise(config.to_path_buf(), std::sync::Arc::clone(&stop_sync));
+    let served = serve_ui(
         dit_server::hub_app(hub),
         host,
         display_host,
         port,
         path,
         &token,
-    )
+    );
+    stop_sync.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(supervisor) = supervisor {
+        let _ = supervisor.join();
+    }
+    served
 }
 
 /// `dit ui --stop-with-parent`: set once, read when serving starts.
@@ -233,7 +243,11 @@ pub(crate) fn workspace(cmd: WorkspaceCmd) -> Result<ExitCode, DitError> {
                 } else {
                     " "
                 };
-                println!("{mark} {:<20} {}", w.name, w.path.display());
+                let sync = w
+                    .sync_every
+                    .map(|secs| format!("  (syncs every {secs}s)"))
+                    .unwrap_or_default();
+                println!("{mark} {:<20} {}{sync}", w.name, w.path.display());
             }
         }
         WorkspaceCmd::Current => {
@@ -274,6 +288,18 @@ pub(crate) fn workspace(cmd: WorkspaceCmd) -> Result<ExitCode, DitError> {
             registry.set_default(&name)?;
             println!("{name} is the default");
         }
+        WorkspaceCmd::Sync { name, state, every } => match state {
+            OnOff::On => {
+                registry.set_sync(&name, Some(every))?;
+                println!(
+                    "{name} syncs every {every}s while dit ui or the menu bar app runs on this machine"
+                );
+            }
+            OnOff::Off => {
+                registry.set_sync(&name, None)?;
+                println!("{name} no longer syncs in the background on this machine");
+            }
+        },
     }
     Ok(ExitCode::SUCCESS)
 }

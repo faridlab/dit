@@ -84,10 +84,10 @@ finish, never a corrupt file.
 | **Workspace** | `dit init` | Make the current directory a workspace: git init, merge driver, README. |
 |  | `dit doctor` | Check everything that silently breaks a workspace when wrong. |
 |  | `dit status` | Branch, head and working-tree state. |
-|  | `dit sync` | Fetch, rebase onto the remote, push. Exits 1 when files need a human. |
+|  | `dit sync` | Fetch, rebase onto the remote, push. Exits 1 when files need a human. `--watch` keeps doing it until stopped. |
 |  | `dit reindex` | Rebuild the local index from git. |
 |  | `dit install-driver` | Register this binary as the repository's merge driver. |
-|  | `dit workspace list \| current \| new \| add \| use \| remove` | The workspaces on this machine; `current` names the one a command acts on, `-W <name>` picks another. |
+|  | `dit workspace list \| current \| new \| add \| use \| remove \| sync` | The workspaces on this machine; `current` names the one a command acts on, `-W <name>` picks another. `sync <name> on` syncs it in the background while `dit ui` or the menu bar app runs. |
 | **Issues** | `dit issue new <title>` | Create — kind, status, priority, assignees, labels, estimate, body. |
 |  | `dit issue show <ref>` | One issue: fields, body, comments, field history. |
 |  | `dit issue set <ref> field=value…` | Change fields, e.g. `status=done labels=a,b`. |

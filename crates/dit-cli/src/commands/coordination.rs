@@ -41,6 +41,38 @@ pub(crate) fn sync(remote: String, branch: String) -> Result<ExitCode, DitError>
     }
 }
 
+/// `dit sync --watch`: the background loop in the foreground, one line per
+/// change of state, until Ctrl-C.
+pub(crate) fn sync_watch(remote: String, branch: String, every: u64) -> Result<ExitCode, DitError> {
+    let root = open()?.root().to_path_buf();
+    let mut sync = dit_core::SyncLoop::new(&root, std::time::Duration::from_secs(every.max(1)))
+        .with_remote(&remote, &branch);
+    eprintln!(
+        "dit: syncing {} every {}s — Ctrl-C to stop",
+        root.display(),
+        every.max(1)
+    );
+    let mut last = String::new();
+    loop {
+        if let Some(state) = sync.poll() {
+            let line = format!("{}: {}", state.label(), state.detail());
+            // A quiet tick is not news; a change of state is.
+            let quiet = matches!(
+                state,
+                dit_core::SyncState::Synced {
+                    pulled: 0,
+                    pushed: 0
+                }
+            );
+            if line != last && !(quiet && last.starts_with("synced")) {
+                println!("{line}");
+            }
+            last = line;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 pub(crate) fn workflow(cmd: WorkflowCmd) -> Result<ExitCode, DitError> {
     match cmd {
         WorkflowCmd::Init { lanes } => {

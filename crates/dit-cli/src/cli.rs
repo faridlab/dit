@@ -60,11 +60,19 @@ pub(crate) enum Command {
     /// Branch, head and working-tree state.
     Status,
     /// Fetch, rebase onto the remote, push. Exits 1 when files need a human.
+    /// With `--watch`, keep doing it (ADR 0036): every `--every` seconds and
+    /// ~2 s after a local commit, until stopped — for a machine without
+    /// `dit ui` running.
     Sync {
         #[arg(long, default_value = "origin")]
         remote: String,
         #[arg(long, default_value = "main")]
         branch: String,
+        #[arg(long)]
+        watch: bool,
+        /// With `--watch`: seconds between syncs.
+        #[arg(long, default_value_t = 15)]
+        every: u64,
     },
     /// Rebuild the local index from git.
     Reindex {
@@ -472,6 +480,23 @@ pub(crate) enum WorkspaceCmd {
     Remove { name: String },
     /// Make a workspace the default — what `dit ui` opens first.
     Use { name: String },
+    /// Sync a workspace in the background while `dit ui` (or the menu bar
+    /// app) runs on this machine, or stop (ADR 0036). A setting of this
+    /// machine, never of the repository.
+    Sync {
+        name: String,
+        #[arg(value_enum)]
+        state: OnOff,
+        /// Seconds between syncs; a local commit goes out ~2 s after it lands.
+        #[arg(long, default_value_t = 15)]
+        every: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum OnOff {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]

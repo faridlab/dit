@@ -999,3 +999,93 @@ fn wait_exit_codes_tell_refused_from_timed_out() {
         stdout(&timed_out)
     );
 }
+
+#[test]
+fn workspace_sync_is_switched_per_machine_and_shows_in_the_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(dit(tmp.path(), &["init"]).status.success());
+    let list = dit(tmp.path(), &["workspace", "list"]);
+    let name = stdout(&list).split_whitespace().nth(1).unwrap().to_owned();
+    assert!(!stdout(&list).contains("syncs every"), "{}", stdout(&list));
+
+    let on = dit(
+        tmp.path(),
+        &["workspace", "sync", &name, "on", "--every", "20"],
+    );
+    assert!(on.status.success(), "{}", stderr(&on));
+    let list = dit(tmp.path(), &["workspace", "list"]);
+    assert!(
+        stdout(&list).contains("(syncs every 20s)"),
+        "{}",
+        stdout(&list)
+    );
+
+    let off = dit(tmp.path(), &["workspace", "sync", &name, "off"]);
+    assert!(off.status.success(), "{}", stderr(&off));
+    let list = dit(tmp.path(), &["workspace", "list"]);
+    assert!(!stdout(&list).contains("syncs every"), "{}", stdout(&list));
+
+    let ghost = dit(tmp.path(), &["workspace", "sync", "ghost", "on"]);
+    assert_eq!(ghost.status.code(), Some(2), "{}", stderr(&ghost));
+}
+
+#[test]
+fn sync_watch_pulls_what_another_machine_pushed_until_stopped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", stderr(&out));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let mac = tmp.path().join("mac");
+    std::fs::create_dir_all(&mac).unwrap();
+    assert!(dit(&mac, &["init"]).status.success());
+    git(tmp.path(), &["clone", "-q", "--bare", "mac", "remote.git"]);
+    git(&mac, &["remote", "add", "origin", "../remote.git"]);
+    git(tmp.path(), &["clone", "-q", "remote.git", "pc"]);
+    let pc = tmp.path().join("pc");
+    git(&pc, &["config", "user.name", "DIT Test"]);
+    git(&pc, &["config", "user.email", "dit@test.local"]);
+    assert!(dit(&pc, &["install-driver"]).status.success());
+
+    let watcher = command(&pc)
+        .args(["sync", "--watch", "--every", "1"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(
+        dit(&mac, &["--me", "farid-mac", "issue", "new", "API endpoint"])
+            .status
+            .success()
+    );
+    assert!(dit(&mac, &["sync"]).status.success());
+    let pushed = git(&mac, &["rev-parse", "HEAD"]);
+
+    // HEAD moves mid-sync, at the rebase; the stamp is written once the
+    // sync — reindex and all — is over.
+    let stamp = pc.join(".dit-cache/sync.json");
+    let pulled = || {
+        std::fs::read_to_string(&stamp)
+            .unwrap_or_default()
+            .contains("pulled 1")
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !pulled() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut watcher = watcher;
+    watcher.kill().unwrap();
+    let out = watcher.wait_with_output().unwrap();
+    assert_eq!(git(&pc, &["rev-parse", "HEAD"]), pushed, "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("synced: pulled 1"),
+        "{}",
+        stdout(&out)
+    );
+}

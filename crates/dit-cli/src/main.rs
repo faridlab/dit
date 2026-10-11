@@ -65,7 +65,18 @@ fn run(cli: Cli) -> Result<ExitCode, DitError> {
         Command::List { query } => issues::list(query, explicit.as_deref()),
         Command::Board => issues::board(),
         Command::Status => maintenance::status(),
-        Command::Sync { remote, branch } => coordination::sync(remote, branch),
+        Command::Sync {
+            remote,
+            branch,
+            watch: false,
+            ..
+        } => coordination::sync(remote, branch),
+        Command::Sync {
+            remote,
+            branch,
+            watch: true,
+            every,
+        } => coordination::sync_watch(remote, branch, every),
         Command::Reindex { mode } => maintenance::reindex(mode),
         Command::Doctor => maintenance::doctor(),
         Command::Ui {
