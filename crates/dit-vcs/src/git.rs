@@ -476,6 +476,24 @@ impl Repo {
         Ok(results)
     }
 
+    /// The commits in `since..head`, newest first — what one sync brought in,
+    /// or what landed while a session waited (ADR 0036).
+    pub fn commits_between(&self, since: &str, head: &str) -> Result<Vec<String>, VcsError> {
+        let out = self.run(&["rev-list", &format!("{since}..{head}")])?;
+        Ok(out.lines().map(str::to_owned).collect())
+    }
+
+    /// Paths added between two commits. NUL-separated on the wire, so a
+    /// path with unusual characters arrives as written, never quoted.
+    pub fn added_paths(&self, from: &str, to: &str) -> Result<Vec<String>, VcsError> {
+        let out = self.run(&["diff", "--name-only", "--diff-filter=A", "-z", from, to])?;
+        Ok(out
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// Walk `git log` with a custom format — the commit-trailer indexing
     /// pipeline builds on this.
     pub fn log_lines(&self, range: &str, format: &str) -> Result<Vec<String>, VcsError> {

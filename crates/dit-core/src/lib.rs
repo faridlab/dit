@@ -18,6 +18,7 @@
 // workspace opens, and the write pipeline every context shares.
 mod activity;
 mod agent;
+mod arrivals;
 mod attachment;
 pub mod board;
 pub mod code;
@@ -68,6 +69,10 @@ pub use error::DitError;
 pub use agent::{
     AgentDocOptions, AgentDocReport, CodeRepoPointer, AGENT_DOC_PATH, AGENT_TOPICS,
     PERSONAL_AGENT_FILE,
+};
+pub use arrivals::{
+    Arrivals, ArrivedChange, ArrivedComment, WaitFor, WaitOptions, WaitOutcome, WaitTick,
+    ARRIVALS_LIST_LIMIT,
 };
 pub use attachment::{AttachTarget, Attached, AttachmentBytes};
 pub use dit_index::{IndexedIssue, IndexedRelease, WorkspaceComment};

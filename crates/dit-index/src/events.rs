@@ -234,6 +234,64 @@ impl Index {
             })?)
     }
 
+    /// Every stored event that rode in on one of `commits`, in event order.
+    /// The range is chosen by commit id because `seq` does not survive a
+    /// full reindex — a cursor remembered across a sync points at nothing.
+    pub fn field_events_in_commits(
+        &self,
+        commits: &[String],
+    ) -> Result<Vec<StoredFieldEvent>, IndexError> {
+        let mut out = Vec::new();
+        // SQLite caps bound parameters; a few hundred per statement stays
+        // far below every build's limit.
+        for chunk in commits.chunks(500) {
+            let placeholders = (1..=chunk.len())
+                .map(|n| format!("?{n}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT seq, issue_id, field, old_value, new_value, author, commit_sha, \
+                 parent_sha, ts, source FROM field_events \
+                 WHERE commit_sha IN ({placeholders}) ORDER BY seq"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                ))
+            })?;
+            for row in rows {
+                let (seq, issue_id, field, old, new, author, commit, parent, ts, source_raw) = row?;
+                let source = dit_model::EventSource::parse(&source_raw).ok_or_else(|| {
+                    IndexError::Corrupt(format!("unknown event source `{source_raw}`"))
+                })?;
+                out.push(StoredFieldEvent {
+                    seq,
+                    issue_id,
+                    field,
+                    old_value: old,
+                    new_value: new,
+                    author,
+                    commit_sha: commit,
+                    parent_sha: parent,
+                    ts,
+                    source,
+                });
+            }
+        }
+        out.sort_by_key(|e| e.seq);
+        Ok(out)
+    }
+
     /// Stored events for one issue (optionally one field), in event order.
     /// Ordered by `seq` — the position in the commit graph — because merge
     /// commits carry several identical timestamps and any timestamp ordering

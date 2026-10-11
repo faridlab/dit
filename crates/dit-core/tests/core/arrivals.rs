@@ -3,10 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-use dit_core::DitError;
+use dit_core::{ClaimOptions, Dit, DitError, IssueId, WaitFor, WaitOptions, WaitOutcome, WaitTick};
+use dit_model::FieldPatch;
 use dit_vcs::Repo;
 
-use crate::{issue_with, sync_opts, two_machines};
+use crate::{draft, issue_with, sync_opts, two_machines};
 
 /// Hold the write lock as another process would — by its file — and release
 /// it after `after` from a second thread. The thread returns the HEAD it saw
@@ -116,4 +117,378 @@ fn a_writer_still_fails_at_once_when_another_writer_holds_the_lock() {
         other => panic!("expected Busy, got {other:?}"),
     }
     assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+}
+
+// -- what arrived ---------------------------------------------------------------
+
+fn create_as(dit: &mut Dit, author: &str, title: &str, patch: FieldPatch) -> IssueId {
+    let mut tx = dit.transaction(author).unwrap();
+    let id = tx.create_issue(draft(title)).unwrap();
+    tx.set_fields(&id, patch).unwrap();
+    tx.commit("create").unwrap().unwrap();
+    id
+}
+
+fn set_status_as(dit: &mut Dit, author: &str, id: &IssueId, status: &str) {
+    let mut tx = dit.transaction(author).unwrap();
+    tx.set_fields(
+        id,
+        FieldPatch {
+            status: Some(status.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    tx.commit("update").unwrap().unwrap();
+}
+
+fn head_of(dir: &std::path::Path) -> String {
+    Repo::open(dir).unwrap().head().unwrap()
+}
+
+#[test]
+fn arrivals_name_what_another_machine_finished_and_what_became_ready() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    let api = create_as(&mut mac, "farid-mac", "API endpoint", Default::default());
+    let page = create_as(
+        &mut mac,
+        "farid-mac",
+        "UI page",
+        FieldPatch {
+            blocked_by: Some(vec![api]),
+            ..Default::default()
+        },
+    );
+    mac.sync(sync_opts()).unwrap();
+    pc.sync(sync_opts()).unwrap();
+    let since = head_of(&tmp.path().join("pc"));
+
+    // The laptop's session finishes the endpoint and says so on the page.
+    set_status_as(&mut mac, "farid-mac", &api, "in_progress");
+    set_status_as(&mut mac, "farid-mac", &api, "done");
+    let mut tx = mac.transaction("farid-mac").unwrap();
+    tx.comment(
+        &page,
+        "farid-mac",
+        None,
+        "Endpoint is live; the schema is in the PR.",
+    )
+    .unwrap();
+    tx.commit("comment").unwrap().unwrap();
+    mac.sync(sync_opts()).unwrap();
+    assert_eq!(pc.sync(sync_opts()).unwrap().pulled, 3);
+
+    let arrived = pc.arrivals(&since, Some("farid-pc")).unwrap();
+    assert!(!arrived.reset && !arrived.truncated, "{arrived:?}");
+    assert_eq!(arrived.commits, 3);
+
+    // Two status moves fold into one: from where it was to where it is.
+    assert_eq!(arrived.finished.len(), 1, "{arrived:?}");
+    let done = &arrived.finished[0];
+    assert_eq!(done.issue, api);
+    assert_eq!(done.title, "API endpoint");
+    assert_eq!(done.old_value.as_deref(), Some("todo"));
+    assert_eq!(done.new_value.as_deref(), Some("done"));
+    assert_eq!(done.author, "farid-mac");
+
+    // What the desktop can pick up now.
+    let ready: Vec<_> = arrived.now_ready.iter().map(|r| r.issue.issue.id).collect();
+    assert_eq!(ready, vec![page]);
+
+    assert_eq!(arrived.comments.len(), 1, "{arrived:?}");
+    assert_eq!(arrived.comments[0].issue, page);
+    assert_eq!(arrived.comments[0].author, "farid-mac");
+    assert!(arrived.comments[0].body.contains("Endpoint is live"));
+
+    // `updated` moved on every write and is no news.
+    assert!(arrived.changes.is_empty(), "{:?}", arrived.changes);
+}
+
+#[test]
+fn arrivals_leave_out_my_own_writes_and_fold_a_new_issue_into_one_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    let since = head_of(&tmp.path().join("pc"));
+
+    create_as(&mut pc, "farid-pc", "Mine", Default::default());
+    let docs = create_as(&mut mac, "farid-mac", "Docs page", Default::default());
+    mac.claim(&docs, "farid-mac", ClaimOptions::default())
+        .unwrap();
+    mac.sync(sync_opts()).unwrap();
+    pc.sync(sync_opts()).unwrap();
+
+    let arrived = pc.arrivals(&since, Some("farid-pc")).unwrap();
+    let created: Vec<_> = arrived.created.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(created, vec!["Docs page"], "{arrived:?}");
+    assert_eq!(arrived.claims.len(), 1, "{arrived:?}");
+    assert_eq!(arrived.claims[0].issue, docs);
+    assert_eq!(arrived.claims[0].new_value.as_deref(), Some("farid-mac"));
+    // A new issue's title, type, status… are the issue, not changes to it.
+    assert!(arrived.changes.is_empty(), "{:?}", arrived.changes);
+
+    // Without a `me`, my own writes are news too.
+    let everyone = pc.arrivals(&since, None).unwrap();
+    assert_eq!(everyone.created.len(), 2, "{everyone:?}");
+}
+
+#[test]
+fn arrivals_since_a_commit_outside_history_reset_instead_of_failing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    create_as(&mut mac, "farid-mac", "API endpoint", Default::default());
+
+    let arrived = mac
+        .arrivals("0123456789abcdef0123456789abcdef01234567", None)
+        .unwrap();
+    assert!(arrived.reset, "{arrived:?}");
+    assert!(arrived.is_empty(), "{arrived:?}");
+}
+
+#[test]
+fn arrivals_over_a_long_absence_are_counted_not_listed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    let since = head_of(&tmp.path().join("mac"));
+    create_as(&mut mac, "farid-mac", "API endpoint", Default::default());
+    let repo = Repo::open(&tmp.path().join("mac")).unwrap();
+    for n in 0..dit_core::ARRIVALS_LIST_LIMIT {
+        repo.git(&["commit", "--allow-empty", "-q", "-m", &format!("empty {n}")])
+            .unwrap();
+    }
+
+    let arrived = mac.arrivals(&since, None).unwrap();
+    assert!(arrived.truncated, "{arrived:?}");
+    assert_eq!(arrived.commits, dit_core::ARRIVALS_LIST_LIMIT + 1);
+    assert!(arrived.created.is_empty(), "{arrived:?}");
+}
+
+// -- waiting ----------------------------------------------------------------------
+
+fn wait_opts(me: &str) -> WaitOptions {
+    WaitOptions {
+        every: Duration::from_millis(100),
+        timeout: Some(Duration::from_secs(20)),
+        me: Some(me.to_owned()),
+        ..WaitOptions::default()
+    }
+}
+
+fn quiet(_: &WaitTick) {}
+
+#[test]
+fn waiting_for_what_already_holds_returns_at_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    create_as(&mut mac, "farid-mac", "API endpoint", Default::default());
+
+    // Level, not edge: whatever happened before the call is not missed.
+    let started = Instant::now();
+    let outcome = mac
+        .wait(
+            &WaitFor::Ready { lane: None },
+            &wait_opts("farid-mac"),
+            &mut quiet,
+        )
+        .unwrap();
+    assert!(matches!(outcome, WaitOutcome::Met { .. }), "{outcome:?}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn a_wait_wakes_when_another_machine_finishes_the_issue() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    let api = create_as(&mut mac, "farid-mac", "API endpoint", Default::default());
+    let page = create_as(
+        &mut mac,
+        "farid-mac",
+        "UI page",
+        FieldPatch {
+            blocked_by: Some(vec![api]),
+            ..Default::default()
+        },
+    );
+    mac.sync(sync_opts()).unwrap();
+    pc.sync(sync_opts()).unwrap();
+
+    let laptop = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        set_status_as(&mut mac, "farid-mac", &api, "done");
+        mac.sync(sync_opts()).unwrap();
+    });
+    let outcome = pc
+        .wait(
+            &WaitFor::Issue {
+                id: api,
+                status: None,
+            },
+            &wait_opts("farid-pc"),
+            &mut quiet,
+        )
+        .unwrap();
+    laptop.join().unwrap();
+
+    let WaitOutcome::Met { arrivals } = outcome else {
+        panic!("expected the condition to be met, got {outcome:?}");
+    };
+    assert_eq!(arrivals.finished.len(), 1, "{arrivals:?}");
+    assert_eq!(arrivals.finished[0].author, "farid-mac");
+    let ready: Vec<_> = arrivals
+        .now_ready
+        .iter()
+        .map(|r| r.issue.issue.id)
+        .collect();
+    assert_eq!(ready, vec![page]);
+}
+
+#[test]
+fn a_wait_wakes_on_a_write_by_another_session_on_the_same_machine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    let api = create_as(&mut mac, "farid-mac", "API endpoint", Default::default());
+
+    let dir = tmp.path().join("mac");
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        let mut session = Dit::open(&dir).unwrap();
+        set_status_as(&mut session, "farid-mac-2", &api, "in_progress");
+    });
+    let outcome = mac
+        .wait(
+            &WaitFor::Issue {
+                id: api,
+                status: Some("in_progress".into()),
+            },
+            &wait_opts("farid-mac"),
+            &mut quiet,
+        )
+        .unwrap();
+    other.join().unwrap();
+
+    let WaitOutcome::Met { arrivals } = outcome else {
+        panic!("expected the condition to be met, got {outcome:?}");
+    };
+    assert_eq!(arrivals.changes.len(), 1, "{arrivals:?}");
+    assert_eq!(arrivals.changes[0].author, "farid-mac-2");
+}
+
+#[test]
+fn a_wait_times_out_when_nothing_comes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    let opts = WaitOptions {
+        timeout: Some(Duration::from_millis(300)),
+        ..wait_opts("farid-mac")
+    };
+    let outcome = mac
+        .wait(
+            &WaitFor::Ready {
+                lane: Some("nobody".into()),
+            },
+            &opts,
+            &mut quiet,
+        )
+        .unwrap();
+    assert!(
+        matches!(outcome, WaitOutcome::TimedOut { .. }),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_wait_leaves_syncing_to_a_process_that_already_does() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    let api = create_as(&mut mac, "farid-mac", "API endpoint", Default::default());
+    mac.sync(sync_opts()).unwrap();
+
+    // Another process on the desktop synced a moment ago, and will again.
+    let far_future = 32_503_680_000u64;
+    std::fs::create_dir_all(tmp.path().join("pc/.dit-cache")).unwrap();
+    std::fs::write(
+        tmp.path().join("pc/.dit-cache/sync.json"),
+        format!("{{\"pid\": 1, \"at\": {far_future}}}"),
+    )
+    .unwrap();
+    let before = head_of(&tmp.path().join("pc"));
+    let opts = WaitOptions {
+        timeout: Some(Duration::from_millis(500)),
+        ..wait_opts("farid-pc")
+    };
+    let mut deferred = Vec::new();
+    let outcome = pc
+        .wait(
+            &WaitFor::Issue {
+                id: api,
+                status: None,
+            },
+            &opts,
+            &mut |tick: &WaitTick| deferred.push(format!("{tick:?}")),
+        )
+        .unwrap();
+
+    assert!(
+        matches!(outcome, WaitOutcome::TimedOut { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(head_of(&tmp.path().join("pc")), before, "it fetched anyway");
+    assert!(
+        deferred.iter().any(|t| t.contains("another process")),
+        "{deferred:?}"
+    );
+}
+
+#[test]
+fn a_wait_for_a_status_the_workflow_does_not_have_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    let api = create_as(&mut mac, "farid-mac", "API endpoint", Default::default());
+    let err = mac
+        .wait(
+            &WaitFor::Issue {
+                id: api,
+                status: Some("shipped-to-mars".into()),
+            },
+            &wait_opts("farid-mac"),
+            &mut quiet,
+        )
+        .unwrap_err();
+    assert!(matches!(err, DitError::Refuse(_)), "{err:?}");
+}
+
+/// A conflict ends the wait: it is the news, and waiting on would hide it.
+/// Unix-only because the failing driver is `/usr/bin/false`.
+#[cfg(unix)]
+#[test]
+fn a_wait_stops_on_a_conflict() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    let api = create_as(&mut mac, "farid-mac", "API endpoint", Default::default());
+    mac.sync(sync_opts()).unwrap();
+    pc.sync(sync_opts()).unwrap();
+    for dir in ["mac", "pc"] {
+        Repo::open(&tmp.path().join(dir))
+            .unwrap()
+            .configure_merge_driver("/usr/bin/false %O %A %B")
+            .unwrap();
+    }
+    set_status_as(&mut mac, "farid-mac", &api, "in_progress");
+    mac.sync(sync_opts()).unwrap();
+    set_status_as(&mut pc, "farid-pc", &api, "cancelled");
+
+    let outcome = pc
+        .wait(
+            &WaitFor::Issue {
+                id: api,
+                status: None,
+            },
+            &wait_opts("farid-pc"),
+            &mut quiet,
+        )
+        .unwrap();
+    let WaitOutcome::NeedsHuman { report, .. } = outcome else {
+        panic!("expected the conflict to end the wait, got {outcome:?}");
+    };
+    assert_eq!(report.needs_human.len(), 1, "{report:?}");
 }
