@@ -85,6 +85,12 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
+/// Remove a folder and everything in it — a clone a server refused to adopt
+/// (ADR 0037). Grouped here for the same reason as [`remove_file`].
+pub fn remove_tree(path: &Path) -> io::Result<()> {
+    fs::remove_dir_all(path)
+}
+
 /// After a rollback deletes freshly created files, remove the now-empty
 /// directories they created, walking up to (but not past) `stop`.
 /// Best-effort: a directory that is not empty, or a concurrent creator, just
@@ -195,6 +201,15 @@ mod tests {
         let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{mode:o}");
         assert_eq!(fs::read_dir(tmp.path().join("team")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_tree_is_removed_whole() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("clone/.git/objects/x");
+        write(&p, "x").unwrap();
+        remove_tree(&tmp.path().join("clone")).unwrap();
+        assert!(!tmp.path().join("clone").exists());
     }
 
     #[test]
