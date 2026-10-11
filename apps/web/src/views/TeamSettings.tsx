@@ -4,15 +4,18 @@
 // only that it exists, for whom, and until when.
 
 import { useState } from "react";
-import { Copy, Link2, LogOut, Trash2 } from "lucide-react";
+import { AlertTriangle, Copy, GitBranch, KeyRound, Link2, LogOut, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Btn, SectionHeading } from "../components/chrome";
 import { SelectField } from "../components/SelectField";
 import { ErrorBox, Loading } from "../components/states";
 import { signOut, type MadeInvite, type Me, type TeamRole } from "../lib/api";
 import {
+  useCloneWorkspace,
   useCreateInvite,
   useInvites,
+  useServerKey,
+  useWorkspaces,
   usePeople,
   useRemovePerson,
   useRevokeInvite,
@@ -162,6 +165,120 @@ export function PeopleSection({ me }: { me: Me }) {
             </li>
           ))}
         </ul>
+      ) : null}
+    </section>
+  );
+}
+
+const ATTENTION_WORDS: Record<string, string> = {
+  "dirty tree": "a file on the server is not saved in git",
+  "needs a human": "a change here and one on the forge collide",
+  failed: "syncing stopped",
+};
+
+/** An admin's view of the server's workspaces (ADR 0037): how each one's
+ *  sync with the forge is going, adding one from the forge, and the deploy
+ *  key the forge must trust for that. */
+export function ServerWorkspacesSection() {
+  const workspaces = useWorkspaces();
+  const clone = useCloneWorkspace();
+  const [showKey, setShowKey] = useState(false);
+  const key = useServerKey(showKey);
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const add = () => {
+    setProblem(null);
+    clone.mutate(
+      { name: name.trim(), url: url.trim() },
+      {
+        onSuccess: () => {
+          toast.success(`${name.trim()} is on the server and syncing`);
+          setName("");
+          setUrl("");
+        },
+        onError: (error) => setProblem(error instanceof Error ? error.message : String(error)),
+      },
+    );
+  };
+  const copyKey = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success("Deploy key copied");
+    } catch {
+      toast.error("Could not copy — select the key and copy it by hand");
+    }
+  };
+
+  return (
+    <section className="sset" id="s-workspaces">
+      <SectionHeading>Workspaces</SectionHeading>
+      <p>Each one is a clone of a repository on your forge, kept in sync by the server.</p>
+      <ul className="flex flex-col gap-2">
+        {(workspaces.data?.workspaces ?? []).map((w) => (
+          <li key={w.name} className="flex items-center gap-2" data-workspace={w.name}>
+            <strong className="flex-1">{w.name}</strong>
+            {w.sync?.needs_attention ? (
+              <span className="text-crit-text" title={w.sync.detail}>
+                <AlertTriangle className="i" aria-hidden /> Needs attention — {ATTENTION_WORDS[w.sync.state] ?? w.sync.state}
+              </span>
+            ) : w.sync ? (
+              <span className="text-faint">{w.sync.state === "synced" ? "In sync" : w.sync.state}</span>
+            ) : (
+              <span className="text-faint">not synced yet</span>
+            )}
+          </li>
+        ))}
+      </ul>
+
+      <SectionHeading className="mt-4">Add from your forge</SectionHeading>
+      <p>
+        The repository must already be a DIT workspace. Give the server its deploy key first, with write access, so it can
+        save changes back.
+      </p>
+      <div className="field">
+        <label htmlFor="cloneName">Name</label>
+        <input id="cloneName" value={name} onChange={(event) => setName(event.target.value)} placeholder="plan" />
+      </div>
+      <div className="field">
+        <label htmlFor="cloneUrl">Repository</label>
+        <input
+          id="cloneUrl"
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          placeholder="git@github.com:acme/plan.git"
+          spellCheck={false}
+        />
+      </div>
+      {problem ? <p className="text-crit-text">{problem}</p> : null}
+      <div style={{ display: "flex", gap: 8 }}>
+        <Btn primary disabled={clone.isPending || !name.trim() || !url.trim()} onClick={add}>
+          <GitBranch className="i" aria-hidden />
+          {clone.isPending ? "Cloning…" : "Add workspace"}
+        </Btn>
+        <Btn onClick={() => setShowKey(true)} disabled={showKey}>
+          <KeyRound className="i" aria-hidden />
+          Show the deploy key
+        </Btn>
+      </div>
+      {showKey ? (
+        key.data ? (
+          <div className="field" data-deploy-key>
+            <label htmlFor="deployKey">Deploy key — add it to the repository, with write access</label>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input id="deployKey" readOnly value={key.data.public_key} onFocus={(event) => event.target.select()} className="min-w-0 flex-1" />
+              <Btn onClick={() => void copyKey(key.data.public_key)}>
+                <Copy className="i" aria-hidden />
+                Copy
+              </Btn>
+            </div>
+          </div>
+        ) : key.error ? (
+          <ErrorBox error={key.error} />
+        ) : (
+          <Loading />
+        )
       ) : null}
     </section>
   );

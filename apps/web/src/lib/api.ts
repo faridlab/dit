@@ -622,6 +622,16 @@ export function revokeInvite(id: string): Promise<void> {
   return send<void>(`/api/invites/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+/** A workspace from the team's forge, cloned and synced by the server. */
+export function cloneWorkspace(name: string, url: string): Promise<WorkspacesDto> {
+  return send<WorkspacesDto>("/api/workspaces/clone", { method: "POST", body: JSON.stringify({ name, url }) });
+}
+
+/** The server's SSH public key — what an admin adds to the forge. */
+export function getServerKey(): Promise<{ public_key: string }> {
+  return send<{ public_key: string }>("/api/server/key");
+}
+
 // ---------------------------------------------------------------- workspaces
 // The machine's list (ADR 0028). These live at the server's root, not under
 // `/w/<name>`: they are about every workspace, not this one. A server started

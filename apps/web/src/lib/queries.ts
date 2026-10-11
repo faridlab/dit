@@ -835,3 +835,17 @@ export function useIsAdmin(): boolean {
   if (!api.isTeamServer()) return true;
   return me.data?.role === "admin";
 }
+
+/** The server's deploy key — asked for only when an admin opens it, since
+ *  the first ask makes it. */
+export function useServerKey(enabled: boolean) {
+  return useQuery({ queryKey: ["team", "server-key"] as const, queryFn: api.getServerKey, enabled, staleTime: Infinity });
+}
+
+export function useCloneWorkspace() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, url }: { name: string; url: string }) => api.cloneWorkspace(name, url),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ["workspaces"] }),
+  });
+}

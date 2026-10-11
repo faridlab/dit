@@ -10,7 +10,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Bell, BellOff, Maximize2, Moon, PanelRight, Sun } from "lucide-react";
 import { toast } from "sonner";
 import { useIssues, useMe, usePutSettings, useSettings, useStatus } from "../lib/queries";
-import { AccountSection, PeopleSection } from "./TeamSettings";
+import { AccountSection, PeopleSection, ServerWorkspacesSection } from "./TeamSettings";
 import type { Layout, NumberingPolicy } from "../lib/types";
 import { cn } from "../lib/cn";
 import { ErrorBox, Loading } from "../components/states";
@@ -358,7 +358,12 @@ export function SettingsView() {
       {teamMe ? (
         <>
           <AccountSection me={teamMe} />
-          {teamMe.role === "admin" ? <PeopleSection me={teamMe} /> : null}
+          {teamMe.role === "admin" ? (
+            <>
+              <PeopleSection me={teamMe} />
+              <ServerWorkspacesSection />
+            </>
+          ) : null}
         </>
       ) : (
         <section className="sset" id="s-people">
