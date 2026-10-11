@@ -39,7 +39,12 @@ pub(crate) fn registry() -> Result<dit_core::Registry, DitError> {
     dit_core::Registry::load(&dir)
 }
 
+/// Open the workspace a command acts on — refusing, before anything is
+/// written, a repository that is not a DIT workspace. Without this, a dit
+/// command run in a code repository took it for a workspace: it left a
+/// `.dit-cache/` behind, and `dit issue new` committed into the code.
 pub(crate) fn open() -> Result<Dit, DitError> {
+    ensure_workspace()?;
     Dit::open(&workspace_dir()?)
 }
 

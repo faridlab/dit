@@ -296,8 +296,9 @@ impl Dit {
     /// The refusal a workspace-only command gives outside one.
     pub fn not_a_workspace() -> DitError {
         DitError::Refuse(
-            "this repository is not a DIT workspace yet — run `dit init` first, or \
-             `dit init --ai` to create it and install the agent guide in one step"
+            "this repository is not a DIT workspace — name the workspace with \
+             `dit -W <name> …` (`dit workspace list` shows them), or make this one \
+             with `dit init` (`dit init --ai` also installs the agent guide)"
                 .into(),
         )
     }

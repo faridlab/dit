@@ -1203,3 +1203,89 @@ fn serve_without_people_or_init_says_nobody_can_sign_in() {
         stderr(&out)
     );
 }
+
+/// Found in use: an agent in a code repository ran a dit command without
+/// `-W`, and dit took that repository for a workspace — it left a
+/// `.dit-cache/` behind, and `dit issue new` would have committed an issue
+/// into the code. A repository that is not a DIT workspace is never treated
+/// as one: every workspace command refuses, names `-W`, and writes nothing.
+#[test]
+fn a_repository_that_is_not_a_workspace_is_never_written_to() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Dev"]);
+    git(&["config", "user.email", "dev@x.io"]);
+    std::fs::write(repo.join("app.ts"), "export const x = 1;\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "code"]);
+    let head = git(&["rev-parse", "HEAD"]);
+
+    for args in [
+        vec!["status"],
+        vec!["list"],
+        vec!["board"],
+        vec!["ready"],
+        vec!["inbox"],
+        vec!["doctor"],
+        vec!["sync"],
+        vec!["reindex"],
+        vec!["flow", "list"],
+        vec!["ai", "spec"],
+        vec!["issue", "show", "#1"],
+        vec!["issue", "new", "Wrong repository"],
+        vec!["wait", "ready", "--timeout", "1"],
+        vec!["morse", "check"],
+        vec!["claim", "#1"],
+        vec!["templates", "list"],
+        vec!["renumber"],
+    ] {
+        let out = dit(repo, &args);
+        assert!(
+            !out.status.success(),
+            "dit {args:?} succeeded outside a workspace"
+        );
+        assert!(
+            stderr(&out).contains("-W"),
+            "dit {args:?}: {}",
+            stderr(&out)
+        );
+        assert!(
+            !repo.join(".dit-cache").exists(),
+            "dit {args:?} left .dit-cache behind"
+        );
+        assert!(!repo.join(".dit").exists(), "dit {args:?} wrote .dit/");
+    }
+    assert_eq!(
+        git(&["rev-parse", "HEAD"]),
+        head,
+        "a command committed into the code"
+    );
+    assert!(
+        git(&["status", "--porcelain"]).is_empty(),
+        "the working tree changed"
+    );
+}
+
+#[test]
+fn a_workspace_is_found_from_any_folder_inside_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(dit(tmp.path(), &["init"]).status.success());
+    let deep = tmp.path().join("docs/notes");
+    std::fs::create_dir_all(&deep).unwrap();
+    let out = dit(
+        &deep,
+        &["--me", "farid", "issue", "new", "From a subfolder"],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&dit(&deep, &["list"])).contains("From a subfolder"));
+}
