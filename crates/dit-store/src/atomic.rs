@@ -35,6 +35,37 @@ pub fn write_bytes(path: &Path, contents: &[u8]) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// `write` for a secret — a password store, a server key: readable and
+/// writable by the owner only (0600 on Unix) from the moment the temporary
+/// file exists, so there is no instant in which another user can read it.
+/// Replacing a file that was readable leaves a private one.
+pub fn write_private(path: &Path, contents: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = sibling_temp_path(path);
+    {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut f = options.open(&tmp)?;
+        // A temp left by a crashed writer keeps the mode it was created
+        // with; set it again rather than trust it.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(contents.as_bytes())?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path)
+}
+
 /// `write`, then make the file executable — a git hook git will run.
 pub fn write_executable(path: &Path, contents: &str) -> io::Result<()> {
     write(path, contents)?;
@@ -145,6 +176,25 @@ mod tests {
         write(&p, "hello\n").unwrap();
         assert_eq!(fs::read_to_string(&p).unwrap(), "hello\n");
         assert_eq!(fs::read_dir(tmp.path().join("a/b")).unwrap().count(), 1);
+    }
+
+    /// A secret is private from its first byte: the temp file is created
+    /// 0600, so no moment exists in which another user could read it, and
+    /// replacing a file that was readable leaves a private one.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_write_is_never_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("team/accounts.json");
+        write(&p, "was public\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_private(&p, "secret\n").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "secret\n");
+        let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
+        assert_eq!(fs::read_dir(tmp.path().join("team")).unwrap().count(), 1);
     }
 
     #[test]
