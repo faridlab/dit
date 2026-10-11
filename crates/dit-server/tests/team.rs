@@ -724,3 +724,143 @@ async fn a_setup_link_from_another_site_is_refused() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+// -- invites and people ------------------------------------------------------------
+
+async fn get_as(app: &axum::Router, uri: &str, id: &str) -> (StatusCode, Value) {
+    let (status, _, body) = call(
+        app,
+        "GET",
+        uri,
+        Call {
+            cookie: Some(id),
+            ..Call::default()
+        },
+    )
+    .await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn an_invited_person_joins_with_the_role_the_invite_was_made_for() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let (status, invite) = write(
+        &f.app,
+        "POST",
+        "/api/invites",
+        &farid,
+        json!({ "role": "viewer" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{invite}");
+    let url = invite["url"].as_str().unwrap();
+    assert!(url.starts_with(&format!("{PUBLIC}/#/join/")), "{url}");
+    let token = url.rsplit('/').next().unwrap().to_owned();
+    let (_, listed) = get_as(&f.app, "/api/invites", &farid).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert!(
+        !listed.to_string().contains(&token),
+        "a listing never shows the link again"
+    );
+
+    let join = |token: String| json!({ "token": token, "alias": "budi", "name": "Budi", "email": "budi@example.com", "password": "budi's new password" });
+    let (status, headers, body) = call(
+        &f.app,
+        "POST",
+        "/api/auth/join",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(join(token.clone())),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["role"], "viewer");
+    assert!(headers.get("set-cookie").is_some());
+    let (_, listed) = get_as(&f.app, "/api/invites", &farid).await;
+    assert!(listed.as_array().unwrap().is_empty());
+
+    let (status, _, _) = call(
+        &f.app,
+        "POST",
+        "/api/auth/join",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(join(token)),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "an invite works once");
+}
+
+#[tokio::test]
+async fn only_an_admin_sees_or_makes_invites_and_sees_the_people() {
+    let f = fixture();
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    for uri in ["/api/invites", "/api/people"] {
+        let (status, _) = get_as(&f.app, uri, &dina).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    let (status, _) = write(
+        &f.app,
+        "POST",
+        "/api/invites",
+        &dina,
+        json!({ "role": "admin" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn an_admin_changes_roles_and_removes_people_at_once() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+
+    let (status, people) = get_as(&f.app, "/api/people", &farid).await;
+    assert_eq!(status, StatusCode::OK);
+    let aliases: Vec<_> = people
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["alias"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(aliases, ["farid", "dina", "vera"]);
+    assert!(people.to_string().contains("dina@example.com"));
+    assert!(
+        !people.to_string().contains("argon2"),
+        "no hash on the wire"
+    );
+
+    let (status, _) = write(
+        &f.app,
+        "PATCH",
+        "/api/people/dina",
+        &farid,
+        json!({ "role": "viewer" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, me) = get_as(&f.app, "/api/auth/me", &dina).await;
+    assert_eq!(me["role"], "viewer", "her open session follows the change");
+
+    let (status, _) = write(&f.app, "DELETE", "/api/people/dina", &farid, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = get_as(&f.app, "/api/auth/me", &dina).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "removed means signed out");
+
+    let (status, body) = write(&f.app, "DELETE", "/api/people/farid", &farid, json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the last admin stays: {body}");
+}
+
+#[tokio::test]
+async fn an_unsigned_request_tells_the_page_to_sign_in() {
+    let f = fixture();
+    let (status, _, body) = call(&f.app, "GET", "/w/acme/api/status", Call::default()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["sign_in"], true, "{body}");
+}

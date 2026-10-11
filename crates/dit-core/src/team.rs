@@ -31,6 +31,20 @@ pub const SESSION_IDLE_DAYS: i64 = 30;
 /// browser does not rewrite the file on every request.
 const TOUCH_EVERY_SECS: i64 = 3600;
 
+/// A point in time, as the session and invite checks take it.
+pub type Now = OffsetDateTime;
+
+/// The current time, for callers that do not otherwise depend on `time`.
+pub fn now() -> Now {
+    OffsetDateTime::now_utc()
+}
+
+/// Where open invites live, inside the config directory.
+pub const INVITES_FILE: &str = "team/invites.json";
+
+/// How long an invite link works.
+pub const INVITE_VALID_DAYS: i64 = 7;
+
 /// Where the accounts live, inside the config directory.
 pub const ACCOUNTS_FILE: &str = "team/accounts.json";
 
@@ -426,6 +440,156 @@ impl Sessions {
         let doc = json!({
             "_": "DIT team server sessions (ADR 0037): SHA-256 of each id, never the id. Keep private.",
             "sessions": sessions,
+        });
+        let text =
+            serde_json::to_string_pretty(&doc).map_err(|e| DitError::Refuse(e.to_string()))?;
+        atomic::write_private(&self.file, &(text + "\n"))?;
+        Ok(())
+    }
+}
+
+/// One open invite, as an admin sees it — never its token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invite {
+    /// A short handle for listing and taking it back.
+    pub id: String,
+    pub role: Role,
+    /// The admin who made it.
+    pub by: String,
+    /// Seconds since the epoch when it stops working.
+    pub expires: i64,
+}
+
+/// Invite links an admin has handed out (ADR 0037). Like sessions, the file
+/// holds each token's SHA-256 only; a link works once, for
+/// [`INVITE_VALID_DAYS`], and gives the role it was made with.
+pub struct Invites {
+    file: PathBuf,
+    /// SHA-256 of the token (hex) → the invite.
+    open: HashMap<String, Invite>,
+}
+
+impl std::fmt::Debug for Invites {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invites")
+            .field("file", &self.file)
+            .field("open", &self.open.len())
+            .finish()
+    }
+}
+
+impl Invites {
+    /// Read the open invites under `config_dir`; a missing file is none.
+    pub fn load(config_dir: &Path) -> Result<Invites, DitError> {
+        let file = config_dir.join(INVITES_FILE);
+        let mut invites = Invites {
+            file: file.clone(),
+            open: HashMap::new(),
+        };
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            return Ok(invites);
+        };
+        refuse_if_readable_by_others(&file)?;
+        if let Ok(root) = serde_json::from_str::<Value>(&text) {
+            for item in root["invites"].as_array().into_iter().flatten() {
+                if let (Some(digest), Some(role), Some(by), Some(expires)) = (
+                    item["digest"].as_str(),
+                    item["role"].as_str().and_then(Role::parse),
+                    item["by"].as_str(),
+                    item["expires"].as_i64(),
+                ) {
+                    invites.open.insert(
+                        digest.to_owned(),
+                        Invite {
+                            id: digest.chars().take(12).collect(),
+                            role,
+                            by: by.to_owned(),
+                            expires,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(invites)
+    }
+
+    /// Make an invite for `role`, by admin `by`. Returns its token — for the
+    /// link, shown once — and the invite.
+    pub fn create(
+        &mut self,
+        role: Role,
+        by: &str,
+        now: OffsetDateTime,
+    ) -> Result<(String, Invite), DitError> {
+        let token = crate::generate_token()?;
+        let key = digest(&token);
+        let invite = Invite {
+            id: key.chars().take(12).collect(),
+            role,
+            by: by.to_owned(),
+            expires: now.unix_timestamp() + INVITE_VALID_DAYS * 86_400,
+        };
+        self.open.insert(key, invite.clone());
+        self.save()?;
+        Ok((token, invite))
+    }
+
+    /// The open invites, soonest to expire first.
+    pub fn list(&self, now: OffsetDateTime) -> Vec<Invite> {
+        let now = now.unix_timestamp();
+        let mut open: Vec<Invite> = self
+            .open
+            .values()
+            .filter(|i| i.expires > now)
+            .cloned()
+            .collect();
+        open.sort_by_key(|i| i.expires);
+        open
+    }
+
+    /// The role the invite behind `token` would give, without using it up —
+    /// so a request that fails for another reason does not burn the link.
+    pub fn peek(&self, token: &str, now: OffsetDateTime) -> Option<Role> {
+        self.open
+            .get(&digest(token))
+            .filter(|i| i.expires > now.unix_timestamp())
+            .map(|i| i.role)
+    }
+
+    /// Use up the invite behind `token`: its role, or `None` when the token
+    /// is unknown, used or expired.
+    pub fn take(&mut self, token: &str, now: OffsetDateTime) -> Result<Option<Role>, DitError> {
+        let now = now.unix_timestamp();
+        let before = self.open.len();
+        self.open.retain(|_, i| i.expires > now);
+        let taken = self.open.remove(&digest(token)).map(|i| i.role);
+        if taken.is_some() || self.open.len() != before {
+            self.save()?;
+        }
+        Ok(taken)
+    }
+
+    /// Take back the invite with handle `id`.
+    pub fn revoke(&mut self, id: &str) -> Result<(), DitError> {
+        let before = self.open.len();
+        self.open.retain(|_, i| i.id != id);
+        if self.open.len() == before {
+            return Err(DitError::Missing(format!("invite `{id}`")));
+        }
+        self.save()
+    }
+
+    fn save(&self) -> Result<(), DitError> {
+        let invites: Vec<Value> = self
+            .open
+            .iter()
+            .map(|(digest, i)| {
+                json!({ "digest": digest, "role": i.role.as_str(), "by": i.by, "expires": i.expires })
+            })
+            .collect();
+        let doc = json!({
+            "_": "DIT team server invites (ADR 0037): SHA-256 of each token, never the token. Keep private.",
+            "invites": invites,
         });
         let text =
             serde_json::to_string_pretty(&doc).map_err(|e| DitError::Refuse(e.to_string()))?;

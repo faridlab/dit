@@ -215,3 +215,68 @@ fn a_role_change_applies_to_open_sessions() {
     team.set_role("dina", Role::Viewer).unwrap();
     assert_eq!(sessions.check(&id, &team, now).unwrap().role, Role::Viewer);
 }
+
+// -- invites --------------------------------------------------------------------
+
+use dit_core::team::{Invites, INVITE_VALID_DAYS};
+
+#[test]
+fn an_invite_is_used_once_carries_its_role_and_runs_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = OffsetDateTime::now_utc();
+    let mut invites = Invites::load(tmp.path()).unwrap();
+
+    let (token, invite) = invites.create(Role::Member, "farid", now).unwrap();
+    assert_eq!(token.len(), 64);
+    assert_eq!(invite.role, Role::Member);
+    assert_eq!(invite.by, "farid");
+    assert_eq!(invites.list(now).len(), 1);
+
+    // Survives a restart, and the file never holds the token.
+    let mut invites = Invites::load(tmp.path()).unwrap();
+    let text = std::fs::read_to_string(tmp.path().join("team/invites.json")).unwrap();
+    assert!(!text.contains(&token));
+
+    assert!(invites.take("not-the-token", now).unwrap().is_none());
+    assert_eq!(invites.take(&token, now).unwrap(), Some(Role::Member));
+    assert_eq!(invites.take(&token, now).unwrap(), None, "single use");
+    assert!(invites.list(now).is_empty());
+
+    let (late, _) = invites.create(Role::Viewer, "farid", now).unwrap();
+    let after = now + Duration::days(INVITE_VALID_DAYS + 1);
+    assert_eq!(invites.take(&late, after).unwrap(), None, "expired");
+    assert!(
+        invites.list(after).is_empty(),
+        "an expired invite is not listed"
+    );
+}
+
+#[test]
+fn an_admin_can_take_an_invite_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = OffsetDateTime::now_utc();
+    let mut invites = Invites::load(tmp.path()).unwrap();
+    let (token, invite) = invites.create(Role::Admin, "farid", now).unwrap();
+    invites.revoke(&invite.id).unwrap();
+    assert_eq!(invites.take(&token, now).unwrap(), None);
+    assert!(matches!(
+        invites.revoke(&invite.id),
+        Err(DitError::Missing(_))
+    ));
+}
+
+#[test]
+fn peeking_at_an_invite_does_not_use_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = OffsetDateTime::now_utc();
+    let mut invites = Invites::load(tmp.path()).unwrap();
+    let (token, _) = invites.create(Role::Member, "farid", now).unwrap();
+    assert_eq!(invites.peek(&token, now), Some(Role::Member));
+    assert_eq!(invites.peek(&token, now), Some(Role::Member));
+    assert_eq!(invites.peek("nope", now), None);
+    assert_eq!(
+        invites.peek(&token, now + Duration::days(INVITE_VALID_DAYS + 1)),
+        None
+    );
+    assert_eq!(invites.take(&token, now).unwrap(), Some(Role::Member));
+}

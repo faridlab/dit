@@ -19,7 +19,7 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use dit_core::team::{Role, Sessions, Team, SESSION_IDLE_DAYS};
+use dit_core::team::{Invites, NewAccount, Role, Sessions, Team, SESSION_IDLE_DAYS};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -59,6 +59,9 @@ pub struct TeamGate {
     failures: Mutex<HashMap<String, (u32, Instant)>>,
     /// The first admin's one-time setup token, until it is used or expires.
     setup: Mutex<Option<(String, Instant)>>,
+    /// Held while the accounts or invites file is read, changed and written,
+    /// so two admins clicking at once cannot lose one change.
+    editing: Mutex<()>,
 }
 
 impl std::fmt::Debug for TeamGate {
@@ -84,6 +87,7 @@ impl TeamGate {
             sessions: Mutex::new(sessions),
             failures: Mutex::new(HashMap::new()),
             setup: Mutex::new(None),
+            editing: Mutex::new(()),
         }))
     }
 
@@ -136,12 +140,23 @@ impl TeamGate {
         }
         // Signing in and the first admin's setup are how a person gets a
         // session; they cannot require one.
-        if path == "/api/auth/login" || path == "/api/auth/setup" {
+        if path == "/api/auth/login" || path == "/api/auth/setup" || path == "/api/auth/join" {
             return next.run(req).await;
         }
         let Some(actor) = self.actor(&req) else {
-            return refuse(StatusCode::UNAUTHORIZED, "sign in to continue");
+            // `sign_in` tells the page this is a team server wanting a
+            // person, not a local one wanting its token.
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "sign in to continue", "sign_in": true })),
+            )
+                .into_response();
         };
+        // Who is on the server, and the links that let people in, are an
+        // admin's to see as well as to change.
+        if is_people_path(&path) && !actor.role.can_admin() {
+            return refuse(StatusCode::FORBIDDEN, "only an admin can see this");
+        }
         // Roles are checked here, for every route at once, so no handler can
         // forget: writes need a member, the server's own settings and its
         // workspaces need an admin. Signing out is nobody's change.
@@ -233,6 +248,11 @@ fn is_admin_path(path: &str) -> bool {
         || local.starts_with("api/people")
         || local.starts_with("api/invites")
         || local == "api/settings"
+}
+
+/// Paths an admin alone may read as well as write: people and invites.
+fn is_people_path(path: &str) -> bool {
+    path.starts_with("/api/people") || path.starts_with("/api/invites")
 }
 
 /// Who a request acts as, for attribution: the signed-in person on a team
@@ -494,6 +514,225 @@ fn same_bytes(a: &str, b: &str) -> bool {
             .zip(b.bytes())
             .fold(0u8, |acc, (x, y)| acc | (x ^ y))
             == 0
+}
+
+#[derive(Deserialize)]
+pub struct JoinDto {
+    token: String,
+    alias: String,
+    name: String,
+    email: String,
+    password: String,
+}
+
+impl std::fmt::Debug for JoinDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinDto")
+            .field("alias", &self.alias)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `POST /api/auth/join`: a person arrives by an invite link, picks their
+/// alias and password, and is signed in with the invite's role.
+pub async fn join(gate: Option<Arc<TeamGate>>, body: JoinDto) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    let worker = gate.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        let _editing = worker
+            .editing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut team = Team::load(&worker.config_dir)?;
+        let mut invites = Invites::load(&worker.config_dir)?;
+        // The link first: without a working invite, nothing else is
+        // answered — not even whether an alias is taken.
+        let Some(role) = invites.peek(&body.token, time_now()) else {
+            return Ok(Err(String::new()));
+        };
+        // Then what the person typed, before the invite is used up, so a
+        // taken alias or a short password does not burn the link.
+        let alias = body.alias.trim().to_owned();
+        if team.get(&alias).is_some() {
+            return Ok(Err(format!("`{alias}` is taken — pick another alias")));
+        }
+        let made = team.add(
+            NewAccount {
+                alias,
+                name: body.name.trim().to_owned(),
+                email: body.email.trim().to_owned(),
+                role,
+            },
+            &body.password,
+        );
+        match made {
+            Ok(account) => {
+                let account = account.clone();
+                invites.take(&body.token, time_now())?;
+                Ok(Ok(account))
+            }
+            Err(e) => Ok(Err(e.to_string())),
+        }
+    })
+    .await;
+    match joined {
+        Ok(Ok(Ok(account))) => signed_in(&gate, &account),
+        Ok(Ok(Err(why))) if why.is_empty() => refuse(
+            StatusCode::FORBIDDEN,
+            "this invite link is used or expired — ask an admin for a new one",
+        ),
+        Ok(Ok(Err(why))) => refuse(StatusCode::BAD_REQUEST, &why),
+        Ok(Err::<_, dit_core::DitError>(e)) => {
+            refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())
+        }
+        Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "joining failed"),
+    }
+}
+
+fn time_now() -> dit_core::team::Now {
+    dit_core::team::now()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NewInviteDto {
+    role: String,
+}
+
+/// `POST /api/invites` (admin): a link, shown this once.
+pub async fn create_invite(gate: Option<Arc<TeamGate>>, by: Actor, body: NewInviteDto) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    let Some(role) = Role::parse(&body.role) else {
+        return refuse(StatusCode::BAD_REQUEST, "a role is viewer, member or admin");
+    };
+    let worker = gate.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        let _editing = worker
+            .editing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Invites::load(&worker.config_dir)?.create(role, &by.alias, time_now())
+    })
+    .await;
+    match made {
+        Ok(Ok((token, invite))) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "url": format!("{}/#/join/{token}", gate.origin),
+                "id": invite.id,
+                "role": invite.role.as_str(),
+                "expires": invite.expires,
+            })),
+        )
+            .into_response(),
+        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "the invite was not made"),
+    }
+}
+
+/// `GET /api/invites` (admin): the open ones, without their links.
+pub async fn list_invites(gate: Option<Arc<TeamGate>>) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    match Invites::load(&gate.config_dir) {
+        Ok(invites) => Json(
+            invites
+                .list(time_now())
+                .into_iter()
+                .map(|i| json!({ "id": i.id, "role": i.role.as_str(), "by": i.by, "expires": i.expires }))
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+/// `DELETE /api/invites/{id}` (admin).
+pub async fn revoke_invite(gate: Option<Arc<TeamGate>>, id: String) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
+    match Invites::load(&gate.config_dir).and_then(|mut i| i.revoke(&id)) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => dit_error(e),
+    }
+}
+
+/// `GET /api/people` (admin): everyone on the server.
+pub async fn list_people(gate: Option<Arc<TeamGate>>) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    match Team::load(&gate.config_dir) {
+        Ok(team) => Json(
+            team.accounts()
+                .into_iter()
+                .map(|a| {
+                    json!({
+                        "alias": a.alias,
+                        "name": a.name,
+                        "email": a.email,
+                        "role": a.role.as_str(),
+                        "created": a.created,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(e) => dit_error(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RoleDto {
+    role: String,
+}
+
+/// `PATCH /api/people/{alias}` (admin): a new role, applied to their open
+/// sessions at once.
+pub async fn set_role(gate: Option<Arc<TeamGate>>, alias: String, body: RoleDto) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    let Some(role) = Role::parse(&body.role) else {
+        return refuse(StatusCode::BAD_REQUEST, "a role is viewer, member or admin");
+    };
+    let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
+    match Team::load(&gate.config_dir).and_then(|mut t| t.set_role(&alias, role)) {
+        Ok(()) => Json(json!({ "alias": alias, "role": role.as_str() })).into_response(),
+        Err(e) => dit_error(e),
+    }
+}
+
+/// `DELETE /api/people/{alias}` (admin): off the server, signed out now.
+/// Their commits keep their name.
+pub async fn remove_person(gate: Option<Arc<TeamGate>>, alias: String) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
+    match Team::load(&gate.config_dir).and_then(|mut t| t.remove(&alias)) {
+        Ok(()) => {
+            let _ = gate.sessions().end_all_for(&alias);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => dit_error(e),
+    }
+}
+
+/// A facade error as a response: refusals are conflicts the page shows,
+/// a missing person or invite is a 404.
+fn dit_error(e: dit_core::DitError) -> Response {
+    match e {
+        dit_core::DitError::Refuse(why) => refuse(StatusCode::CONFLICT, &why),
+        dit_core::DitError::Missing(what) => refuse(StatusCode::NOT_FOUND, &format!("no {what}")),
+        other => refuse(StatusCode::INTERNAL_SERVER_ERROR, &other.to_string()),
+    }
 }
 
 /// `POST /api/auth/logout`: the session ends and the cookie is cleared.

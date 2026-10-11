@@ -163,6 +163,14 @@ pub fn hub_app(hub: Arc<Hub>) -> Router {
         .route("/api/workspaces/{name}/default", post(set_default))
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/setup", post(auth_setup))
+        .route("/api/auth/join", post(auth_join))
+        .route("/api/invites", get(invites_list).post(invites_create))
+        .route("/api/invites/{id}", delete(invites_revoke))
+        .route("/api/people", get(people_list))
+        .route(
+            "/api/people/{alias}",
+            axum::routing::patch(people_role).delete(people_remove),
+        )
         .route("/api/auth/logout", post(auth_logout))
         .route("/api/auth/me", get(crate::team::me))
         .route("/api/{*rest}", any(no_workspace_here))
@@ -199,6 +207,45 @@ async fn auth_setup(
     Json(body): Json<crate::team::SetupDto>,
 ) -> Response {
     crate::team::setup(hub.options.team.clone(), body).await
+}
+
+async fn auth_join(
+    State(hub): State<Arc<Hub>>,
+    Json(body): Json<crate::team::JoinDto>,
+) -> Response {
+    crate::team::join(hub.options.team.clone(), body).await
+}
+
+async fn invites_list(State(hub): State<Arc<Hub>>) -> Response {
+    crate::team::list_invites(hub.options.team.clone()).await
+}
+
+async fn invites_create(
+    State(hub): State<Arc<Hub>>,
+    axum::Extension(by): axum::Extension<crate::team::Actor>,
+    Json(body): Json<crate::team::NewInviteDto>,
+) -> Response {
+    crate::team::create_invite(hub.options.team.clone(), by, body).await
+}
+
+async fn invites_revoke(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
+    crate::team::revoke_invite(hub.options.team.clone(), id).await
+}
+
+async fn people_list(State(hub): State<Arc<Hub>>) -> Response {
+    crate::team::list_people(hub.options.team.clone()).await
+}
+
+async fn people_role(
+    State(hub): State<Arc<Hub>>,
+    Path(alias): Path<String>,
+    Json(body): Json<crate::team::RoleDto>,
+) -> Response {
+    crate::team::set_role(hub.options.team.clone(), alias, body).await
+}
+
+async fn people_remove(State(hub): State<Arc<Hub>>, Path(alias): Path<String>) -> Response {
+    crate::team::remove_person(hub.options.team.clone(), alias).await
 }
 
 async fn auth_logout(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
