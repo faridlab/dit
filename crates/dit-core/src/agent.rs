@@ -480,6 +480,12 @@ on `issues`, `flow`, `morse`, `code` and `docs`.
 - **Write a project document:** `dit docs templates` lists the kinds (PRD, FSD, business flow, …);
   `dit docs new <kind> "<title>"` makes one in its stage folder. `dit ai spec docs` says how each
   is filled.
+- **Pin a note to what it describes:** a fact worth keeping ships with its why and a pin —
+  `dit docs note "<title>" --pin "symbol <root>:<path> <name>"` (or `lines <path> <a>-<b>`, or
+  `branch <name>`), body through `--body-file`. `dit doctor` names the note when its pin
+  moved — the symbol gone, the lines changed, the branch merged — and stays quiet while it
+  holds, wherever the symbol moved inside its file. Never pin a whole file: a note that
+  flags stale on every unrelated edit is a note nobody believes.
 - **Digest a big source once:** the first agent to read a large artifact (a design export, a long
   spec) writes a digest page and everyone else loads the digest:
   `dit docs digest <file> --as <name> --body-file -`. The page records the source's content

@@ -32,6 +32,23 @@ pub(crate) fn docs(cmd: Docs, explicit: Option<&str>) -> Result<ExitCode, DitErr
             println!("{path}");
             Ok(ExitCode::SUCCESS)
         }
+        Docs::Note {
+            title,
+            pin,
+            body_file,
+        } => {
+            let body = match &body_file {
+                Some(path) => Some(super::read_body_file(path)?),
+                None => None,
+            };
+            let mut dit = open()?;
+            let me = me_for(&dit, explicit);
+            let mut tx = dit.transaction(&me)?;
+            let path = tx.write_note(&title, &pin, body)?;
+            tx.commit(&format!("dit docs note: {title}"))?;
+            println!("{path}");
+            Ok(ExitCode::SUCCESS)
+        }
         Docs::Digest {
             source,
             name,

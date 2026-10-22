@@ -290,6 +290,104 @@ impl Transaction<'_> {
         self.write_doc(&path, &page.serialize())?;
         Ok(path)
     }
+
+    /// A note page (proposal Part 2, N4.5): a fact with its why, pinned to
+    /// what it describes — a code symbol, a range of lines, or a branch — so
+    /// `dit doctor` can say when the pin moved. A whole file is deliberately
+    /// not a pin: it would flag the note stale on every unrelated edit, and
+    /// stale warnings nobody believes are worse than none. The pin is
+    /// validated here — a note pinned to something that does not exist is
+    /// refused at birth — and the `lines` hash, which only this side can
+    /// compute, is filled in from HEAD.
+    pub fn write_note(
+        &mut self,
+        title: &str,
+        pin: &str,
+        body: Option<String>,
+    ) -> Result<String, DitError> {
+        use dit_parse::note::{note_fence, NotePin};
+        let name = slug(title);
+        if name.is_empty() {
+            return Err(DitError::Refuse(
+                "a note title needs letters or digits".into(),
+            ));
+        }
+        let mut pin = NotePin::parse_pin(pin).ok_or_else(|| {
+            DitError::Refuse(format!(
+                "cannot read the pin `{pin}` — it is written as one of                  `symbol <root>:<path> <name>`, `lines <path> <a>-<b>`, `branch <name>`"
+            ))
+        })?;
+        match &mut pin {
+            NotePin::Symbol { root, path, name } => {
+                if !self.dit.config.code.iter().any(|r| &r.id == root) {
+                    return Err(DitError::Refuse(format!(
+                        "`{root}` is not a registered code root — `dit code` maps the roots in                          .dit/config.yaml"
+                    )));
+                }
+                let defined = self
+                    .dit
+                    .index
+                    .code_symbols_of(root, path)
+                    .map(|symbols| symbols.iter().any(|s| &s.name == name))
+                    .unwrap_or(false);
+                if !defined {
+                    return Err(DitError::Refuse(format!(
+                        "`{path}` in root `{root}` defines no `{name}` — run `dit code refresh`                          if the map is behind"
+                    )));
+                }
+            }
+            NotePin::Lines {
+                path,
+                start,
+                end,
+                hash,
+            } => {
+                let text = self
+                    .dit
+                    .repo
+                    .show_text(&format!("HEAD:{path}"))
+                    .ok_or_else(|| DitError::Refuse(format!("`{path}` is not in HEAD")))?;
+                let lines: Vec<&str> = text.lines().collect();
+                if *end as usize > lines.len() {
+                    return Err(DitError::Refuse(format!(
+                        "`{path}` has {} lines — the pin names {start} to {end}",
+                        lines.len()
+                    )));
+                }
+                let slice = lines[*start as usize - 1..*end as usize].join("\n");
+                *hash = self.dit.repo.hash_bytes(slice.as_bytes())?;
+            }
+            NotePin::Branch { name } => {
+                if !self.dit.repo.has_branch(name) {
+                    return Err(DitError::Refuse(format!(
+                        "no branch `{name}` — a note pinned to what does not exist is born stale"
+                    )));
+                }
+            }
+        }
+        let path = format!("docs/notes/{name}.md");
+        DocPath::parse(&path)?;
+        match self.dit.read_doc(&path) {
+            Ok(_) => {
+                return Err(DitError::Refuse(format!(
+                    "a page already exists at `{path}` — open it, or choose another title"
+                )))
+            }
+            Err(DitError::Missing(_)) => {}
+            Err(e) => return Err(e),
+        }
+        let body = body.unwrap_or_else(|| "## Fact\n\n## Why".into());
+        let mut page = Document::parse("").map_err(|e| DitError::Refuse(e.to_string()))?;
+        page.set_raw("kind", &serialize_scalar("note"));
+        page.set_raw("title", &serialize_scalar(&name));
+        page.set_body(format!(
+            "Pinned to `{}`.\n\n{}\n\n{body}",
+            pin.written(),
+            note_fence(&pin),
+        ));
+        self.write_doc(&path, &page.serialize())?;
+        Ok(path)
+    }
 }
 
 #[cfg(test)]

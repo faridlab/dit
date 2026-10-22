@@ -714,3 +714,123 @@ fn doctor_names_a_digest_whose_source_moved() {
     assert_eq!(gone.len(), 1, "{gone:?}");
     assert!(gone[0].contains("no longer"), "{gone:?}");
 }
+
+/// A note is pinned to what it describes — a symbol, a range of lines, a
+/// branch (proposal Part 2, N4.5) — so `dit doctor` flags the note whose pin
+/// moved, and only then: a symbol that moved line stays fresh, an edit
+/// outside the pinned lines stays fresh, and pinning to a whole file is not
+/// offered at all.
+#[test]
+fn doctor_flags_a_note_whose_pin_moved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    let _ = workspace(path);
+    std::fs::create_dir_all(path.join("src")).unwrap();
+    std::fs::write(
+        path.join("src/hooks.ts"),
+        "export function useThing() { return 1; }\n",
+    )
+    .unwrap();
+    std::fs::write(path.join("notes-source.txt"), "alpha\nbeta\ngamma\n").unwrap();
+    // A code root, so the symbol pin can be judged against the map.
+    std::fs::create_dir_all(path.join(".dit")).unwrap();
+    std::fs::write(
+        path.join(".dit/config.yaml"),
+        "schema_version: 1\nlayout: root\nnumbering: local\ncode:\n  - { id: web, include: [\"src/**\"] }\n",
+    )
+    .unwrap();
+    let repo = Repo::open(path).unwrap();
+    repo.add(".").unwrap();
+    repo.commit("a hook and a source").unwrap();
+    let mut dit = dit_core::Dit::open(path).unwrap();
+    dit.refresh_code().unwrap();
+
+    let notes = |d: &dit_core::Dit, needle: &str| -> Vec<String> {
+        d.doctor()
+            .into_iter()
+            .filter(|x| x.code == "note" && x.message.contains(needle))
+            .map(|x| x.message)
+            .collect()
+    };
+
+    // A symbol pin: fresh while the file defines it, wherever it sits.
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.write_note(
+        "The hook's contract",
+        "symbol web:src/hooks.ts useThing",
+        None,
+    )
+    .unwrap();
+    tx.commit("dit docs note: the hook's contract").unwrap();
+    assert!(notes(&dit, "hook").is_empty(), "{:?}", notes(&dit, "hook"));
+
+    // Lines added above it: the symbol moved, the note stays fresh.
+    std::fs::write(
+        path.join("src/hooks.ts"),
+        "\n\nexport function useThing() { return 2; }\n",
+    )
+    .unwrap();
+    repo.add(".").unwrap();
+    repo.commit("shift the hook down").unwrap();
+    dit.refresh_code().unwrap();
+    assert!(
+        notes(&dit, "hook").is_empty(),
+        "a symbol pin survives the move: {:?}",
+        notes(&dit, "hook")
+    );
+
+    // The symbol gone: the note is stale.
+    std::fs::write(path.join("src/hooks.ts"), "export function other() {}\n").unwrap();
+    repo.add(".").unwrap();
+    repo.commit("rework the module").unwrap();
+    dit.refresh_code().unwrap();
+    let stale = notes(&dit, "hook");
+    assert_eq!(stale.len(), 1, "{stale:?}");
+    assert!(stale[0].contains("useThing"), "{stale:?}");
+
+    // A line-range pin: fresh while exactly those lines hold; an edit
+    // outside the range leaves it fresh.
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.write_note("Beta's meaning", "lines notes-source.txt 2-2", None)
+        .unwrap();
+    tx.commit("dit docs note: beta's meaning").unwrap();
+    assert!(notes(&dit, "beta").is_empty(), "{:?}", notes(&dit, "beta"));
+    std::fs::write(path.join("notes-source.txt"), "ALPHA\nbeta\ngamma\n").unwrap();
+    repo.add(".").unwrap();
+    repo.commit("retouch the first line").unwrap();
+    assert!(
+        notes(&dit, "beta").is_empty(),
+        "an edit outside the range: {:?}",
+        notes(&dit, "beta")
+    );
+    std::fs::write(path.join("notes-source.txt"), "alpha\nBETA\ngamma\n").unwrap();
+    repo.add(".").unwrap();
+    repo.commit("rework beta").unwrap();
+    assert_eq!(notes(&dit, "beta").len(), 1, "the pinned line changed");
+
+    // A branch pin: fresh while the branch exists, merged or deleted is stale.
+    repo.git(&["branch", "feature/units"]).unwrap();
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.write_note("Units work lives here", "branch feature/units", None)
+        .unwrap();
+    tx.commit("dit docs note: units").unwrap();
+    assert!(notes(&dit, "branch").is_empty());
+    repo.git(&["branch", "-D", "feature/units"]).unwrap();
+    assert_eq!(notes(&dit, "branch").len(), 1);
+
+    // A note pinned to something that does not exist is refused at birth.
+    let mut tx = dit.transaction("farid").unwrap();
+    for gone in [
+        "branch nope",
+        "symbol web:src/hooks.ts nothing",
+        "symbol nowhere:src/hooks.ts useThing",
+        "lines missing.txt 1-2",
+        "lines notes-source.txt 9-12",
+        "not a pin",
+    ] {
+        assert!(
+            tx.write_note("Gone", gone, None).is_err(),
+            "a note pinned to `{gone}` must be refused"
+        );
+    }
+}

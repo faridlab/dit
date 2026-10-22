@@ -506,6 +506,19 @@ impl Repo {
         Ok(results)
     }
 
+    /// Whether a local branch exists — a note pinned to a branch is fresh
+    /// while it does, and merged or deleted is stale. The `refs/heads/`
+    /// prefix keeps a branch name from being read as an option.
+    pub fn has_branch(&self, name: &str) -> bool {
+        self.run(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ])
+        .is_ok()
+    }
+
     /// The commits in `since..head`, newest first — what one sync brought in,
     /// or what landed while a session waited (ADR 0036).
     pub fn commits_between(&self, since: &str, head: &str) -> Result<Vec<String>, VcsError> {

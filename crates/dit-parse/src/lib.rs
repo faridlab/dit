@@ -25,6 +25,7 @@ pub mod links;
 pub mod morse;
 mod morse_import;
 mod morse_write;
+pub mod note;
 pub mod openapi;
 pub mod prosemirror;
 mod quote;

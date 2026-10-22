@@ -421,6 +421,76 @@ impl Dit {
                 }
             }
         }
+        // Notes are pinned to what they describe — a symbol, a range of
+        // lines, a branch (proposal Part 2, N4.5) — so a note that outlived
+        // its fact says so. Fresh is quiet: a symbol that moved line within
+        // its file holds, an edit outside pinned lines holds, and a pin on
+        // a code root that is no longer mapped says nothing (the map left,
+        // not the fact).
+        for entry in self.list_docs() {
+            let Ok(text) = self.read_doc(entry.path.as_str()) else {
+                continue;
+            };
+            for (_line, pin) in dit_parse::note::note_pins(&text) {
+                let stale = match &pin {
+                    dit_parse::note::NotePin::Symbol { root, path, name } => {
+                        if !self.config.code.iter().any(|r| r.id == *root) {
+                            continue;
+                        }
+                        let defined = self
+                            .index
+                            .code_symbols_of(root, path)
+                            .map(|symbols| symbols.iter().any(|s| s.name == *name))
+                            .unwrap_or(false);
+                        (!defined).then(|| {
+                            format!(
+                                "{} pins `{}` in {}:{}, which that file no longer defines",
+                                entry.path, name, root, path
+                            )
+                        })
+                    }
+                    dit_parse::note::NotePin::Lines {
+                        path,
+                        start,
+                        end,
+                        hash,
+                    } => {
+                        let current = self
+                            .repo
+                            .show_text(&format!("HEAD:{path}"))
+                            .and_then(|text| {
+                                let lines: Vec<&str> = text.lines().collect();
+                                (*end as usize <= lines.len())
+                                    .then(|| lines[*start as usize - 1..*end as usize].join("\n"))
+                            })
+                            .and_then(|slice| self.repo.hash_bytes(slice.as_bytes()).ok());
+                        match current {
+                            Some(seen) if &seen == hash => None,
+                            Some(_) => Some(format!(
+                                "{} pins {} lines {}-{}, which have since changed",
+                                entry.path, path, start, end
+                            )),
+                            None => Some(format!(
+                                "{} pins {} lines {}-{}, which are gone — the file shrank or                                  left",
+                                entry.path, path, start, end
+                            )),
+                        }
+                    }
+                    dit_parse::note::NotePin::Branch { name } => {
+                        if self.repo.has_branch(name) {
+                            continue;
+                        }
+                        Some(format!(
+                            "{} pins branch `{}`, which is merged or deleted",
+                            entry.path, name
+                        ))
+                    }
+                };
+                if let Some(message) = stale {
+                    out.push(Diagnostic::warn("note", message));
+                }
+            }
+        }
         if self.repo.merge_driver_ready() {
             out.push(Diagnostic::ok(
                 "merge-driver",

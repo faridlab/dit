@@ -1613,3 +1613,83 @@ fn arrivals_and_brief_are_stateless_reads() {
     );
     assert!(stdout(&full).contains("Looks good"), "{}", stdout(&full));
 }
+
+/// A note pinned to a branch (proposal Part 2, N4.5): fresh while the branch
+/// exists, named by `dit doctor` once it merges or dies, and refused at birth
+/// when what it pins does not exist.
+#[test]
+fn a_note_pinned_to_a_branch_flags_when_it_merges() {
+    let tmp = tempfile::tempdir().unwrap();
+    dit(tmp.path(), &["init"]);
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(tmp.path())
+            .output()
+            .unwrap()
+    };
+    git(&["branch", "feature/units"]);
+
+    let body = tmp.path().join("fact.md");
+    std::fs::write(&body, "## Fact\nUnits convert through the shared table.\n\n## Why\nTwo bugs came from local conversions.\n").unwrap();
+    let made = dit(
+        tmp.path(),
+        &[
+            "--me",
+            "agent",
+            "docs",
+            "note",
+            "Units convert once",
+            "--pin",
+            "branch feature/units",
+            "--body-file",
+            "fact.md",
+        ],
+    );
+    assert!(made.status.success(), "{}", stderr(&made));
+    assert_eq!(stdout(&made).trim(), "docs/notes/units-convert-once.md");
+    let text =
+        std::fs::read_to_string(tmp.path().join("docs/notes/units-convert-once.md")).unwrap();
+    assert!(text.contains("```dit-note"), "{text}");
+    assert!(text.contains("shared table"), "{text}");
+
+    let clean = dit(tmp.path(), &["doctor"]);
+    assert!(clean.status.success(), "{}", stderr(&clean));
+    assert!(
+        !stdout(&clean).contains("pins branch"),
+        "{}",
+        stdout(&clean)
+    );
+
+    git(&["branch", "-D", "feature/units"]);
+    let stale = dit(tmp.path(), &["doctor"]);
+    assert!(
+        stdout(&stale).contains("merged or deleted"),
+        "{}",
+        stdout(&stale)
+    );
+
+    let refused = dit(
+        tmp.path(),
+        &[
+            "--me",
+            "agent",
+            "docs",
+            "note",
+            "Gone",
+            "--pin",
+            "branch nope",
+        ],
+    );
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("no branch"),
+        "{}",
+        stderr(&refused)
+    );
+}
+
+/// The session reads (proposal Part 2): `dit ai news` prints the agent
+/// lines, and `dit ai brief --remember` keeps this machine's end commit —
+/// the second run starts where the first ended.
+#[test]

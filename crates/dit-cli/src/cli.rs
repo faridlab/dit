@@ -759,6 +759,24 @@ pub(crate) enum Docs {
         #[arg(required = true, trailing_var_arg = true)]
         title: Vec<String>,
     },
+    /// Write a note pinned to what it describes (proposal Part 2): a fact
+    /// with its why, pinned to a code symbol, a range of lines, or a branch
+    /// — never a whole file, which would flag stale on every unrelated
+    /// edit. `dit doctor` says when the pin moved. The pin is written as
+    /// `symbol <root>:<path> <name>`, `lines <path> <a>-<b>` or
+    /// `branch <name>`.
+    Note {
+        /// The note's title, quoted; the page lands at
+        /// `docs/notes/<name>.md`.
+        title: String,
+        /// What the note is pinned to, in the fence's own form.
+        #[arg(long)]
+        pin: String,
+        /// The note's fact and why from a file, or stdin when `-`; without
+        /// it the page is seeded with `## Fact` and `## Why`.
+        #[arg(long = "body-file", value_name = "PATH|-")]
+        body_file: Option<String>,
+    },
     /// Digest a big source into a page: `dit docs digest design.html --as
     /// checkout` writes `docs/digests/checkout.md` recording the source's
     /// content hash in a `dit-digest` fence, so `dit doctor` says when the
