@@ -49,6 +49,7 @@ async fn get_code_roots(
             roots,
             parsed: report.parsed,
             problems: report.problems,
+            warnings: report.warnings,
         })
     })
     .await?;

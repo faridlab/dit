@@ -55,6 +55,262 @@ fn code_workspace(path: &Path) -> Dit {
     Dit::open(path).unwrap()
 }
 
+/// A Vite-shaped web app: the root `tsconfig.json` holds only `references`,
+/// and the `@/*` alias lives in `tsconfig.app.json` behind a block comment —
+/// the layout Vite scaffolds by default. `with_aliases` drops the `paths`
+/// from the app config, the shape of a map that read no alias at all.
+fn vite_workspace(path: &Path, with_aliases: bool) -> Dit {
+    let _ = workspace(path);
+    let app = if with_aliases {
+        "{\n  /* Bundler mode */\n  \"compilerOptions\": {\n    \"baseUrl\": \".\",\n    \"paths\": { \"@/*\": [\"./src/*\"] }\n  }\n}\n"
+    } else {
+        "{\n  /* Bundler mode */\n  \"compilerOptions\": { \"baseUrl\": \".\" }\n}\n"
+    };
+    let files: &[(&str, &str)] = &[
+        (
+            "tsconfig.json",
+            "{\n  \"files\": [],\n  \"references\": [\n    { \"path\": \"./tsconfig.app.json\" },\n    { \"path\": \"./tsconfig.node.json\" }\n  ]\n}\n",
+        ),
+        ("tsconfig.app.json", app),
+        (
+            "tsconfig.node.json",
+            "{\n  \"compilerOptions\": { \"baseUrl\": \".\" } }\n",
+        ),
+        (
+            "src/hooks.ts",
+            "export function useThing() { return 1; }\n",
+        ),
+        (
+            "src/pages/Page.tsx",
+            "import { useThing } from \"@/hooks\";\nexport function Page() { return useThing(); }\n",
+        ),
+    ];
+    for (rel, text) in files {
+        let p = path.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    std::fs::create_dir_all(path.join(".dit")).unwrap();
+    std::fs::write(
+        path.join(".dit/config.yaml"),
+        "schema_version: 1\nlayout: root\nnumbering: local\ncode:\n  - { id: web, include: [\"src/**\"] }\n",
+    )
+    .unwrap();
+    let repo = Repo::open(path).unwrap();
+    repo.add(".").unwrap();
+    repo.commit("a vite web app").unwrap();
+    Dit::open(path).unwrap()
+}
+
+/// An alias-shaped import that resolves as an external package is the sign
+/// of an alias the map did not read: the refresh says so instead of looking
+/// complete while `users` comes back empty.
+#[test]
+fn a_missed_alias_warns_on_the_refresh_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = vite_workspace(tmp.path(), false);
+    let report = dit.refresh_code().unwrap();
+    assert_eq!(report.unresolved, 0, "external, not unresolved: {report:?}");
+    assert_eq!(report.warnings.len(), 1, "{report:?}");
+    assert!(report.warnings[0].contains("@/hooks"), "{report:?}");
+    assert!(
+        dit.code_users("useThing").unwrap().is_empty(),
+        "the import really was missed"
+    );
+}
+
+/// Vite's default layout splits the tsconfig: the root file holds only
+/// `references`, and the alias lives in `tsconfig.app.json` behind a block
+/// comment. The map follows the references, keeps `"@/*"` intact — its `/*`
+/// sits inside a string, not a comment — and so answers through `@/`.
+#[test]
+fn vite_solution_style_tsconfigs_still_map_their_aliases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = vite_workspace(tmp.path(), true);
+    dit.refresh_code().unwrap();
+
+    let users = dit.code_users("useThing").unwrap();
+    assert_eq!(users.len(), 1, "{users:?}");
+    assert_eq!(users[0].path, "src/pages/Page.tsx");
+}
+
+/// A Python repository shaped like the ones the proposal measured: namespace
+/// packages (no `__init__.py`), a `testing/` root, relative imports,
+/// function-local and `TYPE_CHECKING` imports, an `__init__.py` re-export,
+/// `__all__`, a star import, a stale import, and a local folder shadowed by
+/// a dependency.
+fn python_workspace(path: &Path) -> Dit {
+    let _ = workspace(path);
+    let files: &[(&str, &str)] = &[
+        // The dependency that shadows the local folder lives at a depth.
+        ("airbyte/requirements.txt", "airbyte==0.45.0\nhttpx==0.27\n"),
+        ("airbyte/pipelines/main.py", "import pipelines.config\n"),
+        // Namespace packages: acme/ holds code, no __init__ anywhere.
+        (
+            "acme/domain/model.py",
+            "class OrderService:\n    pass\n",
+        ),
+        (
+            "acme/domain/logic.py",
+            "from acme.domain.model import OrderService\n",
+        ),
+        (
+            "acme/application/service/gate.py",
+            "__all__ = [\"run_gate\"]\ndef run_gate():\n    from acme.domain import model\n    return model\n",
+        ),
+        (
+            "acme/application/api/router.py",
+            "from acme.domain.model import OrderService\nfrom acme.domain.model.typo import Gone\nfrom acme.domain import *\nfrom typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from acme.domain.logic import apply\n",
+        ),
+        // A regular package whose __init__ re-exports, and a relative
+        // import two levels up.
+        (
+            "api/company/__init__.py",
+            "from acme.domain.model import OrderService as OrderService\n",
+        ),
+        (
+            "api/company/views.py",
+            "from acme.domain.model import OrderService\nfrom .helpers import format_one\n",
+        ),
+        (
+            "api/company/client.py",
+            "from api.company import OrderService\n",
+        ),
+        ("api/company/helpers.py", "def format_one(x):\n    return x\n"),
+        (
+            "api/company/deep/leaf.py",
+            "from ..helpers import format_one\n",
+        ),
+        // The second source root: a `tests/__init__.py` marks it, and tests
+        // import under `tests.`.
+        ("testing/tests/__init__.py", ""),
+        (
+            "testing/tests/common_utils_test.py",
+            "def util():\n    return 1\n",
+        ),
+        (
+            "testing/tests/other_test.py",
+            "import tests.common_utils_test\nfrom tests.common_utils_test import util\n",
+        ),
+        // A local folder named like the installed package it shadows.
+        (
+            "api/shadow.py",
+            "import airbyte as ab\n",
+        ),
+    ];
+    for (rel, text) in files {
+        let p = path.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    std::fs::create_dir_all(path.join(".dit")).unwrap();
+    std::fs::write(
+        path.join(".dit/config.yaml"),
+        "schema_version: 1\nlayout: root\nnumbering: local\ncode:\n  - { id: backend, include: [\"**\"] }\n",
+    )
+    .unwrap();
+    let repo = Repo::open(path).unwrap();
+    repo.add(".").unwrap();
+    repo.commit("a python backend").unwrap();
+    Dit::open(path).unwrap()
+}
+
+/// ADR 0025 milestone: Python resolves strictly — the forms are kept apart,
+/// namespace packages are packages, a dependency read at any depth wins over
+/// a local folder, and the refresh says which roots it used.
+#[test]
+fn python_imports_resolve_strictly_and_barrels_are_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = python_workspace(tmp.path());
+    let report = dit.refresh_code().unwrap();
+    assert_eq!(report.unresolved, 1, "the stale import: {report:?}");
+    assert!(
+        report.notes.iter().any(|n| n.contains("backend")
+            && n.contains("\"\" (the repository)")
+            && n.contains("`testing`")),
+        "the roots it used are printed: {:?}",
+        report.notes
+    );
+
+    // Blast radius: a direct importer, a TYPE_CHECKING one, and one through
+    // the package's barrel.
+    let users = dit.code_users("OrderService").unwrap();
+    let paths: Vec<&str> = users.iter().map(|u| u.path.as_str()).collect();
+    for expected in [
+        "acme/domain/logic.py",
+        "acme/application/api/router.py",
+        "api/company/views.py",
+        "api/company/client.py",
+    ] {
+        assert!(paths.contains(&expected), "{expected} missing: {users:?}");
+    }
+    let client = users
+        .iter()
+        .find(|u| u.path == "api/company/client.py")
+        .expect("through the barrel");
+    assert_eq!(
+        client.via.as_deref(),
+        Some("api/company/__init__.py"),
+        "the __init__ re-export is a hop, not a user: {users:?}"
+    );
+
+    // What a file imports, resolved to files — and the second source root.
+    let uses = dit.code_uses("api/company/views.py").unwrap();
+    let targets: Vec<Option<&str>> = uses.imports.iter().map(|i| i.target.as_deref()).collect();
+    assert!(targets.contains(&Some("acme/domain/model.py")), "{uses:?}");
+    assert!(
+        targets.contains(&Some("api/company/helpers.py")),
+        "{uses:?}"
+    );
+    let tests = dit.code_uses("testing/tests/other_test.py").unwrap();
+    assert!(
+        tests
+            .imports
+            .iter()
+            .any(|i| i.target.as_deref() == Some("testing/tests/common_utils_test.py")),
+        "the testing root resolves `tests.` imports: {tests:?}"
+    );
+
+    // The stale import stays unresolved instead of guessing, and a star from
+    // a namespace package is a package, not a file.
+    let router = dit.code_uses("acme/application/api/router.py").unwrap();
+    assert!(
+        router
+            .imports
+            .iter()
+            .any(|i| i.specifier == "acme.domain.model.typo:Gone" && i.target.is_none()),
+        "{router:?}"
+    );
+    assert!(
+        router
+            .imports
+            .iter()
+            .any(|i| i.specifier == "acme.domain:*" && i.target.is_none()),
+        "{router:?}"
+    );
+    assert!(report.packages >= 1, "{report:?}");
+
+    // A dependency read at depth shadows the local folder.
+    let shadow = dit.code_uses("api/shadow.py").unwrap();
+    assert!(
+        shadow
+            .imports
+            .iter()
+            .any(|i| i.specifier == "airbyte" && i.external),
+        "the installed package, not the local folder: {shadow:?}"
+    );
+
+    // The chain from a view to the model.
+    let path = dit
+        .code_path("api/company/views.py", "acme/domain/model.py")
+        .unwrap();
+    assert_eq!(
+        path,
+        vec!["api/company/views.py", "acme/domain/model.py"],
+        "a direct import is one hop: {path:?}"
+    );
+}
+
 #[test]
 fn the_code_map_answers_who_uses_what_through_aliases_and_barrels() {
     let tmp = tempfile::tempdir().unwrap();
@@ -527,7 +783,7 @@ fn the_code_map_is_drawn_one_folder_at_a_time_and_one_file_in_focus() {
         .edges
         .contains(&(idx("src/pages/Page.tsx"), idx("src/crud/hooks.ts"))));
     let hooks = &all.files[idx("src/crud/hooks.ts") as usize];
-    assert_eq!(hooks.2, 2, "Page and the barrel import it: {hooks:?}");
+    assert_eq!(hooks.3, 2, "Page and the barrel import it: {hooks:?}");
     assert!(all.files[idx("src/generated/Model.ts") as usize].1);
 
     let focus = dit.code_neighbourhood("src/crud/hooks.ts").unwrap();

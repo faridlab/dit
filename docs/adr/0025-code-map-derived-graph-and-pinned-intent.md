@@ -434,3 +434,37 @@ graph built at the same commit:
       `dit ai spec` stops presenting it as guidance.
 - [ ] `tree-sitter` and the grammar crates build on the workspace `rust-version`,
       pass `cargo deny`, and are recorded in DESIGN §9.
+
+## Addendum: Python (2026-10-22)
+
+Python joins the map under the same rules, with four decisions of its own:
+
+1. **The import's form is carried in the specifier.** `import a.b.c` and
+   `from a.b import C` resolve differently, so the specifier keeps the form:
+   `a.b.c` for the first, `a.b:C` for the second (dots preserved for relative
+   forms), one import row per name — each name of a from-import can resolve to
+   a different file.
+2. **Resolution is strict, never guessing.** Segments are never dropped to
+   find something: a stale import such as `acme.domain.model.typo.X` is
+   unresolved, not the folder above it. This differs from Kotlin's
+   declaration-chasing loop, because Python's imports name module paths, not
+   declarations. One known divergence from CPython, accepted: a from-import
+   tries the submodule first, then a name bound inside the module; CPython
+   checks the module's own bindings first. They differ only when an
+   `__init__.py` binds a name that is also a submodule.
+3. **A package is reported, not dropped.** A namespace package (a directory
+   with no `__init__.py`, PEP 420) or a Kotlin wildcard resolves to
+   `Resolved::Package`, which the index stores as no target — but the refresh
+   counts packages next to unresolved imports, so a wrong map is visible
+   instead of silently missing edges. Directories without `__init__.py` are
+   packages, so a resolver that needs `__init__.py` would resolve nothing on
+   a repository like the one this was measured on (3 `__init__.py` files,
+   PEP 420 everywhere else).
+4. **Source roots are explicit or printed.** Roots are detected only where
+   unambiguous (the repository, a `src/` layout, the parent of a
+   `tests/__init__.py`); anything else is named with `python_paths:` in the
+   config, which replaces detection. Every refresh prints the roots it used —
+   a missing root is a visible fact, not a silent wrong answer. Installed
+   dependencies are read from every `requirements*.txt` and `pyproject.toml`
+   at any depth and never resolve locally, so a local folder named like an
+   installed package does not swallow its imports.

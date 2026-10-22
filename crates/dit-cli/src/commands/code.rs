@@ -23,6 +23,12 @@ pub(crate) fn code(cmd: CodeCmd, explicit: Option<&str>) -> Result<ExitCode, Dit
     for problem in &report.problems {
         eprintln!("{problem}");
     }
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    for note in &report.notes {
+        println!("note: {note}");
+    }
     if report.roots == 0 {
         println!(
             "no code roots registered — add one under `code:` in .dit/config.yaml, e.g.\n  code:\n    - {{ id: web, include: [\"src/**\"] }}"
@@ -57,13 +63,14 @@ pub(crate) fn code(cmd: CodeCmd, explicit: Option<&str>) -> Result<ExitCode, Dit
         }
         CodeCmd::Refresh { .. } => {
             println!(
-                "{} root(s), {} file(s): {} parsed, {} from cache, {} removed, {} unresolved import(s)",
+                "{} root(s), {} file(s): {} parsed, {} from cache, {} removed, {} unresolved import(s), {} package import(s)",
                 report.roots,
                 report.files,
                 report.parsed,
                 report.reused,
                 report.removed,
-                report.unresolved
+                report.unresolved,
+                report.packages
             );
         }
         CodeCmd::Uses {

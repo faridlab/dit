@@ -366,6 +366,7 @@ export function mockCodeRoots(): CodeRootsDto {
     ],
     parsed: 0,
     problems: [],
+    warnings: [],
   };
 }
 
@@ -440,7 +441,12 @@ export function mockCodeGraph(root: string): CodeGraphDto | null {
   });
   return {
     root,
-    files: files.map((f, i) => ({ path: f.path, generated: f.generated === true, users: users[i] ?? 0 })),
+    files: files.map((f, i) => ({
+      path: f.path,
+      generated: f.generated === true,
+      test: /\.test\.tsx$/.test(f.path),
+      users: users[i] ?? 0,
+    })),
     edges,
   };
 }

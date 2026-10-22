@@ -21,10 +21,9 @@ export const DEFAULT_FILTERS: GraphFilters = { generated: false, tests: true, mi
 
 export const MIN_USERS_STEPS = [0, 1, 3, 10] as const;
 
-/** A test file, by the conventions the repositories here use. */
-export function isTestPath(path: string): boolean {
-  return /\.(test|spec)\./.test(path) || path.includes("__tests__/") || path.startsWith("tests/") || path.includes("/tests/");
-}
+/** A test file, decided by the map itself and carried on the file — one
+ *  table, not a second convention re-derived in the browser. */
+
 
 export interface FilteredGraph {
   files: CodeGraphFileDto[];
@@ -43,7 +42,7 @@ export function filterGraph(graph: Pick<CodeGraphDto, "files" | "edges">, filter
   const source: number[] = [];
   graph.files.forEach((f, i) => {
     if (!filters.generated && f.generated) return;
-    if (!filters.tests && isTestPath(f.path)) return;
+    if (!filters.tests && f.test) return;
     if (f.users < filters.minUsers) return;
     keep[i] = files.length;
     files.push(f);

@@ -122,8 +122,18 @@ pub struct CodeReport {
     pub removed: usize,
     /// Imports that look local but name no file.
     pub unresolved: usize,
+    /// Imports resolved to a package rather than a file — Python namespace
+    /// packages and Kotlin wildcard imports.
+    pub packages: usize,
     /// Roots that could not be read, with why.
     pub problems: Vec<String>,
+    /// Refresh findings that do not stop the map — for now, imports that
+    /// look like a tsconfig path alias but resolved as external packages,
+    /// the sign of an alias the map did not read.
+    pub warnings: Vec<String>,
+    /// Informational lines a refresh wants said out loud — for now, the
+    /// Python source roots each code root used, so a missing one is visible.
+    pub notes: Vec<String>,
 }
 
 /// One import of a file, as `dit code uses` shows it.
@@ -229,8 +239,10 @@ pub struct CodeNeighbourhood {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeGraph {
     pub root: String,
-    /// `(path, generated, users)`, sorted by path.
-    pub files: Vec<(String, bool, usize)>,
+    /// `(path, generated, test, users)`, sorted by path. `test` comes from
+    /// `dit_model::is_test_path`, the one table, so the map screen filters
+    /// by what the map itself decided.
+    pub files: Vec<(String, bool, bool, usize)>,
     /// Imports as indexes into `files`: `(importer, imported)`.
     pub edges: Vec<(u32, u32)>,
 }
@@ -816,14 +828,24 @@ impl Dit {
             .filter(|(p, _)| CodeLang::of(p).is_some())
             .map(|(p, _)| p.clone())
             .collect();
+        let aliases = tsconfig_aliases(&|path| repo.show_text(&format!("{}:{path}", root.rev())));
+        // Python dependencies live at any depth — reading only the root file
+        // would let a local folder shadow an installed package.
+        let dependency_shas: Vec<String> = listed
+            .iter()
+            .filter(|(p, _)| python_dependency_file(p))
+            .map(|(_, b)| b.clone())
+            .collect();
+        let dependency_texts: Vec<String> = repo
+            .read_blobs(&dependency_shas)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .flatten()
+            .collect();
         let covered: Vec<(String, String)> = listed
             .into_iter()
             .filter(|(p, _)| CodeLang::of(p).is_some() && root.covers(p))
             .collect();
-        let aliases = tsconfig_aliases(
-            repo.show_text(&format!("{}:tsconfig.json", root.rev()))
-                .as_deref(),
-        );
 
         // Read what changed in one batch, then parse it across threads —
         // outside the index borrow.
@@ -892,15 +914,21 @@ impl Dit {
                 report.removed += 1;
             }
         }
-        for (path, blob, lang, facts) in &parsed {
+        for (path, blob, lang, mut facts) in parsed {
+            // A Python package's `__init__.py` passes its from-imports
+            // through: mark them here, where the path is known, not in
+            // `extract`, which only sees the text.
+            if lang == CodeLang::Python && path.ends_with("/__init__.py") {
+                dit_code::note_init_reexports(&mut facts);
+            }
             self.index
                 .replace_code_file(
                     &root.id,
-                    path,
-                    blob,
+                    &path,
+                    &blob,
                     lang.as_str(),
-                    root.is_generated(path) || facts.generated,
-                    facts,
+                    root.is_generated(&path) || facts.generated,
+                    &facts,
                 )
                 .map_err(|e| e.to_string())?;
         }
@@ -929,28 +957,76 @@ impl Dit {
         }
 
         // Resolve every import against the files that exist now.
+        let has_python = code_files
+            .iter()
+            .any(|f| f.ends_with(".py") || f.ends_with(".pyi"));
+        let python_roots: Vec<String> = if !root.python_paths.is_empty() {
+            root.python_paths.clone()
+        } else if has_python {
+            detected_python_roots(&code_files)
+        } else {
+            Vec::new()
+        };
+        let python_external = if has_python {
+            python_dependencies(&dependency_texts)
+        } else {
+            HashSet::new()
+        };
+        if has_python {
+            let said: Vec<String> = python_roots
+                .iter()
+                .map(|r| {
+                    if r.is_empty() {
+                        "\"\" (the repository)".to_owned()
+                    } else {
+                        format!("`{r}`")
+                    }
+                })
+                .collect();
+            report.notes.push(format!(
+                "code root `{}`: Python imports resolve under {}",
+                root.id,
+                said.join(", ")
+            ));
+        }
         let index = dit_code::RootIndex {
             files: &code_files,
             aliases: &aliases,
             kotlin: &kotlin,
+            python_roots: &python_roots,
+            python_external: &python_external,
         };
         let imports = self
             .index
             .code_imports_of_root(&root.id)
             .map_err(|e| e.to_string())?;
         let mut targets = Vec::new();
+        // An alias-shaped import that resolves as an external package is the
+        // sign of an alias the map did not read — count them as we go.
+        let mut alias_external = 0usize;
+        let mut alias_example = None;
         for imp in &imports {
             let lang = CodeLang::parse(&imp.lang).unwrap_or(CodeLang::Tsx);
             let (target, external) =
                 match dit_code::resolve(lang, &imp.path, &imp.specifier, &index) {
                     dit_code::Resolved::File(f) => (Some(f), false),
                     dit_code::Resolved::External => (None, true),
-                    dit_code::Resolved::Package => (None, false),
+                    dit_code::Resolved::Package => {
+                        report.packages += 1;
+                        (None, false)
+                    }
                     dit_code::Resolved::Unresolved => {
                         report.unresolved += 1;
                         (None, false)
                     }
                 };
+            if external
+                && matches!(lang, CodeLang::TypeScript | CodeLang::Tsx)
+                && alias_shaped(&imp.specifier)
+            {
+                alias_external += 1;
+                alias_example.get_or_insert_with(|| imp.specifier.clone());
+            }
             if imp.target != target || imp.external != external {
                 targets.push((imp.id, target, external));
             }
@@ -958,6 +1034,15 @@ impl Dit {
         self.index
             .set_code_import_targets(&targets)
             .map_err(|e| e.to_string())?;
+        if alias_external * 5 > imports.len() {
+            report.warnings.push(format!(
+                "code root `{}`: {} of {} imports look like tsconfig path aliases but resolve as external packages — an alias was probably missed, first: `{}`",
+                root.id,
+                alias_external,
+                imports.len(),
+                alias_example.unwrap_or_default()
+            ));
+        }
         let implied = implied_imports(&references, &kotlin.decls);
         self.index
             .replace_implied_imports(&root.id, &implied)
@@ -995,7 +1080,7 @@ impl Dit {
             Located::File(root, path) => (root, path),
             Located::Symbol(_, mut files) => files.remove(0),
         };
-        let imports = self
+        let imports: Vec<UsedImport> = self
             .index
             .code_imports_of(&root, &path)?
             .into_iter()
@@ -1007,6 +1092,26 @@ impl Dit {
                 reexport: i.reexport,
             })
             .collect();
+        // One row per name — a Python from-import — prints as one row per
+        // file: the names merged, the first (smallest) line kept. A
+        // re-export stays its own row: `users` treats it as a hop.
+        let mut grouped: Vec<UsedImport> = Vec::new();
+        for import in imports {
+            match grouped
+                .iter_mut()
+                .find(|g| g.target == import.target && g.reexport == import.reexport)
+            {
+                Some(g) => {
+                    for n in import.names {
+                        if !g.names.contains(&n) {
+                            g.names.push(n);
+                        }
+                    }
+                }
+                None => grouped.push(import),
+            }
+        }
+        let imports = grouped;
         let mut seen = HashSet::new();
         let calls = self
             .index
@@ -1299,7 +1404,10 @@ impl Dit {
         let files = listed
             .into_iter()
             .zip(users)
-            .map(|((path, generated), n)| (path, generated, n))
+            .map(|((path, generated), n)| {
+                let test = dit_model::is_test_path(&path);
+                (path, generated, test, n)
+            })
             .collect();
         Ok(CodeGraph {
             root: root.to_owned(),
@@ -1465,12 +1573,10 @@ impl Dit {
             });
         }
         out.sort_by(|a, b| {
-            let test =
-                |p: &str| p.contains(".test.") || p.contains("__tests__") || p.contains("/tests/");
             b.terms
                 .cmp(&a.terms)
                 .then(a.generated.cmp(&b.generated))
-                .then(test(&a.path).cmp(&test(&b.path)))
+                .then(dit_model::is_test_path(&a.path).cmp(&dit_model::is_test_path(&b.path)))
                 .then(b.users.cmp(&a.users))
                 .then(a.path.cmp(&b.path))
         });
@@ -1794,48 +1900,274 @@ enum Located {
     Symbol(String, Vec<(String, String)>),
 }
 
-/// `compilerOptions.paths` from a tsconfig, as `(pattern, target)` pairs
-/// with the leading `./` dropped. tsconfig allows comments and trailing
-/// commas, so both are stripped before parsing; a file that still does not
-/// parse yields no aliases rather than an error.
-fn tsconfig_aliases(text: Option<&str>) -> Vec<(String, String)> {
-    let Some(text) = text else {
-        return Vec::new();
-    };
-    let cleaned: String = text
-        .lines()
-        .map(|l| match l.find("//") {
-            Some(i) if !l[..i].contains('"') || l[..i].matches('"').count() % 2 == 0 => &l[..i],
-            _ => l,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let cleaned = strip_trailing_commas(&cleaned);
+/// `compilerOptions.paths` from a `tsconfig.json` and every file it points
+/// at — the projects under `references` (solution style, Vite's default
+/// layout) and the files it `extends` (relative paths only; a package name
+/// such as `@tsconfig/…` names nothing to read here) — as `(pattern,
+/// target)` pairs. Each file's `paths` resolve against its own `baseUrl`
+/// and directory, and the file closer to the root wins on a pattern both
+/// declare. `read` fetches a file by repository-relative path; a file that
+/// is missing or does not parse contributes nothing.
+fn tsconfig_aliases(read: &impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    let mut aliases = Vec::new();
+    let mut seen = HashSet::new();
+    tsconfig_at("tsconfig.json", 0, read, &mut seen, &mut aliases);
+    aliases
+}
+
+/// The walk stops past this many `references`/`extends` hops — deep enough
+/// for any real layout, shallow enough that a malformed chain ends.
+const TSCONFIG_CHAIN: usize = 8;
+
+/// Visit one tsconfig and everything it points at: the files it `extends`
+/// first — their declarations resolve against their own directories, and a
+/// `baseUrl` they declare is what this file inherits when it declares none —
+/// then the projects it `references`, which inherit nothing, as in a
+/// solution-style layout. Returns the `baseUrl` a file extending this one
+/// inherits; a cycle or a file already visited stops the walk.
+fn tsconfig_at(
+    path: &str,
+    depth: usize,
+    read: &impl Fn(&str) -> Option<String>,
+    seen: &mut HashSet<String>,
+    aliases: &mut Vec<(String, String)>,
+) -> Option<String> {
+    if depth > TSCONFIG_CHAIN || !seen.insert(path.to_owned()) {
+        return None;
+    }
+    let text = read(path)?;
+    let cleaned = strip_trailing_commas(&strip_tsconfig_comments(&text));
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&cleaned) else {
-        return Vec::new();
+        return None;
     };
-    let base = json["compilerOptions"]["baseUrl"]
+    let dir = path
+        .rsplit_once('/')
+        .map_or(String::new(), |(d, _)| d.to_owned());
+    let relative = |p: &str| p.starts_with("./") || p.starts_with("../");
+
+    let mut chain_base = None;
+    let extends: Vec<&str> = match &json["extends"] {
+        serde_json::Value::String(s) => vec![s.as_str()],
+        serde_json::Value::Array(list) => list.iter().filter_map(|v| v.as_str()).collect(),
+        _ => Vec::new(),
+    };
+    for parent in extends.iter().filter(|p| relative(p)) {
+        if let Some(base) = tsconfig_at(&join_ts_path(&dir, parent), depth + 1, read, seen, aliases)
+        {
+            if chain_base.is_none() {
+                chain_base = Some(base);
+            }
+        }
+    }
+    // A `baseUrl` of its own resolves against this file's directory, and is
+    // what its own `paths` — and a file extending it — stand on.
+    let own_base = json["compilerOptions"]["baseUrl"]
         .as_str()
-        .unwrap_or(".")
-        .trim_start_matches("./")
-        .trim_end_matches('/')
-        .trim_start_matches('.');
-    let Some(paths) = json["compilerOptions"]["paths"].as_object() else {
-        return Vec::new();
-    };
-    paths
-        .iter()
-        .filter_map(|(pattern, targets)| {
-            let target = targets.as_array()?.first()?.as_str()?;
-            let target = target.trim_start_matches("./");
-            let target = if base.is_empty() {
-                target.to_owned()
-            } else {
-                format!("{base}/{target}")
+        .map(|b| join_ts_path(&dir, b));
+    let effective_base = own_base.clone().or(chain_base);
+
+    if let Some(paths) = json["compilerOptions"]["paths"].as_object() {
+        for (pattern, targets) in paths {
+            let Some(target) = targets
+                .as_array()
+                .and_then(|t| t.first())
+                .and_then(|t| t.as_str())
+            else {
+                continue;
             };
-            Some((pattern.clone(), target))
-        })
-        .collect()
+            let target = target.trim_start_matches("./");
+            let target = match effective_base.as_deref() {
+                Some(base) if !base.is_empty() => format!("{base}/{target}"),
+                _ => target.to_owned(),
+            };
+            aliases.retain(|(p, _)| p != pattern);
+            aliases.push((pattern.clone(), target));
+        }
+    }
+    for reference in json["references"].as_array().into_iter().flatten() {
+        if let Some(rel) = reference["path"].as_str().filter(|p| relative(p)) {
+            tsconfig_at(&join_ts_path(&dir, rel), depth + 1, read, seen, aliases);
+        }
+    }
+    effective_base
+}
+
+/// Join a tsconfig's relative path — a `baseUrl`, an `extends`, a
+/// `references[].path` — against its file's directory, normalising `.` and
+/// `..` and clamping at the repository root.
+fn join_ts_path(dir: &str, rel: &str) -> String {
+    let mut parts: Vec<&str> = dir
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    for seg in rel.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+/// The prefixes a path alias conventionally takes — what an import that
+/// resolved as an external package, but was probably meant to be local,
+/// starts with.
+fn alias_shaped(specifier: &str) -> bool {
+    specifier.starts_with("@/") || specifier.starts_with("~/") || specifier.starts_with('#')
+}
+
+/// A file Python dependencies are read from, at any depth in the repository:
+/// `requirements*.txt` or `pyproject.toml`. Reading only the root one lets a
+/// local folder shadow an installed package (`airbyte/` holding its own
+/// `requirements.txt`).
+fn python_dependency_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    (name.starts_with("requirements") && name.ends_with(".txt")) || name == "pyproject.toml"
+}
+
+/// Installed dependency names from the dependency files' texts, normalised
+/// (`-` to `_`, lower case): a name listed here never resolves locally, even
+/// when a local folder shares it.
+fn python_dependencies(texts: &[String]) -> HashSet<String> {
+    fn normalise(spec: &str) -> Option<String> {
+        let head: String = spec
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.' || *c == '_')
+            .collect();
+        let head = head.trim_end_matches(['.', '-']).to_ascii_lowercase();
+        (!head.is_empty()).then(|| head.replace('-', "_"))
+    }
+    let mut out = HashSet::new();
+    for text in texts {
+        if text.contains("[project]") || text.contains("[tool.") {
+            // PEP 621: `dependencies = [...]`, and every group under
+            // `[project.optional-dependencies]`.
+            let mut in_optional = false;
+            let mut in_array = false;
+            for line in text.lines() {
+                let t = line.trim();
+                if t.starts_with('[') {
+                    in_optional = t.starts_with("[project.optional-dependencies]");
+                    in_array = false;
+                    continue;
+                }
+                let opens_dependencies =
+                    (!in_array && t.starts_with("dependencies") && t.contains('['))
+                        || (in_optional && t.contains("= ["));
+                if opens_dependencies {
+                    in_array = true;
+                }
+                if in_array {
+                    for piece in t.split(['"', '\'']) {
+                        if !piece.trim().is_empty() && !piece.contains(']') && !piece.contains('=')
+                        {
+                            if let Some(name) = normalise(piece) {
+                                out.insert(name);
+                            }
+                        }
+                    }
+                    if t.contains(']') {
+                        in_array = false;
+                    }
+                }
+            }
+        } else {
+            // requirements lines: `name==1.0`, `name[extra]>=2`, markers.
+            for line in text.lines() {
+                let line = line.split('#').next().unwrap_or(line).trim();
+                if line.is_empty() || line.starts_with('-') {
+                    continue;
+                }
+                if let Some(name) = normalise(line) {
+                    out.insert(name);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Where Python imports resolve under, when the config does not name them:
+/// the repository itself, a `src/` layout, and the parent of every
+/// `tests/__init__.py` or `test/__init__.py` — kept to what is unambiguous.
+fn detected_python_roots(files: &HashSet<String>) -> Vec<String> {
+    let mut roots = vec![String::new()];
+    if files
+        .iter()
+        .any(|f| f.starts_with("src/") && f.ends_with(".py"))
+        && !files.contains("src/__init__.py")
+    {
+        roots.push("src".to_owned());
+    }
+    for f in files {
+        for tests in ["tests/__init__.py", "test/__init__.py"] {
+            if let Some(parent) = f.strip_suffix(&format!("/{tests}")) {
+                roots.push(parent.to_owned());
+            }
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+/// Strip `//` line and `/* … */` block comments outside strings — an alias
+/// pattern such as `"@/*"` carries a comment opener inside its quotes, so a
+/// stripper that does not track strings would eat the `paths` block. A
+/// newline inside a block comment stays, so a comma before it still has its
+/// closing brace next for `strip_trailing_commas`.
+fn strip_tsconfig_comments(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+                i += 1;
+            }
+            '/' if chars.get(i + 1) == Some(&'/') => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '/' if chars.get(i + 1) == Some(&'*') => {
+                i += 2;
+                while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                    if chars[i] == '\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+                i = (i + 2).min(chars.len());
+                out.push(' ');
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// Drop a comma that only a closing `}` or `]` follows, outside strings.
@@ -1877,17 +2209,112 @@ mod tests {
     #[test]
     fn tsconfig_paths_become_aliases_through_comments_and_base_url() {
         let text = "{\n  // a comment\n  \"compilerOptions\": {\n    \"baseUrl\": \".\",\n    \"paths\": { \"@/*\": [\"./src/*\"], \"~lib\": [\"lib/index.ts\"], },\n  }\n}\n";
-        let aliases = tsconfig_aliases(Some(text));
+        let read = |_: &str| Some(text.to_owned());
+        let aliases = tsconfig_aliases(&read);
         assert!(
             aliases.contains(&("@/*".to_owned(), "src/*".to_owned())),
             "{aliases:?}"
         );
         assert!(aliases.contains(&("~lib".to_owned(), "lib/index.ts".to_owned())));
-        assert!(tsconfig_aliases(Some("not json")).is_empty());
+        let broken = |_: &str| Some("not json".to_owned());
+        assert!(tsconfig_aliases(&broken).is_empty());
+        let gone = |_: &str| None;
+        assert!(tsconfig_aliases(&gone).is_empty());
         let based = "{ \"compilerOptions\": { \"baseUrl\": \"./app\", \"paths\": { \"@/*\": [\"src/*\"] } } }";
+        let read = |_: &str| Some(based.to_owned());
         assert_eq!(
-            tsconfig_aliases(Some(based)),
+            tsconfig_aliases(&read),
             vec![("@/*".to_owned(), "app/src/*".to_owned())]
+        );
+    }
+
+    /// A test helper: read tsconfigs from a fixed list of files.
+    fn files<'a>(map: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |path| {
+            map.iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, t)| (*t).to_owned())
+        }
+    }
+
+    /// The shape Vite scaffolds: the root tsconfig holds only `references`,
+    /// and the alias lives in `tsconfig.app.json` behind a block comment —
+    /// with `"@/*"` in a string, its `/*` not a comment opener.
+    #[test]
+    fn vite_solution_style_references_carry_the_aliases() {
+        let map = [
+            (
+                "tsconfig.json",
+                "{\n  \"files\": [],\n  \"references\": [\n    { \"path\": \"./tsconfig.app.json\" },\n    { \"path\": \"./tsconfig.node.json\" }\n  ]\n}",
+            ),
+            (
+                "tsconfig.app.json",
+                "{\n  /* Bundler mode */\n  \"compilerOptions\": {\n    \"baseUrl\": \".\",\n    \"paths\": { \"@/*\": [\"./src/*\"] }\n  }\n}",
+            ),
+            (
+                "tsconfig.node.json",
+                "{\n  \"compilerOptions\": { \"baseUrl\": \".\", \"paths\": { \"#/*\": [\"./scripts/*\"] } }\n}",
+            ),
+        ];
+        let aliases = tsconfig_aliases(&files(&map));
+        assert_eq!(
+            aliases,
+            vec![
+                ("@/*".to_owned(), "src/*".to_owned()),
+                ("#/*".to_owned(), "scripts/*".to_owned()),
+            ]
+        );
+    }
+
+    /// A file that extends another stands on the parent's `baseUrl`, which
+    /// resolves against the parent's own directory; a package name names
+    /// nothing to read and is skipped.
+    #[test]
+    fn extends_carries_a_base_url_from_the_parent() {
+        let map = [
+            (
+                "tsconfig.json",
+                "{ \"extends\": \"./configs/base.json\", \"compilerOptions\": { \"paths\": { \"@x/*\": [\"x/*\"] } } }",
+            ),
+            (
+                "configs/base.json",
+                "{ \"compilerOptions\": { \"baseUrl\": \"./app\" } }",
+            ),
+        ];
+        let aliases = tsconfig_aliases(&files(&map));
+        assert_eq!(
+            aliases,
+            vec![("@x/*".to_owned(), "configs/app/x/*".to_owned())]
+        );
+
+        // A package `extends` is not a file to read, and the pattern it
+        // would have carried a `baseUrl` for resolves against the child.
+        let map = [(
+            "tsconfig.json",
+            "{ \"extends\": \"@tsconfig/node20/tsconfig.json\", \"compilerOptions\": { \"baseUrl\": \".\", \"paths\": { \"@/*\": [\"src/*\"] } } }",
+        )];
+        let aliases = tsconfig_aliases(&files(&map));
+        assert_eq!(aliases, vec![("@/*".to_owned(), "src/*".to_owned())]);
+    }
+
+    /// A `references` cycle stops the walk without losing the aliases the
+    /// files on it declare.
+    #[test]
+    fn reference_cycles_stop_the_walk() {
+        let map = [
+            (
+                "tsconfig.json",
+                "{ \"references\": [ { \"path\": \"./a.json\" } ] }",
+            ),
+            (
+                "a.json",
+                "{ \"references\": [ { \"path\": \"./tsconfig.json\" } ], \"compilerOptions\": { \"baseUrl\": \".\", \"paths\": { \"~/lib\": [\"lib/index.ts\"] } } }",
+            ),
+        ];
+        let aliases = tsconfig_aliases(&files(&map));
+        assert_eq!(
+            aliases,
+            vec![("~/lib".to_owned(), "lib/index.ts".to_owned())]
         );
     }
 }

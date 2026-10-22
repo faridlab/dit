@@ -710,7 +710,10 @@ impl Index {
         Ok(())
     }
 
-    /// The files importing `target` in a root.
+    /// The files importing `target` in a root — one row per file, the names
+    /// of every import that reaches it merged, so a from-import split per
+    /// name does not count a file twice. A re-export stays its own row:
+    /// `users` treats it as a hop, not a user.
     pub fn code_importers(
         &self,
         root: &str,
@@ -730,7 +733,24 @@ impl Index {
                 reexport: r.get(4)?,
             })
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut out: Vec<CodeImporter> = Vec::new();
+        for row in rows.collect::<Result<Vec<_>, _>>()? {
+            match out
+                .iter_mut()
+                .find(|g| g.path == row.path && g.reexport == row.reexport)
+            {
+                Some(g) => {
+                    g.line = g.line.min(row.line);
+                    for n in row.names {
+                        if !g.names.contains(&n) {
+                            g.names.push(n);
+                        }
+                    }
+                }
+                None => out.push(row),
+            }
+        }
+        Ok(out)
     }
 
     /// Symbols with exactly this name, anywhere.

@@ -66,6 +66,13 @@ pub struct RootIndex<'a> {
     /// `(pattern, target)` from `tsconfig.json` `paths`, e.g. `("@/*", "src/*")`.
     pub aliases: &'a [(String, String)],
     pub kotlin: &'a KotlinIndex,
+    /// The directories Python imports resolve under, as prefixes (`""` is
+    /// the code root itself), in order.
+    pub python_roots: &'a [String],
+    /// First segments of installed dependencies (from `requirements*.txt`,
+    /// `pyproject.toml`): never resolved locally, even when a local folder
+    /// shares the name.
+    pub python_external: &'a HashSet<String>,
 }
 
 /// Resolve one specifier written in `from`.
@@ -74,6 +81,7 @@ pub fn resolve(lang: CodeLang, from: &str, specifier: &str, root: &RootIndex<'_>
         CodeLang::TypeScript | CodeLang::Tsx => resolve_ts(from, specifier, root),
         CodeLang::Rust => resolve_rust(from, specifier, root),
         CodeLang::Kotlin => resolve_kotlin(specifier, root.kotlin),
+        CodeLang::Python => resolve_python(from, specifier, root),
     }
 }
 
@@ -108,6 +116,120 @@ fn resolve_kotlin(spec: &str, k: &KotlinIndex) -> Resolved {
 
 fn parent(path: &str) -> &str {
     path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+/// Python resolution, strict like the interpreter: no dropping segments, no
+/// guessing. The import's form is carried in the specifier — `a.b.c` for
+/// `import a.b.c`, `a.b:C` for `from a.b import C`, leading dots kept for
+/// relative forms — because the two forms resolve differently.
+fn resolve_python(from: &str, specifier: &str, root: &RootIndex<'_>) -> Resolved {
+    let (module, name) = match specifier.split_once(':') {
+        Some((m, n)) => (m, Some(n)),
+        None => (specifier, None),
+    };
+    let dots = module.chars().take_while(|c| *c == '.').count();
+    let body = &module[dots..];
+    if dots > 0 {
+        // One dot is the importing file's own directory, each extra climbs
+        // one; past the top of the repository is past every code root.
+        let mut dir = parent(from).to_owned();
+        for _ in 1..dots {
+            match dir.rsplit_once('/') {
+                Some((up, _)) => dir = up.to_owned(),
+                None => return Resolved::Unresolved,
+            }
+        }
+        return resolve_under(&dir, body, name, root).unwrap_or(Resolved::Unresolved);
+    }
+    // A listed dependency never resolves locally, even when a local folder
+    // shares its name — it is checked before the roots, not after.
+    let head = body.split('.').next().unwrap_or_default();
+    if root.python_external.contains(head) {
+        return Resolved::External;
+    }
+    for prefix in root.python_roots {
+        if let Some(found) = resolve_under(prefix, body, name, root) {
+            return found;
+        }
+    }
+    // Nothing under any root: a local first segment that names nothing is
+    // unresolved; anything else is an unlisted package.
+    let local = root.python_roots.iter().any(|prefix| {
+        let head_path = if prefix.is_empty() {
+            head.to_owned()
+        } else {
+            format!("{prefix}/{head}")
+        };
+        python_module_file(&head_path, root.files).is_some()
+            || namespace_dir(&head_path, root.files)
+    });
+    if local {
+        Resolved::Unresolved
+    } else {
+        Resolved::External
+    }
+}
+
+/// Resolve one import form under one directory: `M(x)` — the module file —
+/// first, then for a from-import the module of the name taken, then the
+/// module's own file, then a namespace package exactly.
+fn resolve_under(
+    dir: &str,
+    body: &str,
+    name: Option<&str>,
+    root: &RootIndex<'_>,
+) -> Option<Resolved> {
+    let files = root.files;
+    let dotted = if body.is_empty() {
+        dir.to_owned()
+    } else if dir.is_empty() {
+        body.replace('.', "/")
+    } else {
+        format!("{dir}/{}", body.replace('.', "/"))
+    };
+    match name {
+        // `import a.b.c` and `from a.b import *`: the module, or the package.
+        None | Some("*") => python_module_file(&dotted, files)
+            .map(Resolved::File)
+            .or_else(|| namespace_dir(&dotted, files).then_some(Resolved::Package)),
+        // `from a.b import C`: a submodule first, then a name inside the
+        // module — the one order that differs from CPython, and only when an
+        // `__init__.py` binds a name that is also a submodule. A namespace
+        // directory alone names nothing.
+        Some(n) => {
+            let full = if dotted.is_empty() {
+                n.to_owned()
+            } else {
+                format!("{dotted}/{n}")
+            };
+            python_module_file(&full, files)
+                .map(Resolved::File)
+                .or_else(|| python_module_file(&dotted, files).map(Resolved::File))
+                .or_else(|| namespace_dir(&full, files).then_some(Resolved::Package))
+        }
+    }
+}
+
+/// `M(x)`: the module file for a repository-relative path — `x.py`, `x.pyi`
+/// or `x/__init__.py`, taking `.py` when both stubs exist.
+fn python_module_file(path: &str, files: &HashSet<String>) -> Option<String> {
+    [
+        format!("{path}.py"),
+        format!("{path}.pyi"),
+        format!("{path}/__init__.py"),
+    ]
+    .into_iter()
+    .find(|candidate| files.contains(candidate))
+}
+
+/// `N(x)`: a namespace package directory — code somewhere under it, and no
+/// `__init__.py` of its own (PEP 420), so it holds modules, not names.
+fn namespace_dir(path: &str, files: &HashSet<String>) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let prefix = format!("{path}/");
+    files.iter().any(|f| f.starts_with(&prefix)) && !files.contains(&format!("{prefix}__init__.py"))
 }
 
 /// Join and normalise `a/b/../c` → `a/c`; `None` when it climbs out of the root.
@@ -316,6 +438,8 @@ mod tests {
             files: &files,
             aliases: &aliases,
             kotlin: &KotlinIndex::default(),
+            python_roots: &[],
+            python_external: &HashSet::new(),
         };
         let from = "src/desks/people/PayrollRunsPage.tsx";
         let r = |spec: &str| resolve(CodeLang::Tsx, from, spec, &root);
@@ -360,6 +484,8 @@ mod tests {
             files: &files,
             aliases: &[],
             kotlin: &KotlinIndex::default(),
+            python_roots: &[],
+            python_external: &HashSet::new(),
         };
         let lib = "crates/dit-core/src/lib.rs";
         let r = |from: &str, spec: &str| resolve(CodeLang::Rust, from, spec, &root);
@@ -404,6 +530,135 @@ mod tests {
     }
 
     #[test]
+    fn python_resolves_strictly_under_its_roots() {
+        let files = set(&[
+            "api/router.py",
+            // a regular package: an __init__ and modules beside it
+            "pkg/__init__.py",
+            "pkg/mod.py",
+            "pkg/other.py",
+            // a namespace tree: no __init__ anywhere (PEP 420)
+            "ns/sub/thing.py",
+            "ns/other/deep.py",
+            // a second source root, like a tests/ tree
+            "testing/tests/common_utils_test.py",
+            // a local folder named like an installed package
+            "airbyte/pipelines/main.py",
+            "acme/domain/model.py",
+            "acme/domain/logic.py",
+        ]);
+        let roots = vec!["".to_owned(), "testing".to_owned()];
+        let mut external = HashSet::new();
+        external.insert("airbyte".to_owned());
+        let root = RootIndex {
+            files: &files,
+            aliases: &[],
+            kotlin: &KotlinIndex::default(),
+            python_roots: &roots,
+            python_external: &external,
+        };
+        let r = |from: &str, spec: &str| resolve(CodeLang::Python, from, spec, &root);
+
+        // The import form: a module file, a namespace package exactly, an
+        // installed dependency — never a shorter prefix of what was written.
+        assert_eq!(
+            r("api/router.py", "acme.domain.model"),
+            Resolved::File("acme/domain/model.py".into())
+        );
+        assert_eq!(
+            r("api/router.py", "ns.sub"),
+            Resolved::Package,
+            "a namespace directory is a package"
+        );
+        assert_eq!(
+            r("api/router.py", "ns.sub.thing"),
+            Resolved::File("ns/sub/thing.py".into())
+        );
+        assert_eq!(r("api/router.py", "os"), Resolved::External);
+        assert_eq!(
+            r("api/router.py", "acme.domain.model.typo.X"),
+            Resolved::Unresolved,
+            "no dropping segments to find something"
+        );
+        assert_eq!(
+            r("api/router.py", "airbyte"),
+            Resolved::External,
+            "a listed dependency wins over a local folder of the same name"
+        );
+
+        // The from form: a submodule first, then a name inside the module.
+        assert_eq!(
+            r("api/router.py", "acme.domain:model"),
+            Resolved::File("acme/domain/model.py".into()),
+            "a submodule"
+        );
+        assert_eq!(
+            r("api/router.py", "acme.domain.model:Thing"),
+            Resolved::File("acme/domain/model.py".into()),
+            "a name inside that module"
+        );
+        assert_eq!(
+            r("api/router.py", "pkg:mod"),
+            Resolved::File("pkg/mod.py".into())
+        );
+        assert_eq!(
+            r("api/router.py", "ns:name"),
+            Resolved::Unresolved,
+            "a namespace package holds no names"
+        );
+        assert_eq!(
+            r("api/router.py", "ns:sub"),
+            Resolved::Package,
+            "from a import b, where b is a namespace directory"
+        );
+        assert_eq!(
+            r("api/router.py", "acme.domain:*"),
+            Resolved::Package,
+            "a star from a namespace package"
+        );
+
+        // Relative forms: one dot is the importing file's directory, each
+        // extra dot climbs one, past the top is unresolved.
+        assert_eq!(
+            r("pkg/mod.py", ".:other"),
+            Resolved::File("pkg/other.py".into())
+        );
+        assert_eq!(
+            r("ns/other/deep.py", "..sub.thing:X"),
+            Resolved::File("ns/sub/thing.py".into())
+        );
+        assert_eq!(r("pkg/mod.py", "...far:X"), Resolved::Unresolved);
+
+        // A second root: tests import their own helpers under it.
+        assert_eq!(
+            r(
+                "testing/tests/common_utils_test.py",
+                "tests.common_utils_test"
+            ),
+            Resolved::File("testing/tests/common_utils_test.py".into())
+        );
+    }
+
+    #[test]
+    fn python_resolves_under_a_src_root() {
+        let files = set(&["src/app/main.py", "src/app/svc.py"]);
+        let roots = vec!["src".to_owned()];
+        let root = RootIndex {
+            files: &files,
+            aliases: &[],
+            kotlin: &KotlinIndex::default(),
+            python_roots: &roots,
+            python_external: &HashSet::new(),
+        };
+        let r = |spec: &str| resolve(CodeLang::Python, "src/app/main.py", spec, &root);
+        assert_eq!(r("app.main"), Resolved::File("src/app/main.py".into()));
+        assert_eq!(r("app"), Resolved::Package);
+        assert_eq!(r("app.svc:run"), Resolved::File("src/app/svc.py".into()));
+        assert_eq!(r("flask"), Resolved::External);
+        assert_eq!(r("app.gone"), Resolved::Unresolved, "the head is local");
+    }
+
+    #[test]
     fn kotlin_imports_resolve_by_declaration() {
         let files = HashSet::new();
         let mut k = KotlinIndex::default();
@@ -413,6 +668,8 @@ mod tests {
             files: &files,
             aliases: &[],
             kotlin: &k,
+            python_roots: &[],
+            python_external: &HashSet::new(),
         };
         let r = |s: &str| resolve(CodeLang::Kotlin, "src/ui/A.kt", s, &root);
         assert_eq!(

@@ -6,18 +6,20 @@
 //! hands the text here; nothing in this crate touches the disk or the network.
 
 mod kotlin;
+mod python;
 mod resolve;
 mod rust;
 mod ts;
 
 use dit_model::{CodeLang, FileFacts};
 
+pub use python::note_init_reexports;
 pub use resolve::{resolve, KotlinIndex, Resolved, RootIndex};
 
 /// Bumped whenever extraction changes what it reads out of a file. The index
 /// cache is keyed by blob, so without this a fixed extractor would never
 /// reach a file that did not change.
-pub const EXTRACTOR_VERSION: &str = "5";
+pub const EXTRACTOR_VERSION: &str = "6";
 
 /// Extract one file's facts. A file that fails to parse cleanly still yields
 /// whatever the grammar recovered — tree-sitter parses around errors — so a
@@ -28,6 +30,7 @@ pub fn extract(lang: CodeLang, text: &str) -> FileFacts {
         CodeLang::Tsx => ts::extract(text, true),
         CodeLang::Rust => rust::extract(text),
         CodeLang::Kotlin => kotlin::extract(text),
+        CodeLang::Python => python::extract(text),
     };
     facts.generated = says_generated(text);
     facts

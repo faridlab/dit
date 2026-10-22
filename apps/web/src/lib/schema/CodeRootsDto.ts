@@ -12,4 +12,8 @@ parsed: number,
 /**
  * Roots that could not be read, with why.
  */
-problems: Array<string>, };
+problems: Array<string>, 
+/**
+ * Refresh findings that do not stop the map.
+ */
+warnings: Array<string>, };

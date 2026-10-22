@@ -10,6 +10,7 @@ pub enum CodeLang {
     Tsx,
     Rust,
     Kotlin,
+    Python,
 }
 
 impl CodeLang {
@@ -22,6 +23,7 @@ impl CodeLang {
             "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(CodeLang::Tsx),
             "rs" => Some(CodeLang::Rust),
             "kt" | "kts" => Some(CodeLang::Kotlin),
+            "py" | "pyi" => Some(CodeLang::Python),
             _ => None,
         }
     }
@@ -32,6 +34,7 @@ impl CodeLang {
             CodeLang::Tsx => "tsx",
             CodeLang::Rust => "rust",
             CodeLang::Kotlin => "kotlin",
+            CodeLang::Python => "python",
         }
     }
 
@@ -41,6 +44,7 @@ impl CodeLang {
             "tsx" => CodeLang::Tsx,
             "rust" => CodeLang::Rust,
             "kotlin" => CodeLang::Kotlin,
+            "python" => CodeLang::Python,
             _ => return None,
         })
     }
@@ -179,6 +183,24 @@ pub struct FileFacts {
     pub generated: bool,
 }
 
+/// Whether a path is a test file — the conventions every mapped language
+/// shares, defined once: `where` sinks test files in its ranking, and the
+/// map screen reads the same answer from the graph payload instead of
+/// re-deriving it in the browser.
+pub fn is_test_path(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    path.starts_with("tests/")
+        || path.starts_with("test/")
+        || path.contains("/tests/")
+        || path.contains("/test/")
+        || path.contains(".test.")
+        || path.contains(".spec.")
+        || path.contains("__tests__")
+        || (name.starts_with("test_") && name.ends_with(".py"))
+        || name.ends_with("_test.py")
+        || name == "conftest.py"
+}
+
 /// Whether a literal is worth keeping as a possible path: it has a `/`, no
 /// whitespace, is not a URL with a scheme, a relative module specifier or a
 /// file name, and has at least one segment of letters — or a named
@@ -218,6 +240,7 @@ pub fn path_shaped(text: &str) -> bool {
                         | "html"
                         | "kt"
                         | "rs"
+                        | "py"
                         | "yaml"
                         | "yml"
                         | "woff2"
@@ -398,7 +421,37 @@ mod tests {
         assert_eq!(CodeLang::of("src/a.js"), Some(CodeLang::Tsx));
         assert_eq!(CodeLang::of("src/a.ts"), Some(CodeLang::TypeScript));
         assert_eq!(CodeLang::of("src/lib.rs"), Some(CodeLang::Rust));
+        assert_eq!(CodeLang::of("src/a.kt"), Some(CodeLang::Kotlin));
+        assert_eq!(CodeLang::of("app/service.py"), Some(CodeLang::Python));
+        assert_eq!(CodeLang::of("src/typing.pyi"), Some(CodeLang::Python));
         assert_eq!(CodeLang::of("README.md"), None);
+        assert_eq!(CodeLang::Python.as_str(), "python");
+        assert_eq!(CodeLang::parse("python"), Some(CodeLang::Python));
+    }
+
+    #[test]
+    fn test_paths_are_known_by_convention() {
+        for yes in [
+            "src/crud/hooks.test.ts",
+            "src/crud/hooks.spec.ts",
+            "src/__tests__/hooks.ts",
+            "tests/common.py",
+            "src/app/test/run.py",
+            "testing/tests/test_gate.py",
+            "acme/service/gate_test.py",
+            "testing/tests/conftest.py",
+            "tests/common_utils_test.py",
+        ] {
+            assert!(is_test_path(yes), "{yes}");
+        }
+        for no in [
+            "src/crud/hooks.ts",
+            "src/testbed/run.py",
+            "src/contest/rules.py",
+            "src/latest_test.ts",
+        ] {
+            assert!(!is_test_path(no), "{no}");
+        }
     }
 
     #[test]
@@ -463,6 +516,7 @@ mod tests {
             "a/b",
             "${}/${}",
             "plain",
+            "scripts/run.py",
         ] {
             assert!(!path_shaped(no), "{no}");
         }

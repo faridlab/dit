@@ -24,6 +24,8 @@ pub struct CodeRootsDto {
     pub parsed: usize,
     /// Roots that could not be read, with why.
     pub problems: Vec<String>,
+    /// Refresh findings that do not stop the map.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Serialize, TS)]
@@ -176,6 +178,9 @@ pub fn code_neighbourhood_dto(n: &dit_core::CodeNeighbourhood) -> CodeNeighbourh
 pub struct CodeGraphFileDto {
     pub path: String,
     pub generated: bool,
+    /// A test file by the one shared table, so the screen never re-derives
+    /// it in the browser.
+    pub test: bool,
     /// Files importing it.
     pub users: usize,
 }
@@ -197,9 +202,10 @@ pub fn code_graph_dto(g: &dit_core::CodeGraph) -> CodeGraphDto {
         files: g
             .files
             .iter()
-            .map(|(path, generated, users)| CodeGraphFileDto {
+            .map(|(path, generated, test, users)| CodeGraphFileDto {
                 path: path.clone(),
                 generated: *generated,
+                test: *test,
                 users: *users,
             })
             .collect(),

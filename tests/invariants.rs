@@ -494,6 +494,7 @@ fn i7_no_executable_fields_in_schema() {
             exclude: vec!["src/**/*.test.ts".into()],
             generated: vec!["src/generated/**".into()],
             git_ref: Some("main".into()),
+            python_paths: Vec::new(),
         }],
         ..Default::default()
     });

@@ -90,6 +90,11 @@ pub struct CodeRoot {
     /// one, or the map changes with whoever last switched it.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<String>,
+    /// Where Python imports resolve from, as directory prefixes (`""` is the
+    /// root itself). Given, they replace detection; the roots a refresh used
+    /// are printed on every refresh, so a missing one is visible.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub python_paths: Vec<String>,
 }
 
 impl CodeRoot {
@@ -200,6 +205,28 @@ mod tests {
         let back: Config = serde_json::from_value(json).unwrap();
         assert_eq!(back.layout, DataLayout::DotDir);
         assert_eq!(back.numbering, Numbering::OnMerge);
+    }
+
+    #[test]
+    fn a_code_root_names_its_python_source_roots() {
+        let cfg: Config = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "code": [{"id": "backend", "python_paths": ["", "testing"]}]
+        }))
+        .unwrap();
+        assert_eq!(
+            cfg.code[0].python_paths,
+            ["", "testing"],
+            "explicit roots replace detection"
+        );
+        // A root without the key keeps the empty default: the roots are
+        // detected, and printed, at every refresh.
+        let cfg: Config = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "code": [{"id": "backend"}]
+        }))
+        .unwrap();
+        assert!(cfg.code[0].python_paths.is_empty());
     }
 
     #[test]

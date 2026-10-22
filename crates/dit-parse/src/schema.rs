@@ -392,6 +392,18 @@ pub fn parse_config(text: &str) -> Result<Config, SchemaError> {
             _ => Vec::new(),
         }
     };
+    // `python_paths` keeps an empty string: it is the code root itself, not
+    // a dropped value.
+    let python_paths = |node: &Yaml| -> Vec<String> {
+        match node.get("python_paths") {
+            Some(Yaml::Seq(items)) => items
+                .iter()
+                .filter_map(Yaml::as_str)
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
     let mut code = Vec::new();
     if let Some(cn) = root.get("code") {
         for node in cn.as_seq().ok_or(SchemaError::NotAList("code".into()))? {
@@ -410,6 +422,7 @@ pub fn parse_config(text: &str) -> Result<Config, SchemaError> {
                     .and_then(Yaml::as_str)
                     .map(str::to_owned)
                     .filter(|r| !r.is_empty()),
+                python_paths: python_paths(node),
             });
         }
     }
@@ -715,6 +728,7 @@ pub fn write_config(cfg: &Config) -> String {
             fields.push_str(&globs("include", &root.include));
             fields.push_str(&globs("exclude", &root.exclude));
             fields.push_str(&globs("generated", &root.generated));
+            fields.push_str(&globs("python_paths", &root.python_paths));
             if let Some(r) = &root.git_ref {
                 fields.push_str(&format!(", ref: {}", quote_if_needed(r)));
             }
@@ -778,11 +792,12 @@ mod tests {
     // whole repository.
     #[test]
     fn code_roots_are_read_written_and_checked_against_repos() {
-        let text = "schema_version: 1\nlayout: root\nnumbering: local\nrepos:\n  - { name: webapp, remote: ../webapp }\ncode:\n  - { id: webapp, repo: webapp, include: [\"src/**\"], exclude: [\"src/generated/**\"], generated: [\"src/generated/**\"], ref: main }\n  - { id: here }\n";
+        let text = "schema_version: 1\nlayout: root\nnumbering: local\nrepos:\n  - { name: webapp, remote: ../webapp }\ncode:\n  - { id: webapp, repo: webapp, include: [\"src/**\"], exclude: [\"src/generated/**\"], generated: [\"src/generated/**\"], ref: main, python_paths: [\"\", \"testing\"] }\n  - { id: here }\n";
         let cfg = parse_config(text).unwrap();
         assert_eq!(cfg.code.len(), 2);
         let web = &cfg.code[0];
         assert_eq!(web.repo.as_deref(), Some("webapp"));
+        assert_eq!(web.python_paths, ["", "testing"]);
         assert!(web.covers("src/crud/hooks.ts"));
         assert!(!web.covers("src/generated/x.ts"));
         assert!(!web.covers("README.md"));

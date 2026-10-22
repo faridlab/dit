@@ -417,9 +417,9 @@ declarative chain of requests against a registered API spec, with no scripts.
 
 ## Reading the code
 
-DIT keeps a map of the code derived from git — TypeScript, Rust and Kotlin: which file
+DIT keeps a map of the code derived from git — TypeScript, Rust, Kotlin and Python: which file
 imports which, what each file defines and calls, followed through path aliases, barrel
-re-exports and Kotlin packages. It is rebuilt from
+re-exports, Kotlin packages and Python packages. It is rebuilt from
 HEAD on every `dit code` command, so it is never older than the last commit. Ask it before
 grepping — one answer instead of a page of matches.
 
@@ -665,10 +665,13 @@ const TOPIC_CODE: &str = r##"# The code map in depth
 Two layers, kept apart on purpose.
 
 **The derived graph** is computed from the code at HEAD and never written into a file:
-imports, re-exports, definitions, calls and trait/class relations, for TypeScript, Rust
-and Kotlin. Kotlin imports name declarations, not files: they resolve through each file's
+imports, re-exports, definitions, calls and trait/class relations, for TypeScript, Rust,
+Kotlin and Python. Kotlin imports name declarations, not files: they resolve through each file's
 `package`, and a file using a declaration of its own package — which Kotlin never imports —
-depends on it all the same. Registered code roots: {roots}.
+depends on it all the same. Python imports resolve under the source roots the refresh
+prints (the repository, a `src/` layout, a tests tree, or `python_paths:` in the config),
+strictly — never guessing a shorter path — and a package's `__init__.py` re-exports are
+followed like a barrel. Registered code roots: {roots}.
 
 In a repository that is not a DIT workspace, none of this is needed: `dit code` maps the
 repository itself, generated files found by path and by a header saying so, its index in

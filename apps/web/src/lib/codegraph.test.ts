@@ -19,7 +19,6 @@ import {
   formatCount,
   graphRadius,
   hitTest,
-  isTestPath,
   labelled,
   placeLabels,
   layoutKey,
@@ -31,15 +30,20 @@ import {
 import { runLayout, startLayout, type LayoutInput, type LayoutMessage } from "./codegraphLayout";
 import type { CodeGraphFileDto } from "./types";
 
-const f = (path: string, users = 0, generated = false): CodeGraphFileDto => ({ path, users, generated });
+const f = (path: string, users = 0, generated = false, test = false): CodeGraphFileDto => ({
+  path,
+  users,
+  generated,
+  test,
+});
 
 const GRAPH = {
   files: [
     f("src/a.ts", 3),
     f("src/components/Button.tsx", 5),
-    f("src/components/Button.test.tsx", 0),
+    f("src/components/Button.test.tsx", 0, false, true),
     f("src/generated/Entity.schema.ts", 9, true),
-    f("src/lib/__tests__/util.ts", 0),
+    f("src/lib/__tests__/util.ts", 0, false, true),
   ],
   edges: [
     [0, 1],
@@ -50,13 +54,14 @@ const GRAPH = {
 };
 
 describe("filtering the graph", () => {
-  it("recognises tests by the usual conventions", () => {
-    expect(isTestPath("src/x.test.tsx")).toBe(true);
-    expect(isTestPath("src/x.spec.ts")).toBe(true);
-    expect(isTestPath("src/lib/__tests__/util.ts")).toBe(true);
-    expect(isTestPath("app/tests/api.rs")).toBe(true);
-    expect(isTestPath("tests/api.rs")).toBe(true);
-    expect(isTestPath("src/testing/Harness.tsx")).toBe(false);
+  it("hides test files by the flag the map computed, not a convention of its own", () => {
+    // Generated files hide too under the default filters; this test is about
+    // the `test` flag, so both are off.
+    expect(
+      filterGraph(GRAPH, { ...DEFAULT_FILTERS, tests: false, generated: true }).files.map(
+        (x) => x.path,
+      ),
+    ).toEqual(["src/a.ts", "src/components/Button.tsx", "src/generated/Entity.schema.ts"]);
   });
 
   it("hides generated files by default, and every edge that touched them", () => {

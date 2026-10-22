@@ -13,7 +13,7 @@ import { ApiError } from "../lib/api";
 import { folderCrumbs, halfOf, parentFolder } from "../lib/codemap";
 import { useCodeOverview, useCodeRoots } from "../lib/queries";
 import type { Route } from "../lib/router";
-import type { CodeRootDto } from "../lib/types";
+import type { CodeRootDto, CodeRootsDto } from "../lib/types";
 import type { CodeHalf } from "../lib/codemap";
 import { cn } from "../lib/cn";
 import { IBtn, INPUT_CLASS } from "../components/chrome";
@@ -92,7 +92,8 @@ export function CodeView({
 
   if (roots.isPending) return <Loading label="Bringing the map up to HEAD…" className="flex-1" />;
   if (roots.isError) return <ErrorBox error={roots.error} onRetry={() => void roots.refetch()} title="Could not read the code map" />;
-  if (active === null) return <NoRoots problems={roots.data.problems} />;
+  const flag = notices(roots.data);
+  if (active === null) return <NoRoots problems={flag} />;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -170,7 +171,7 @@ export function CodeView({
         </form>
       </div>
 
-      {roots.data.problems.length > 0 ? <Problems problems={roots.data.problems} /> : null}
+      {flag.length > 0 ? <Problems problems={flag} /> : null}
 
       <section className="flex min-h-0 flex-1 flex-col bg-app" aria-label={half === "folder" ? "Folder map" : half === "focus" ? "Focus" : "All files"}>
         {half === "all" ? (
@@ -211,6 +212,11 @@ export function CodeView({
       </section>
     </div>
   );
+}
+
+/** Problems first, then warnings: both keep the map's answers honest, so both fly the same flag. */
+function notices(roots: CodeRootsDto): string[] {
+  return [...roots.problems, ...roots.warnings];
 }
 
 function Problems({ problems }: { problems: string[] }) {

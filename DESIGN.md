@@ -1008,7 +1008,8 @@ dit/
 │   ├── dit-ai/        Provider trait, prompt template,
 │   │                  context builder, cache.
 │   ├── dit-code/      tree-sitter extraction of imports, symbols
-│   │                  and calls (TS, Rust, Kotlin); path resolution (ADR 0025).
+│   │                  and calls (TS, Rust, Kotlin, Python); path
+│   │                  resolution (ADR 0025).
 │   ├── dit-core/      Facade. The only public API.
 │   │                  Orchestrates store + index + vcs + ai.
 │   │
@@ -1561,7 +1562,7 @@ This is the section that usually gets skipped in a design doc and becomes the re
 | 13 | `experimental_minimize_commonmark` is an experimental option on the critical path | Medium | Pin the comrak version. Round-trip regression tests over a corpus of real markdown in CI. Prepare a fallback: our own serializer on top of comrak's AST if that option is removed. |
 | 14 | The editor's license changes tier (core features become paid) | Low | **TipTap decided** (§12.4), MIT core, and its Pro features are irrelevant because git already provides them. The bridge lives on the Rust side, so swapping the editor library does not touch the data format. |
 | 15 | Mode A doubles the contributor setup steps (two clones, two links) | Medium | `dit init --track` is idempotent; `dit doctor` detects a missing link and walks you through fixing it; a `README.md` at the root of the DIT repo explains the structure. |
-| 16 | The code map (ADR 0025) takes a C-backed, pre-1.0 parser: `tree-sitter` `=0.25.10`, `tree-sitter-language` `=0.1.5`, `tree-sitter-typescript` `=0.23.2`, `tree-sitter-rust` `=0.24.2`, `tree-sitter-kotlin-ng` `=1.1.0` (all MIT) | Medium | Pinned exactly — 0.25.10 is the newest tree-sitter honoring the workspace's rust-version (0.26+ needs 1.90), and `tree-sitter-language` is pinned below the grammars' own range for the same reason. Confined to the `dit-code` adapter, so the wasm-clean core never links it (I4). A grammar that stops building costs that language its symbols and edges, not the index: files stay indexed. |
+| 16 | The code map (ADR 0025) takes a C-backed, pre-1.0 parser: `tree-sitter` `=0.25.10`, `tree-sitter-language` `=0.1.5`, `tree-sitter-typescript` `=0.23.2`, `tree-sitter-rust` `=0.24.2`, `tree-sitter-kotlin-ng` `=1.1.0`, `tree-sitter-python` `=0.25.0` (all MIT) | Medium | Pinned exactly — 0.25.10 is the newest tree-sitter honoring the workspace's rust-version (0.26+ needs 1.90), and `tree-sitter-language` is pinned below the grammars' own range for the same reason. Confined to the `dit-code` adapter, so the wasm-clean core never links it (I4). A grammar that stops building costs that language its symbols and edges, not the index: files stay indexed. |
 | 17 | The menu bar app (ADR 0029) takes two pre-1.0 GUI crates: `tray-icon` `=0.24.2` (MIT OR Apache-2.0) and `tao` `=0.36.0` (Apache-2.0) | Low | Pinned exactly — the newest releases honoring the workspace's rust-version 1.82 (`tray-icon` 0.25+ needs 1.90, `tao` 0.37 needs 1.85). macOS-only dependencies of `dit-tray`, a delivery crate nothing depends on: a release that breaks costs the menu bar icon, never the CLI, the server or a workspace. |
 | 18 | A team server (ADR 0037) stores password hashes with a pre-1.0 crate: `argon2` `=0.5.3` (MIT OR Apache-2.0, RustCrypto), with its `password-hash` 0.5, `blake2` and `base64ct` | Low | Pinned exactly — the newest honoring rust-version 1.82 (0.6 needs 1.85). Default features off, so salts come from the `getrandom` already in the tree and no second RNG stack enters. Argon2id with the crate's default parameters, stored as a PHC string that names its own algorithm and parameters, so a later change can still verify the hashes already stored. Only `dit-core::team` sees it. |
 
@@ -3091,8 +3092,9 @@ layers kept apart for the same reason Morse keeps endpoints and scenarios apart 
 - **The graph is derived.** `code:` in `.dit/config.yaml` registers roots — a repository
   (this one or a `repos:` entry), `include`/`exclude` globs and `generated` globs. `dit-code`
   parses each file at HEAD with tree-sitter into imports, re-exports, definitions, calls and
-  relations; the facade resolves specifiers (relative, tsconfig aliases, index files, Rust
-  `crate`/`super`/sibling crates) and stores it in the index keyed by blob. Nothing is
+  relations; the facade resolves specifiers (relative, tsconfig aliases — read from the root
+  tsconfig, its `references` and `extends` — index files, Rust `crate`/`super`/sibling crates,
+  Python source roots printed on every refresh) and stores it in the index keyed by blob. Nothing is
   written to a file (I5). `dit code uses | users | path | explain | hubs | where` read it;
   each first refreshes to HEAD, re-reading only changed blobs. An extractor version in the
   index forces a full re-read when the extractor changes.

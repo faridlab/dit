@@ -5,6 +5,11 @@
  */
 export type CodeGraphFileDto = { path: string, generated: boolean, 
 /**
+ * A test file by the one shared table, so the screen never re-derives
+ * it in the browser.
+ */
+test: boolean, 
+/**
  * Files importing it.
  */
 users: number, };

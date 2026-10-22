@@ -43,8 +43,37 @@ with it, that branch or tag is read through git without checking it out.
 | `dit code refresh [--full]` | Bring the map up to HEAD now (every command above does this first). |
 | `dit code hook install` | Opt in: refresh in the background after every commit, merge, checkout and rebase. |
 
-Languages: TypeScript, TSX and JavaScript, Rust, Kotlin. The map covers committed code:
-a file written but not committed appears after its commit.
+Languages: TypeScript, TSX and JavaScript, Rust, Kotlin, Python. The map covers committed
+code: a file written but not committed appears after its commit.
+
+### Python
+
+Python imports resolve under **source roots**, kept to what is unambiguous: the repository
+itself, a `src/` layout (code under `src/` with no `src/__init__.py`), and the parent of
+every `tests/__init__.py` or `test/__init__.py` (a tests tree that imports itself as
+`tests.…`). Anything else is named in the config — `python_paths: ["", "testing", "airbyte"]`
+replaces detection — and **every refresh prints the roots it used**, so a missing root shows
+up instead of silently answering wrong. Resolution is strict, like the interpreter: a stale
+import is unresolved, never shortened to the folder above it; a namespace package (a
+directory with no `__init__.py`, PEP 420) resolves as a package, counted next to unresolved
+imports in the refresh summary. Dependencies read from every `requirements*.txt` and
+`pyproject.toml` at any depth never resolve locally — so a local folder named like an
+installed package (`airbyte/` next to the PyAirbyte dependency) does not swallow its
+imports. A package's `__init__.py` re-exports are followed like a barrel, and `from x
+import Y as Y` plus anything listed in `__all__` are re-exports too.
+
+What the map does not see in Python:
+
+1. `importlib.import_module("…" + name)` and other string-built imports.
+2. `getattr(module, name)`, plugin registries, entry points in `pyproject.toml`.
+3. pytest fixtures, injected by parameter name — a `conftest.py` fixture shows no importers.
+4. A module imported and then used through it: `from pkg import module` then `module.X`
+   records the module, so `users X` does not list that file.
+5. `TYPE_CHECKING` imports are real edges — `path` may show a chain that does not exist at
+   run time.
+6. FastAPI routes declared with `@router.get("/x")` are not API calls (`dit code api` does
+   not match them).
+7. `mock.patch("pkg.mod.Name")` names a module without importing it.
 
 ## In the browser
 
@@ -98,6 +127,32 @@ a breadth-first slice under a ~2,000-token budget and says when it truncated —
 709 nodes — so a complete answer can take another call; `explain` on the symbol listed
 17 of the 30 importing files among its edges.
 
+### Python on acme-backend, against fair baselines (2026-10)
+
+The acme run above races full-text grep, which no one would use for a name question. The
+Python run races what an agent would actually type — for `where`, a path grep (`git
+ls-files | grep`), because `where` matches names and paths only; for `users`, `git grep
+-lw`, the files that mention the name — plus the full-text grep for scale. The key is
+computed from the source with Python's `ast` module, never from any tool's output: it
+says 65 files import `OrderService`; dit answered 65 of 65. The raw output is
+[`bench/code-map/RESULTS-acme.md`](../bench/code-map/RESULTS-acme.md) (1,842 tracked
+files, `dev`, 2026-10-23).
+
+| Question | Fair baseline | dit code | Cheapest correct |
+|---|---|---|---|
+| Who imports `OrderService` | `grep -lw` 1,086 tokens, 65 importers among the mentions | 1,041 tokens, 65 of 65 importers | **dit**, barely — the sizes tie; the difference is importers only, no checking which file merely mentions the name |
+| What `list_orders.py` imports | import-block grep 178 tokens, specifiers unresolved | 242 tokens, 11 of 11, resolved to files | **grep** — dit's value is the files, not the size |
+| How the orders router reaches the order repository | none (several whole-file reads, 1,000+ tokens each) | 84 tokens, a chain of 3 hops | **dit** — grep has no equivalent |
+| Where is the export gate | path grep 312 tokens, unranked | 442 tokens, defining file ranked first | **path grep** — dit's value is the ranking and the defined names, not the size |
+
+The honest summary the numbers support: `users` and `where` are about the size of their
+fair grep baselines — the gain is quality (importers only, ranked, names shown), not
+tokens. `uses` is slightly larger than its grep and worth it only when the resolved files
+save a follow-up. `path` and `hubs` are the questions grep cannot answer at all.
+
+Keeping the map current on this repository: cold build 2.6 s, warm refresh 0.31 s, 40
+commits back 1.09 s, and return 0.71 s.
+
 ### Keeping the map current
 
 Seconds, each tool in a fresh clone of its own, run back to back:
@@ -142,9 +197,13 @@ Running it found three costs in `dit code` itself, fixed in 0.9.0:
 
 ```bash
 python3 bench/code-map/bench.py --repo <repo> --dit target/release/dit \
-  --dit-baseline <older dit> --graphify <graphify> --out bench/code-map/RESULTS.md
+  --dit-baseline <older dit> --graphify <graphify> --preset webapp|service \
+  --out bench/code-map/RESULTS.md
 ```
 
-The questions are written for acme-webapp; point `QUESTIONS` in the script at
-another repository's names to reuse it. [`bench/code-map/README.md`](../bench/code-map/README.md)
-explains the judging and its limits.
+The questions are data, one preset per repository (acme-webapp in TypeScript,
+acme-backend in Python); add a preset in `QUESTIONS` in the script to point it at
+another repository. The key for a Python question is computed with the `ast` module, and
+the grep competitors are fair baselines matched to what each command reads.
+[`bench/code-map/README.md`](../bench/code-map/README.md) explains the judging and its
+limits.
