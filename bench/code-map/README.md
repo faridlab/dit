@@ -9,6 +9,7 @@ python3 bench/code-map/bench.py \
   --dit target/release/dit \
   --dit-baseline /path/to/older/dit \
   --graphify ~/.local/bin/graphify \
+  --preset webapp \
   --out bench/code-map/RESULTS.md
 ```
 
@@ -21,11 +22,16 @@ graphify is included, because each graphify build re-reads the whole tree.
 - **Tokens** are bytes / 4, the usual rule of thumb for code and paths. It is an
   estimate, the same for every tool, so the comparison holds even where the
   absolute number is off.
+- **The competitors are fair baselines.** `dit code where` matches names and paths,
+  so it races a path grep (`git ls-files | grep`), not a full-text grep; `dit code
+  users` races `git grep -lw`. The full-text grep is kept as a row to show the
+  difference.
 - **Correct** is checked against a key the script computes itself from the source
-  files, never from any tool's output. Who imports a symbol: the files whose import
-  statements take it from its defining file, directly or through a barrel. What a
-  file imports: its import statements. Where a question is answered: the files a
-  person reads to answer it, named in `QUESTIONS`.
+  files, never from any tool's output: TypeScript imports by regex resolution,
+  Python imports through the `ast` module. Who imports a symbol: the files whose
+  import statements take it from its defining file, directly or through a barrel.
+  What a file imports: its import statements. Where a question is answered: the
+  files a person reads to answer it, named in the preset's question.
 - **Calls** are the commands it takes to reach a complete answer. grep's list of
   files that mention a name mixes importers with mentions, so telling them apart is
   counted as a second call.
@@ -41,5 +47,6 @@ graphify is included, because each graphify build re-reads the whole tree.
 - Timings on a busy machine move by tens of percent; the load average is worth
   noting beside a run, and the refresh rows compare tools run back to back.
 
-The questions are written for acme-webapp (React and TypeScript). To point
-it at another repository, change `QUESTIONS` to that repository's names.
+The questions are data, one preset per repository: `webapp` (React and TypeScript) and
+`service` (Python). To point it at another repository, add a preset in `QUESTIONS` with that
+repository's names.

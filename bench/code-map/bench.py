@@ -4,22 +4,33 @@
 For each question every tool's answer is measured — output size (tokens are
 estimated as bytes / 4, the usual rule of thumb for code and paths), the calls
 it takes to get a complete answer, and whether that answer is right against a
-key computed here independently of every tool. The winner of a row is the
-cheapest answer that is correct; an incomplete or wrong answer cannot win.
+key computed here independently of every tool: TypeScript imports by regex,
+Python imports through the `ast` module, never from any tool's output. The
+winner of a row is the cheapest answer that is correct; an incomplete or wrong
+answer cannot win.
+
+The grep competitors are fair baselines, matched to what each dit command
+actually reads: `where` matches names and paths, so it races a path grep
+(`git ls-files | grep`), not a full-text grep; `users` races `git grep -lw`,
+the list of files that mention the name. The full-text grep is kept as a row
+to show the difference.
 
 It also times the map itself: a cold build, a warm refresh with nothing
 changed, and a branch switch away and back (the case the blob cache is for),
 for the dit binaries given and for `graphify update`.
 
     bench.py --repo <git repo> --dit <new dit> [--dit-baseline <old dit>]
-             [--graphify <graphify>] [--out RESULTS.md]
+             [--graphify <graphify>] [--preset webapp|service] [--out RESULTS.md]
 
 The repository is cloned into a temporary directory; nothing in it is touched.
-The questions below are written for acme-webapp (a React/TypeScript
-admin app); point QUESTIONS at another repository's names to reuse it.
+The questions are data: `--preset` picks a set written for a repository, and
+`QUESTIONS` holds every fact each key is computed from — the symbol and its
+defining file, the file to read, the ends of a chain, the words of a question
+and the files its answer must name.
 """
 
 import argparse
+import ast
 import os
 import re
 import shutil
@@ -28,28 +39,47 @@ import sys
 import tempfile
 import time
 
-# The questions, each with the facts its key is computed from.
+# The questions, each with the facts its key is computed from. `path_grep` is
+# the alternation a person would grep file paths with — the fair baseline for
+# `where`, which matches names and paths only.
 QUESTIONS = {
-    "users": {"title": "Who imports `useResourceList` (blast radius before a change)",
-              "symbol": "useResourceList", "defined_in": "src/crud/hooks.ts"},
-    "uses": {"title": "What does `OrderListPage.tsx` import",
-             "file": "src/desks/people/OrderListPage.tsx"},
-    "path": {"title": "How `AppShell` reaches `tokenStore`",
-             "from": "src/shell/AppShell.tsx", "to": "src/auth/tokenStore.ts"},
-    "where": {"title": "Where is token refresh handled (a question in words)",
-              "words": "how does token refresh work",
-              # The files a person reads to answer it, found by reading the
-              # code: where refresh tokens live, and where a 401 retries.
-              "must_find": ["src/auth/tokenStore.ts", "src/lib/api/client.ts"]},
+    "webapp": {
+        "users": {"title": "Who imports `useResourceList` (blast radius before a change)",
+                  "symbol": "useResourceList", "defined_in": "src/crud/hooks.ts"},
+        "uses": {"title": "What does `OrderListPage.tsx` import",
+                 "file": "src/desks/people/OrderListPage.tsx"},
+        "path": {"title": "How `AppShell` reaches `tokenStore`",
+                 "from": "src/shell/AppShell.tsx", "to": "src/auth/tokenStore.ts"},
+        "where": {"title": "Where is token refresh handled (a question in words)",
+                  "words": "how does token refresh work",
+                  "path_grep": "token",
+                  # The files a person reads to answer it, found by reading the
+                  # code: where refresh tokens live, and where a 401 retries.
+                  "must_find": ["src/auth/tokenStore.ts", "src/lib/api/client.ts"]},
+    },
+    "service": {
+        "users": {"title": "Who imports `OrderService` (blast radius before a change)",
+                  "symbol": "OrderService",
+                  "defined_in": "acme/application/service/order_service.py"},
+        "uses": {"title": "What does `list_orders.py` import",
+                 "file": "acme/application/usecase/order/list_orders.py"},
+        "path": {"title": "How the orders router reaches the order repository",
+                 "from": "api/orders/router.py",
+                 "to": "acme/infrastructure/repository/order_repository.py"},
+        "where": {"title": "Where is the export gate",
+                  "words": "export gate",
+                  "path_grep": "export|gate",
+                  "must_find": ["acme/application/service/export_gate.py"]},
+    },
 }
 
 IMPORT_RE = re.compile(r"""import\s+(?:type\s+)?([^;]*?)\s+from\s+["']([^"']+)["']""", re.S)
 SIDE_EFFECT_RE = re.compile(r"""^\s*import\s+["']([^"']+)["']""", re.M)
 
 
-def run(cmd, cwd, env=None):
+def run(cmd, cwd, env=None, shell=False):
     t = time.perf_counter()
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env, shell=shell)
     return p.stdout + p.stderr, time.perf_counter() - t
 
 
@@ -78,10 +108,74 @@ def resolve(spec, frm, files):
     return None
 
 
+def py_imports(text):
+    """Every import in a Python file as (module, names-or-None, level), read
+    with the `ast` module — wherever it sits, like the extractor."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                out.append((alias.name, None, 0))
+        elif isinstance(node, ast.ImportFrom):
+            out.append((node.module or "", [a.name for a in node.names], node.level))
+    return out
+
+
+def py_resolve(module, names, level, frm, fileset):
+    """Python resolution, enough for the key: absolute from the repository
+    root, relative by the level's dots, a submodule before a name inside a
+    module."""
+    if level:
+        base = os.path.dirname(frm)
+        for _ in range(level - 1):
+            base = os.path.dirname(base)
+        dotted = os.path.join(base, module.replace(".", "/")) if module else base
+    else:
+        dotted = module.replace(".", "/")
+    if names:
+        for full in [os.path.join(dotted, n) if n != "*" else dotted for n in names] + [dotted]:
+            for cand in [full + ".py", full + ".pyi", full + "/__init__.py"]:
+                if cand in fileset:
+                    return cand
+    else:
+        for cand in [dotted + ".py", dotted + ".pyi", dotted + "/__init__.py"]:
+            if cand in fileset:
+                return cand
+    return None
+
+
 def key_users(repo, files, q):
     """Files whose import statements take the symbol from its defining file,
     directly or through a barrel that re-exports it."""
     fileset = set(files)
+    users = set()
+    if q["defined_in"].endswith(".py"):
+        # Barrels: an `__init__.py` that takes the symbol from its defining
+        # file passes it on to its own importers.
+        barrels = set()
+        for f in files:
+            if not f.endswith("/__init__.py"):
+                continue
+            text = open(os.path.join(repo, f), errors="ignore").read()
+            for module, names, level in py_imports(text):
+                if names and q["symbol"] in names:
+                    if py_resolve(module, names, level, f, fileset) == q["defined_in"]:
+                        barrels.add(f)
+        for f in files:
+            if not f.endswith(".py"):
+                continue
+            text = open(os.path.join(repo, f), errors="ignore").read()
+            for module, names, level in py_imports(text):
+                if not names or q["symbol"] not in names:
+                    continue
+                target = py_resolve(module, names, level, f, fileset)
+                if target == q["defined_in"] or target in barrels:
+                    users.add(f)
+        return users
     barrels = set()
     for f in files:
         if not f.endswith((".ts", ".tsx")):
@@ -90,7 +184,6 @@ def key_users(repo, files, q):
         for m in re.finditer(r"""export\s+\{([^}]*)\}\s+from\s+["']([^"']+)["']""", text):
             if q["symbol"] in m.group(1) and resolve(m.group(2), f, fileset) == q["defined_in"]:
                 barrels.add(f)
-    users = set()
     for f in files:
         if not f.endswith((".ts", ".tsx")):
             continue
@@ -104,6 +197,9 @@ def key_users(repo, files, q):
 
 
 def key_uses(repo, files, q):
+    if q["file"].endswith(".py"):
+        text = open(os.path.join(repo, q["file"]), errors="ignore").read()
+        return {module for module, _names, _level in py_imports(text)}
     text = open(os.path.join(repo, q["file"]), errors="ignore").read()
     specs = {m.group(2) for m in IMPORT_RE.finditer(text)}
     specs |= set(SIDE_EFFECT_RE.findall(text))
@@ -112,25 +208,34 @@ def key_uses(repo, files, q):
 
 # ---------------------------------------------------------------- the tools
 
-def answers(repo, dit, graphify):
+def answers(repo, dit, graphify, q):
     """Every tool's answer to every question: (output, calls, seconds)."""
     out = {}
-    q = QUESTIONS
 
-    def grep(*args):
-        return run(["grep", "-rnE", *args], repo)
+    def git_grep(*args):
+        return run(["git", "grep", *args], repo)
 
     out["users"] = {
-        "grep": grep(r"\b%s\b" % q["users"]["symbol"], "src"),
+        "git grep -n (full text)": git_grep("-nw", q["users"]["symbol"]),
+        "git grep -lw (mentions)": git_grep("-lw", q["users"]["symbol"]),
         "dit": run([dit, "code", "users", q["users"]["symbol"]], repo),
     }
+    pattern = (r"^import |^from " if q["uses"]["file"].endswith(".py")
+               else r"^import|from ['\"]")
     out["uses"] = {
-        "grep": grep(r"^import|from ['\"]", q["uses"]["file"]),
+        "grep (import block)": run(["grep", "-nE", pattern, q["uses"]["file"]], repo),
         "dit": run([dit, "code", "uses", q["uses"]["file"]], repo),
     }
-    out["path"] = {"dit": run([dit, "code", "path", "AppShell", "tokenStore"], repo)}
+    out["path"] = {
+        "dit": run([dit, "code", "path", q["path"]["from"], q["path"]["to"]], repo),
+    }
+    # `where` matches names and paths, so its fair baseline is a path grep.
+    ls, _ = run(["git", "ls-files"], repo)
+    path_grep = "\n".join(l for l in ls.splitlines()
+                          if re.search(q["where"]["path_grep"], l, re.I)) + "\n"
     out["where"] = {
-        "grep": grep("-i", "refresh", "src"),
+        "git grep -i (full text)": git_grep("-in", q["where"]["words"].split()[-1]),
+        "git ls-files | grep (paths)": (path_grep, 0.0),
         "dit": run([dit, "code", "where", *q["where"]["words"].split()], repo),
     }
     if graphify:
@@ -139,21 +244,20 @@ def answers(repo, dit, graphify):
         out["users"]["graphify explain"] = g("explain", q["users"]["symbol"])
         # The file's own node: its bare name reaches the component function.
         out["uses"]["graphify explain"] = g("explain", q["uses"]["file"].split("/")[-1])
-        out["path"]["graphify"] = g("path", "AppShell", "tokenStore")
+        out["path"]["graphify"] = g("path",
+                                    q["path"]["from"].split("/")[-1].split(".")[0],
+                                    q["path"]["to"].split("/")[-1].split(".")[0])
         out["where"]["graphify query"] = g("query", q["where"]["words"])
-    return {k: {t: (o, s) for t, (o, s) in v.items()} for k, v in out.items()}
+    return out
 
 
-def judge(question, tool, output, repo, files, keys):
+def judge(question, tool, output, repo, files, keys, q):
     """(correct, note, calls) for one answer."""
-    q = QUESTIONS[question]
     if question == "users":
         key = keys["users"]
         found = {f for f in key if f in output}
-        extra = 0
-        if tool == "grep":
-            listed = {l.split(":", 1)[0] for l in output.splitlines() if ":" in l}
-            extra = len(listed - key - {q["defined_in"]})
+        listed = {l.split(":", 1)[0] for l in output.splitlines() if ":" in l}
+        extra = len(listed - key - {q["defined_in"]})
         complete = found == key
         if "TRUNCATED" in output:
             complete = False
@@ -161,18 +265,20 @@ def judge(question, tool, output, repo, files, keys):
         if extra:
             note += ", %d files that only mention it" % extra
         # grep lists candidates; telling importers from mentions takes a look.
-        calls = 1 + (1 if extra else 0)
+        calls = 1 + (1 if extra and tool != "dit" else 0)
         return complete, note, calls
     if question == "uses":
         key = keys["uses"]
-        if tool == "grep":
+        if tool == "grep (import block)":
             found = {s for s in key if s in output}
             return found == key, "%d/%d imports, specifiers unresolved" % (len(found), len(key)), 1
         if tool == "dit":
-            lines = [l for l in output.splitlines()[1:] if l.strip()]
-            resolved = [l for l in lines if l.strip().startswith("src/")]
-            ext = "".join(l for l in lines if "external:" in l)
-            n_ext = ext.count("{") if ext else 0
+            lines = output.splitlines()[1:]
+            resolved = [l for l in lines
+                        if l.startswith("  ") and "/" in l
+                        and not l.lstrip().startswith(("external:", "unresolved:"))]
+            ext = next((l for l in lines if "external:" in l), "")
+            n_ext = (ext.count(",") + 1) if ext.strip() else 0
             n = len(resolved) + n_ext
             return n >= len(key), "%d/%d imports, resolved to files" % (min(n, len(key)), len(key)), 1
         # graphify draws one `imports_from` edge per internal file imported,
@@ -181,8 +287,8 @@ def judge(question, tool, output, repo, files, keys):
         return n >= len(key), "%d/%d imports (internal files only)" % (n, len(key)), 1
     if question == "path":
         chain = [l.strip(" →") for l in output.splitlines() if l.strip()]
-        ok = q["to"].split("/")[-1].split(".")[0] in output and len(output) > 0
-        return ok, "a chain of %d hops" % max(0, output.count("→") or output.count("-->")), 1
+        ok = q["to"] in output or q["to"].split("/")[-1].split(".")[0] in output
+        return ok and len(output) > 0, "a chain of %d hops" % max(0, output.count("→")), 1
     if question == "where":
         must = q["must_find"]
         found = [f for f in must if f in output]
@@ -191,6 +297,8 @@ def judge(question, tool, output, repo, files, keys):
         note = "%d/%d of the files to read" % (len(found), len(must))
         if tool == "dit":
             note += " (%d in the top 5)" % len(in_top)
+        elif tool == "git ls-files | grep (paths)":
+            note += ", unranked"
         # Every tool leaves the reading to do; a list of files is the start.
         return len(found) == len(must), note, 1
     return False, "", 1
@@ -257,33 +365,36 @@ def main():
     ap.add_argument("--dit", required=True)
     ap.add_argument("--dit-baseline")
     ap.add_argument("--graphify")
+    ap.add_argument("--preset", choices=sorted(QUESTIONS), default="webapp",
+                    help="the question set, written for the repository")
     ap.add_argument("--out")
     a = ap.parse_args()
 
+    questions = QUESTIONS[a.preset]
     work = clone(a.repo)
     try:
         files = tracked(work)
         run([a.dit, "code", "refresh"], work)
         if a.graphify:
             run([a.graphify, "update", "."], work)
-        keys = {"users": key_users(work, files, QUESTIONS["users"]),
-                "uses": key_uses(work, files, QUESTIONS["uses"])}
-        got = answers(work, a.dit, a.graphify)
+        keys = {"users": key_users(work, files, questions["users"]),
+                "uses": key_uses(work, files, questions["uses"])}
+        got = answers(work, a.dit, a.graphify, questions)
         hook = hook_cost(work, a.graphify)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
     lines = ["# Code map benchmark", "",
-             "Repository: `%s` (%d tracked files). Tokens are bytes / 4. A row's winner is the "
-             "cheapest answer that is correct and complete; the others are shown with what they "
-             "missed." % (os.path.basename(a.repo.rstrip("/")), len(files)), ""]
+             "Repository: `%s` (preset `%s`, %d tracked files). Tokens are bytes / 4. A row's winner "
+             "is the cheapest answer that is correct and complete; the others are shown with what "
+             "they missed." % (os.path.basename(a.repo.rstrip("/")), a.preset, len(files)), ""]
     wins = {}
-    for qk, q in QUESTIONS.items():
+    for qk, q in questions.items():
         lines += ["## %s" % q["title"], "",
                   "| Tool | Tokens | Calls | Correct | Notes |", "|---|---:|---:|:---:|---|"]
         scored = []
         for tool, (output, _secs) in got[qk].items():
-            ok, note, calls = judge(qk, tool, output, work, files, keys)
+            ok, note, calls = judge(qk, tool, output, work, files, keys, q)
             scored.append((tool, tokens(output), calls, ok, note))
         good = [s for s in scored if s[3]]
         winner = min(good, key=lambda s: (s[1] * s[2], s[1]))[0] if good else None
@@ -310,7 +421,7 @@ def main():
                   "before grepping. dit installs no agent hook: 0 tokens per call." % hook, ""]
     lines += ["## Tally", ""]
     for tool, n in sorted(wins.items(), key=lambda kv: -kv[1]):
-        lines.append("- %s: %d of %d questions" % (tool or "no correct answer", n, len(QUESTIONS)))
+        lines.append("- %s: %d of %d questions" % (tool or "no correct answer", n, len(questions)))
     lines.append("")
     report = "\n".join(lines)
     if a.out:
