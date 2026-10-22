@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use dit_core::{Dit, DitError, PERSONAL_AGENT_FILE};
 
 use super::{ensure_workspace, me_for, open, registry, NAMED_WORKSPACE};
-use crate::cli::AiCmd;
+use crate::cli::{AiCmd, AiHookCmd};
 
 pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitError> {
     match cmd {
@@ -50,14 +50,63 @@ pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitErro
             }
             Ok(ExitCode::SUCCESS)
         }
-        AiCmd::Brief { since, full } => {
+        AiCmd::Page { reference, budget } => {
+            let dit = open()?;
+            print!("{}", dit.ai_page(&reference, budget)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        AiCmd::News { since } => {
+            let dit = open()?;
+            let lines = dit.ai_news(since.as_deref())?;
+            if lines.is_empty() {
+                println!("nothing newer than {}", since.as_deref().unwrap_or("your guide"));
+            } else {
+                for line in lines {
+                    println!("{line}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        AiCmd::Hook { cmd } => match cmd {
+            AiHookCmd::Install => {
+                let dit = open()?;
+                match dit.install_agent_hook()? {
+                    true => println!(
+                        "installed: every Claude session here now opens with the brief"
+                    ),
+                    false => println!("already installed"),
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+        AiCmd::Brief {
+            since,
+            full,
+            lane,
+            issue,
+            remember,
+        } => {
             let mut dit = open()?;
             dit.catch_up()?;
+            // `--remember` reads this machine's last end commit and leaves
+            // the new one behind — what the SessionStart hook runs.
+            let since = match since {
+                Some(s) => Some(s),
+                None if remember => dit.brief_last_seen(),
+                None => None,
+            };
             let mut head = None;
             match since {
                 Some(since) => {
                     let me = me_for(&dit, explicit);
-                    let got = dit.arrivals(&since, Some(&me))?;
+                    let got = match (&lane, &issue) {
+                        (Some(lane), _) => dit.arrivals_for_lane(&since, Some(&me), lane)?,
+                        (None, Some(issue)) => {
+                            let id = super::resolve(&dit, issue)?;
+                            dit.arrivals_for_issue(&since, Some(&me), &id)?
+                        }
+                        (None, None) => dit.arrivals(&since, Some(&me))?,
+                    };
                     if got.reset {
                         eprintln!(
                             "dit: `{since}` is not in this history — the range was rewritten; take a fresh look"
@@ -98,16 +147,23 @@ pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitErro
             match dit.agent_guide_stamp() {
                 None => println!("no agent guide yet — run `dit ai init`"),
                 Some(Some(stamp)) if stamp == env!("CARGO_PKG_VERSION") => {}
-                Some(stamp) => println!(
-                    "DIT {} is newer than your guide ({}) — run `dit ai init` and read the news",
-                    env!("CARGO_PKG_VERSION"),
-                    stamp.as_deref().unwrap_or("unstamped")
-                ),
+                Some(stamp) => {
+                    let news = dit.ai_news(Some(stamp.as_deref().unwrap_or("0.0.0")))?;
+                    println!(
+                        "DIT {} is newer than your guide ({}) — {} agent line(s): run \
+                         `dit ai init`, then `dit ai news`",
+                        env!("CARGO_PKG_VERSION"),
+                        stamp.as_deref().unwrap_or("unstamped"),
+                        news.len()
+                    );
+                }
             }
-            if let Some(h) = head {
-                let short = &h[..12.min(h.len())];
-                println!("read up to {short} — pass it back as --since next time");
+            let end = head.unwrap_or_else(|| dit.current_head().expect("HEAD"));
+            if remember {
+                dit.set_brief_last_seen(&end)?;
             }
+            let short = &end[..12.min(end.len())];
+            println!("read up to {short} — pass it back as --since next time");
             Ok(ExitCode::SUCCESS)
         }
         AiCmd::Init { all, only } => {

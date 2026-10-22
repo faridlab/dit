@@ -368,7 +368,9 @@ attributed to you. Then start every session with **`dit ai brief --since <commit
 other sessions decided, moved and answered since your last read, one short line per stream,
 ending with the commit to pass back next time (`--full` for the detail). A resumed session
 knows nothing that happened since its instructions were written; the brief is that
-catching-up in one read. Then work this loop:
+catching-up in one read. Before starting a task, `dit ai page <ref>` opens it within a
+budget — the issue, what waits on it, the decisions that apply, the code to read — and
+names everything the budget cut. Then work this loop:
 
 1. **Look before you pick.** `dit flow show <flow>` prints the whole orchestration: every
    issue by phase and lane, whether it is `ready`, `blocked`, `in-flight` or `done`, a `*`
@@ -963,7 +965,129 @@ pub(crate) fn render_pointer(existing: &str) -> (String, bool) {
     )
 }
 
+/// The agent lines (proposal Part 2, N4.9): what an agent can now do, one
+/// line per feature, newest first. A line marked `unreleased` ships with the
+/// next version; the release bump renames its mark to the version.
+const AGENT_NEWS: &str = include_str!("../../../changelogs/agent-news.md");
+
+/// A version as comparable numbers; `unreleased` is newer than everything,
+/// because it is the next one. Anything unparseable is the oldest.
+fn version_of(mark: &str) -> (u64, u64, u64) {
+    if mark == "unreleased" {
+        return (u64::MAX, 0, 0);
+    }
+    let mut parts = mark.split('.');
+    let mut next = || parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    (next(), next(), next())
+}
+
 impl Dit {
+    /// Install the one agent hook DIT ships (proposal Part 2, N4.9): a
+    /// Claude Code `SessionStart` hook running `dit ai brief --remember`, so
+    /// every session opens current without anyone running a command. It
+    /// writes the personal settings file (`.claude/settings.local.json`) and
+    /// refuses when that file is committed — the team's settings are the
+    /// team's. `Ok(false)` means it was already there.
+    pub fn install_agent_hook(&self) -> Result<bool, DitError> {
+        let settings = self.repo.root().join(".claude/settings.local.json");
+        let rel = ".claude/settings.local.json";
+        if settings.exists() && self.repo.is_tracked(rel) {
+            return Err(DitError::Refuse(format!(
+                "{rel} is committed — the team's settings are the team's; install the hook                  into your own file instead"
+            )));
+        }
+        let mut root: serde_json::Value = match std::fs::read_to_string(&settings) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| {
+                DitError::Refuse(format!("{rel} does not parse as JSON: {e}"))
+            })?,
+            Err(_) => serde_json::json!({}),
+        };
+        const COMMAND: &str = "dit ai brief --remember";
+        let hooks = root
+            .as_object_mut()
+            .ok_or_else(|| DitError::Refuse(format!("{rel} is not a JSON object")))?
+            .entry("hooks")
+            .or_insert_with(|| serde_json::json!({}));
+        let starts = hooks
+            .as_object_mut()
+            .ok_or_else(|| DitError::Refuse("`hooks` in settings is not an object".into()))?
+            .entry("SessionStart")
+            .or_insert_with(|| serde_json::json!([{"hooks": []}]));
+        let matchers = starts
+            .as_array_mut()
+            .ok_or_else(|| DitError::Refuse("`hooks.SessionStart` is not a list".into()))?;
+        let first = matchers
+            .first_mut()
+            .ok_or_else(|| DitError::Refuse("`hooks.SessionStart` is empty".into()))?;
+        let entries = first
+            .as_object_mut()
+            .ok_or_else(|| DitError::Refuse("`hooks.SessionStart[0]` is not an object".into()))?
+            .entry("hooks")
+            .or_insert_with(|| serde_json::json!([]));
+        let commands = entries
+            .as_array_mut()
+            .ok_or_else(|| DitError::Refuse("`.hooks.SessionStart[0].hooks` is not a list".into()))?;
+        if commands
+            .iter()
+            .any(|h| h.get("command").and_then(|c| c.as_str()) == Some(COMMAND))
+        {
+            return Ok(false);
+        }
+        commands.push(serde_json::json!({"type": "command", "command": COMMAND}));
+        if let Some(parent) = settings.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let text = serde_json::to_string_pretty(&root)
+            .map_err(|e| DitError::Refuse(format!("the hook settings do not serialize: {e}")))?;
+        crate::atomic::write(&settings, &text)?;
+        Ok(true)
+    }
+
+    /// This workspace's HEAD, for the brief's remembered end commit.
+    pub fn current_head(&self) -> Result<String, DitError> {
+        self.repo.head().map_err(|e| DitError::Refuse(e.to_string()))
+    }
+
+    /// The commit the last `dit ai brief --remember` read up to; `None`
+    /// when no brief ran on this machine yet. Kept in the ignored cache
+    /// dir — per machine, never shared.
+    pub fn brief_last_seen(&self) -> Option<String> {
+        std::fs::read_to_string(self.store.layout().cache_dir().join("brief.last"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Remember the commit the brief just read up to.
+    pub fn set_brief_last_seen(&self, head: &str) -> Result<(), DitError> {
+        let dir = self.store.layout().cache_dir();
+        std::fs::create_dir_all(&dir)?;
+        crate::atomic::write(&dir.join("brief.last"), head)?;
+        Ok(())
+    }
+
+    /// The agent lines newer than `since` — or, when `since` is `None`,
+    /// newer than the workspace's guide stamp: the session's last-seen DIT.
+    /// What an agent can newly do, and when it helps, in one short read.
+    pub fn ai_news(&self, since: Option<&str>) -> Result<Vec<String>, DitError> {
+        let since = since.map(str::to_owned).unwrap_or_else(|| {
+            self.agent_guide_stamp()
+                .flatten()
+                .unwrap_or_else(|| "0.0.0".into())
+        });
+        let floor = version_of(&since);
+        Ok(AGENT_NEWS
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .filter(|l| match l.split_once(' ') {
+                Some((mark, _)) => version_of(mark) > floor,
+                None => false,
+            })
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// The version of DIT that wrote this workspace's agent guide — the
     /// session's last-seen DIT, so a brief can say when the binary moved
     /// past it (ADR 0021). `None` when no guide was written yet; `Some(None)`

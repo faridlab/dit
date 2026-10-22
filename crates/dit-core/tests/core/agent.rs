@@ -367,3 +367,146 @@ fn a_code_repository_is_pointed_at_its_workspace_without_a_commit() {
     let refused = dit.point_code_repo(&ws, "acme");
     assert!(matches!(refused, Err(DitError::Refuse(_))), "{refused:?}");
 }
+
+/// The context page (proposal Part 2, N4.6): one budgeted read per task —
+/// the issue, what it waits on, the decisions that apply, the code to read —
+/// and a budget that never cuts silently: whatever it drops is named in the
+/// closing line.
+#[test]
+fn the_context_page_reads_within_a_budget_and_names_its_cuts() {
+    use crate::write_doc;
+    use dit_vcs::Repo;
+    use std::path::Path;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    let _ = crate::workspace(path);
+    std::fs::create_dir_all(path.join("service")).unwrap();
+    std::fs::write(
+        path.join("service/export_gate.py"),
+        "def run_gate():\n    return 1\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(path.join(".dit")).unwrap();
+    std::fs::write(
+        path.join(".dit/config.yaml"),
+        "schema_version: 1\nlayout: root\nnumbering: local\ncode:\n  - { id: web, include: [\"service/**\"] }\n",
+    )
+    .unwrap();
+    let repo = Repo::open(path).unwrap();
+    repo.add(".").unwrap();
+    repo.commit("the service").unwrap();
+    let mut dit = dit_core::Dit::open(path).unwrap();
+    dit.refresh_code().unwrap();
+
+    // The task, waiting on an open question, naming a digest in its body.
+    let question = {
+        let mut tx = dit.transaction("farid").unwrap();
+        let q = tx
+            .create_issue(crate::draft_with("Tidy the units first?", "The answer."))
+            .unwrap();
+        tx.commit("create").unwrap().unwrap();
+        q
+    };
+    let task = {
+        let mut tx = dit.transaction("farid").unwrap();
+        let t = tx
+            .create_issue(crate::draft_with(
+                "Ship the export gate",
+                "Read [[docs/digests/design.md]] before touching the gate.",
+            ))
+            .unwrap();
+        tx.set_fields(
+            &t,
+            dit_model::FieldPatch {
+                blocked_by: Some(vec![question]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        tx.commit("create").unwrap().unwrap();
+        t
+    };
+    let task_ref = task.short_ref().as_str().to_owned();
+
+    // A decision that applies, linked from its own page.
+    write_doc(
+        &mut dit,
+        "docs/decisions/gate.md",
+        &format!(
+            "---\nkind: adr\ntitle: One gate per site\n---\n\nApplies to [[{task_ref}]].\n"
+        ),
+    );
+    write_doc(
+        &mut dit,
+        "docs/digests/design.md",
+        "---\nkind: digest\ntitle: The gate design\n---\n\n## What it says\n",
+    );
+
+    let full = dit.ai_page("#2", 3000).unwrap();
+    for expected in [
+        "Ship the export gate",
+        "waits on",
+        "Tidy the units first?",
+        "decisions that apply",
+        "gate.md — One gate per site",
+        "digests",
+        "design.md — The gate design",
+        "export_gate.py",
+        "run_gate",
+    ] {
+        assert!(full.contains(expected), "missing `{expected}`:\n{full}");
+    }
+    assert!(!full.contains("cut:"), "nothing dropped at 3000:\n{full}");
+
+    // A small budget keeps the header, cuts whole sections, and says so —
+    // with the command that fits them.
+    let tight = dit.ai_page("#2", 40).unwrap();
+    assert!(tight.contains("Ship the export gate"), "{tight}");
+    assert!(tight.contains("cut: run `dit ai page #2 --budget 80`"), "{tight}");
+    assert!(!tight.contains("export_gate.py"), "{tight}");
+}
+
+/// The agent lines (N4.9): `unreleased` is newer than every released
+/// version — it is the next one — and nothing is newer than the future.
+#[test]
+fn agent_lines_come_newer_than_a_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dit = crate::workspace(tmp.path());
+    let lines = dit.ai_news(None).unwrap();
+    assert!(!lines.is_empty(), "no guide means everything is new");
+    assert!(lines.iter().all(|l| l.starts_with("unreleased")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("Python")), "{lines:?}");
+    assert_eq!(dit.ai_news(Some("0.20.2")).unwrap().len(), lines.len());
+    // `unreleased` is the next version: newer than any released one, so it
+    // shows even beside a future number — and nothing is newer than itself.
+    assert!(!dit.ai_news(Some("99.0.0")).unwrap().is_empty());
+    assert!(dit.ai_news(Some("unreleased")).unwrap().is_empty());
+}
+
+/// The one agent hook DIT ships (N4.9): installs once into the personal
+/// Claude settings, is idempotent, and refuses once the file is committed —
+/// the team's settings are the team's.
+#[test]
+fn the_session_hook_installs_once_and_refuses_the_teams_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dit = crate::workspace(tmp.path());
+    let file = tmp.path().join(".claude/settings.local.json");
+
+    assert!(dit.install_agent_hook().unwrap(), "the first install writes");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("dit ai brief --remember"), "{text}");
+    assert!(text.contains("SessionStart"), "{text}");
+    assert!(
+        !dit.install_agent_hook().unwrap(),
+        "the second install changes nothing"
+    );
+
+    let repo = dit_vcs::Repo::open(tmp.path()).unwrap();
+    // DIT's own .gitignore keeps the personal file personal; a team that
+    // commits it anyway has chosen to, and the refusal is for them.
+    repo.git(&["add", "-f", ".claude/settings.local.json"]).unwrap();
+    repo.commit("the team's settings").unwrap();
+    let refused = dit.install_agent_hook().unwrap_err();
+    assert!(refused.to_string().contains("committed"), "{refused}");
+}

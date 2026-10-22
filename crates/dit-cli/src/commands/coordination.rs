@@ -396,6 +396,8 @@ fn describe(dit: &dit_core::Dit, what: &WaitFor) -> String {
 pub(crate) fn arrivals(
     since: &str,
     include_mine: bool,
+    lane: Option<&str>,
+    issue: Option<&str>,
     explicit: Option<&str>,
 ) -> Result<ExitCode, DitError> {
     let mut dit = open()?;
@@ -406,7 +408,14 @@ pub(crate) fn arrivals(
     } else {
         Some(me_for(&dit, explicit))
     };
-    let got = dit.arrivals(since, me.as_deref())?;
+    let got = match (lane, issue) {
+        (Some(lane), _) => dit.arrivals_for_lane(since, me.as_deref(), lane)?,
+        (None, Some(issue)) => {
+            let id = resolve(&dit, issue)?;
+            dit.arrivals_for_issue(since, me.as_deref(), &id)?
+        }
+        (None, None) => dit.arrivals(since, me.as_deref())?,
+    };
     if got.reset {
         eprintln!(
             "dit: `{since}` is not in this history — the range was rewritten; take a fresh look"

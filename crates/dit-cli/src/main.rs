@@ -140,7 +140,15 @@ fn run(cli: Cli) -> Result<ExitCode, DitError> {
         Command::Arrivals {
             since,
             include_mine,
-        } => coordination::arrivals(&since, include_mine, explicit.as_deref()),
+            lane,
+            issue,
+        } => coordination::arrivals(
+            &since,
+            include_mine,
+            lane.as_deref(),
+            issue.as_deref(),
+            explicit.as_deref(),
+        ),
         Command::Flow { cmd } => flow::flow(cmd),
         Command::MergeDriver {
             base,

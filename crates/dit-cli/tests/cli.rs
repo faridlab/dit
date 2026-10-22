@@ -1693,3 +1693,20 @@ fn a_note_pinned_to_a_branch_flags_when_it_merges() {
 /// lines, and `dit ai brief --remember` keeps this machine's end commit —
 /// the second run starts where the first ended.
 #[test]
+fn news_prints_and_the_brief_remembers_where_it_stopped() {
+    let tmp = tempfile::tempdir().unwrap();
+    dit(tmp.path(), &["init"]);
+
+    let news = dit(tmp.path(), &["ai", "news", "--since", "0.20.2"]);
+    assert!(news.status.success(), "{}", stderr(&news));
+    assert!(stdout(&news).contains("Python"), "{}", stdout(&news));
+
+    let first = dit(tmp.path(), &["--me", "farid", "ai", "brief", "--remember"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert!(tmp.path().join(".dit-cache/brief.last").exists());
+
+    // Nothing arrived in between: the remembered read says so.
+    let second = dit(tmp.path(), &["--me", "farid", "ai", "brief", "--remember"]);
+    assert!(second.status.success(), "{}", stderr(&second));
+    assert!(stdout(&second).contains("no arrivals since"), "{}", stdout(&second));
+}

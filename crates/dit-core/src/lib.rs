@@ -32,6 +32,7 @@ mod issues;
 pub mod login_item;
 mod maintenance;
 pub mod morse;
+mod page;
 pub mod registry;
 mod relations;
 mod releases;

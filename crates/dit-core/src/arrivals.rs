@@ -309,6 +309,54 @@ impl Dit {
         Ok(out)
     }
 
+    /// Arrivals narrowed to one lane: the issues that moved in it — pages
+    /// and digests belong to no lane and are left out.
+    pub fn arrivals_for_lane(
+        &self,
+        since: &str,
+        me: Option<&str>,
+        lane: &str,
+    ) -> Result<Arrivals, DitError> {
+        let mut out = self.arrivals(since, me)?;
+        let in_lane =
+            |id: &IssueId| {
+                self.get(id.as_str())
+                    .ok()
+                    .flatten()
+                    .is_some_and(|h| h.issue.lane.as_deref() == Some(lane))
+            };
+        out.created.retain(|c| in_lane(&c.issue));
+        out.finished.retain(|c| in_lane(&c.issue));
+        out.claims.retain(|c| in_lane(&c.issue));
+        out.changes.retain(|c| in_lane(&c.issue));
+        out.comments.retain(|c| in_lane(&c.issue));
+        out.now_ready
+            .retain(|r| r.issue.issue.lane.as_deref() == Some(lane));
+        out.docs.clear();
+        out.stale_digests.clear();
+        Ok(out)
+    }
+
+    /// Arrivals narrowed to one issue: what moved around it alone.
+    pub fn arrivals_for_issue(
+        &self,
+        since: &str,
+        me: Option<&str>,
+        id: &IssueId,
+    ) -> Result<Arrivals, DitError> {
+        let mut out = self.arrivals(since, me)?;
+        let is_it = |other: &IssueId| other == id;
+        out.created.retain(|c| is_it(&c.issue));
+        out.finished.retain(|c| is_it(&c.issue));
+        out.claims.retain(|c| is_it(&c.issue));
+        out.changes.retain(|c| is_it(&c.issue));
+        out.comments.retain(|c| is_it(&c.issue));
+        out.now_ready.retain(|r| &r.issue.issue.id == id);
+        out.docs.clear();
+        out.stale_digests.clear();
+        Ok(out)
+    }
+
     fn arrived_change(&self, event: StoredFieldEvent) -> Result<Option<ArrivedChange>, DitError> {
         let Ok(issue) = IssueId::parse(&event.issue_id) else {
             return Ok(None);

@@ -238,6 +238,13 @@ pub(crate) enum Command {
         /// Include your own writes; by default only other actors' are news.
         #[arg(long)]
         include_mine: bool,
+        /// Only this lane's issues — pages and digests belong to no lane
+        /// and drop out.
+        #[arg(long)]
+        lane: Option<String>,
+        /// Only this issue.
+        #[arg(long)]
+        issue: Option<String>,
     },
     /// The orchestration flows (ADR 0019): list them, or show one as a
     /// stage-by-stage text tree. Membership is `dit issue set flows=...`.
@@ -319,6 +326,25 @@ pub(crate) enum AiCmd {
         /// A topic: issues, flow, morse, code, docs.
         topic: Option<String>,
     },
+    /// The one budgeted read a task starts with (proposal Part 2, N4.6): the
+    /// issue, what it waits on, the decisions that apply, the code to read —
+    /// within a budget, with every cut named in the closing line.
+    Page {
+        /// The issue: `#N`, a short ref, or an id.
+        reference: String,
+        /// The budget in tokens (bytes / 4). Whatever does not fit is
+        /// counted, never hidden, with the command that fits it.
+        #[arg(long, default_value_t = 3000)]
+        budget: usize,
+    },
+    /// The agent lines: what an agent can now do, newer than a version —
+    /// or, without `--since`, newer than this workspace's guide, the
+    /// session's last-seen DIT.
+    News {
+        /// A DIT version, e.g. `0.20.2`.
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// One short read at session start (proposal Part 2, N4.9): what other
     /// actors did since a commit, and whether this binary moved past the
     /// guide the session learned from. One line per stream; `--full` for the
@@ -332,7 +358,31 @@ pub(crate) enum AiCmd {
         /// Print the arrivals in full instead of one line.
         #[arg(long)]
         full: bool,
+        /// Only this lane's issues.
+        #[arg(long)]
+        lane: Option<String>,
+        /// Only this issue.
+        #[arg(long)]
+        issue: Option<String>,
+        /// Read the `--since` this machine last ended at and remember this
+        /// one's end — what the SessionStart hook runs.
+        #[arg(long)]
+        remember: bool,
     },
+    /// The one agent hook DIT ships (proposal Part 2, N4.9): a Claude Code
+    /// `SessionStart` hook that runs the brief, so every session opens
+    /// current. Writes the personal settings file; refuses a committed one.
+    Hook {
+        #[command(subcommand)]
+        cmd: AiHookCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum AiHookCmd {
+    /// Add the SessionStart hook to `.claude/settings.local.json`, if it is
+    /// not there already.
+    Install,
 }
 
 #[derive(Subcommand)]
