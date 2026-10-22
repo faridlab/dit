@@ -485,16 +485,41 @@ fn a_template_seeds_the_body_and_the_names_are_listable() {
     let list = dit(tmp.path(), &["templates", "list"]);
     assert!(list.status.success(), "{}", stderr(&list));
     let names = stdout(&list);
-    for expected in ["default", "bug", "story", "spike"] {
+    for expected in ["default", "bug", "story", "spike", "question"] {
         assert!(names.contains(expected), "templates list: {names}");
     }
+
+    // A question is born into the answerer's lane, so `dit ready` never
+    // offers it to an agent as work (proposal Part 2, N4.3).
+    let question = dit(
+        tmp.path(),
+        &[
+            "--me",
+            "farid",
+            "issue",
+            "new",
+            "Tidy the units first?",
+            "--template",
+            "question",
+            "--lane",
+            "david",
+        ],
+    );
+    assert!(question.status.success(), "{}", stderr(&question));
+    let shown = dit(tmp.path(), &["issue", "show", &short_of(&question)]);
+    assert!(stdout(&shown).contains("## Ask"), "{}", stdout(&shown));
+    assert!(
+        stdout(&shown).contains("## Recommendation"),
+        "{}",
+        stdout(&shown)
+    );
 
     let new = dit(
         tmp.path(),
         &["issue", "new", "Crash", "on", "save", "--template", "bug"],
     );
     assert!(new.status.success(), "{}", stderr(&new));
-    let show = dit(tmp.path(), &["issue", "show", "#1"]);
+    let show = dit(tmp.path(), &["issue", "show", &short_of(&new)]);
     assert!(
         stdout(&show).contains("Steps to reproduce"),
         "the bug template's sections seed the body: {}",

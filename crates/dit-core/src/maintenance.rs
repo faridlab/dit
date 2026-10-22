@@ -119,6 +119,11 @@ const TEMPLATE_STORY: &str = include_str!("../templates/story.md");
 /// one named outcome, not in time running out.
 const TEMPLATE_SPIKE: &str = include_str!("../templates/spike.md");
 
+/// A question is an issue in the answerer's lane (ADR 0015): sitting there,
+/// `dit ready` never offers it to an agent as work, and the issues it blocks
+/// name it in `blocked_by`, so they are not ready until it is answered.
+const TEMPLATE_QUESTION: &str = include_str!("../templates/question.md");
+
 /// The git-config string for the merge driver: an absolute binary path plus
 /// the placeholders git substitutes (base, ours, theirs, marker size, label).
 /// Git runs this string through a shell, so the path is written with forward
@@ -285,6 +290,7 @@ impl Dit {
             ("bug", TEMPLATE_BUG),
             ("story", TEMPLATE_STORY),
             ("spike", TEMPLATE_SPIKE),
+            ("question", TEMPLATE_QUESTION),
         ];
         for (name, text) in templates {
             let file = dit_dir.join("templates").join(format!("{name}.md"));

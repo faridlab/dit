@@ -7,7 +7,7 @@ use dit_core::{ClaimOptions, Dit, DitError, IssueId, WaitFor, WaitOptions, WaitO
 use dit_model::FieldPatch;
 use dit_vcs::Repo;
 
-use crate::{draft, issue_with, sync_opts, two_machines};
+use crate::{draft, issue_with, sync_opts, two_machines, workspace};
 
 /// Hold the write lock as another process would — by its file — and release
 /// it after `after` from a second thread. The thread returns the HEAD it saw
@@ -528,4 +528,69 @@ fn arrivals_since_anything_but_a_commit_id_never_reaches_git() {
         assert!(arrived.reset, "{since}: {arrived:?}");
     }
     assert!(!planted.exists(), "an option reached git");
+}
+
+/// Pages and digests arrive too (proposal Part 2, N4.9): a decision another
+/// actor added is news with its title, a digest whose source changed in the
+/// range went stale, and the writer's own pages are not their own news.
+#[test]
+fn decisions_added_and_digests_going_stale_arrive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut dit = workspace(root);
+    let governed = issue_with(&mut dit, "Governed work", Default::default());
+    let governed_ref = governed.short_ref().as_str().to_owned();
+    // A digest taken while the source was v1.
+    std::fs::write(root.join("design.html"), "v1").unwrap();
+    {
+        let repo = Repo::open(root).unwrap();
+        repo.add("design.html").unwrap();
+        repo.commit("add the source").unwrap();
+    }
+    let mut tx = dit.transaction("farid").unwrap();
+    let source = root.join("design.html");
+    tx.write_digest(source.to_str().unwrap(), "design", None)
+        .unwrap();
+    tx.commit("dit docs digest: design").unwrap();
+    let since = Repo::open(root).unwrap().head().unwrap();
+
+    // Another actor adds a decision page and moves the digest's source.
+    let repo = Repo::open(root).unwrap();
+    repo.set_identity("David", "david@test.local").unwrap();
+    std::fs::create_dir_all(root.join("docs/decisions")).unwrap();
+    std::fs::write(
+        root.join("docs/decisions/use-postgres.md"),
+        format!(
+            "---\nkind: adr\ntitle: Use Postgres\n---\n\nBecause operational skill beats novelty.\n\nApplies to [[{governed_ref}]].\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(root.join("design.html"), "v2, reworked").unwrap();
+    repo.add("docs/decisions/use-postgres.md").unwrap();
+    repo.add("design.html").unwrap();
+    repo.commit("a decision and a rework").unwrap();
+
+    // The CLI catches the index up before reading; so does the test.
+    dit.catch_up().unwrap();
+    let got = dit.arrivals(&since, Some("farid")).unwrap();
+    assert!(!got.reset, "{got:?}");
+    let decisions: Vec<&_> = got.docs.iter().filter(|d| d.kind == "adr").collect();
+    assert_eq!(decisions.len(), 1, "{:?}", got.docs);
+    assert_eq!(decisions[0].title, "Use Postgres");
+    assert_eq!(decisions[0].author, "David");
+    assert_eq!(decisions[0].applies_to, ["#1"], "{:?}", decisions[0]);
+    assert_eq!(
+        got.stale_digests,
+        [dit_core::ArrivedStaleDigest {
+            page: "docs/digests/design.md".into(),
+            source: "design.html".into(),
+        }],
+        "{got:?}"
+    );
+
+    // David's own pages are not David's news — but a digest his change made
+    // stale is: he may not know a page depends on what he just moved.
+    let mine = dit.arrivals(&since, Some("David")).unwrap();
+    assert!(mine.docs.is_empty(), "{:?}", mine.docs);
+    assert_eq!(mine.stale_digests.len(), 1, "{:?}", mine.stale_digests);
 }

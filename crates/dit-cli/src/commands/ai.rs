@@ -4,10 +4,10 @@ use std::process::ExitCode;
 
 use dit_core::{Dit, DitError, PERSONAL_AGENT_FILE};
 
-use super::{ensure_workspace, open, registry, NAMED_WORKSPACE};
+use super::{ensure_workspace, me_for, open, registry, NAMED_WORKSPACE};
 use crate::cli::AiCmd;
 
-pub(crate) fn ai(cmd: AiCmd) -> Result<ExitCode, DitError> {
+pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitError> {
     match cmd {
         AiCmd::Spec { topic: None } => {
             let dit = open()?;
@@ -47,6 +47,66 @@ pub(crate) fn ai(cmd: AiCmd) -> Result<ExitCode, DitError> {
                     "nothing to do — {} already points at the guide",
                     report.pointers.join(", ")
                 );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        AiCmd::Brief { since, full } => {
+            let mut dit = open()?;
+            dit.catch_up()?;
+            let mut head = None;
+            match since {
+                Some(since) => {
+                    let me = me_for(&dit, explicit);
+                    let got = dit.arrivals(&since, Some(&me))?;
+                    if got.reset {
+                        eprintln!(
+                            "dit: `{since}` is not in this history — the range was rewritten; take a fresh look"
+                        );
+                        return Ok(ExitCode::from(2));
+                    }
+                    head = Some(got.head.clone());
+                    let short = &since[..12.min(since.len())];
+                    if full {
+                        super::coordination::print_arrivals(&got);
+                    } else if got.is_empty() {
+                        println!("no arrivals since {short}");
+                    } else {
+                        let decisions = got.docs.iter().filter(|d| d.kind == "adr").count();
+                        let extra = if decisions > 0 {
+                            format!(
+                                " ({decisions} decision{})",
+                                if decisions > 1 { "s" } else { "" }
+                            )
+                        } else {
+                            String::new()
+                        };
+                        let noun = if got.count() == 1 {
+                            "arrival"
+                        } else {
+                            "arrivals"
+                        };
+                        println!(
+                            "{} {noun}{extra} since {short} — `dit ai brief --since {short} --full`",
+                            got.count()
+                        );
+                    }
+                }
+                None => println!("arrivals: pass --since <commit> from your last brief"),
+            }
+            // The DIT stream: the guide's stamp is the session's last-seen
+            // version (ADR 0021), so a binary that moved past it is news.
+            match dit.agent_guide_stamp() {
+                None => println!("no agent guide yet — run `dit ai init`"),
+                Some(Some(stamp)) if stamp == env!("CARGO_PKG_VERSION") => {}
+                Some(stamp) => println!(
+                    "DIT {} is newer than your guide ({}) — run `dit ai init` and read the news",
+                    env!("CARGO_PKG_VERSION"),
+                    stamp.as_deref().unwrap_or("unstamped")
+                ),
+            }
+            if let Some(h) = head {
+                let short = &h[..12.min(h.len())];
+                println!("read up to {short} — pass it back as --since next time");
             }
             Ok(ExitCode::SUCCESS)
         }

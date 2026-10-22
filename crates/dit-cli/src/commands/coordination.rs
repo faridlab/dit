@@ -389,7 +389,41 @@ fn describe(dit: &dit_core::Dit, what: &WaitFor) -> String {
     }
 }
 
-fn print_arrivals(arrivals: &Arrivals) {
+/// `dit arrivals --since <commit>` (proposal Part 2, N4.9): the stateless
+/// what-changed read. The last line names the commit it read up to, so the
+/// caller passes it back next time — no marker is stored anywhere, so
+/// parallel sessions never fight over one.
+pub(crate) fn arrivals(
+    since: &str,
+    include_mine: bool,
+    explicit: Option<&str>,
+) -> Result<ExitCode, DitError> {
+    let mut dit = open()?;
+    // Reads answer from the index; another process may have committed.
+    dit.catch_up()?;
+    let me = if include_mine {
+        None
+    } else {
+        Some(me_for(&dit, explicit))
+    };
+    let got = dit.arrivals(since, me.as_deref())?;
+    if got.reset {
+        eprintln!(
+            "dit: `{since}` is not in this history — the range was rewritten; take a fresh look"
+        );
+        return Ok(ExitCode::from(2));
+    }
+    print_arrivals(&got);
+    if got.is_empty() {
+        println!("nothing arrived");
+    }
+    let head = &got.head;
+    let short = &head[..12.min(head.len())];
+    println!("read up to {short} — pass it back as --since next time");
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn print_arrivals(arrivals: &Arrivals) {
     if arrivals.truncated {
         println!(
             "{} commits arrived — too many to list; `dit list` shows where things stand",
@@ -398,6 +432,16 @@ fn print_arrivals(arrivals: &Arrivals) {
         return;
     }
     let by = |author: &str| format!("by {author}");
+    // Decisions first: they change how the remaining news is read.
+    for d in arrivals.docs.iter().filter(|d| d.kind == "adr") {
+        let applies = (!d.applies_to.is_empty())
+            .then(|| format!(" — applies to {}", d.applies_to.join(", ")))
+            .unwrap_or_default();
+        println!(
+            "decision added: {} ({} by {}){applies}",
+            d.title, d.path, d.author
+        );
+    }
     for c in &arrivals.finished {
         println!(
             "{} {} — {} {}",
@@ -447,6 +491,15 @@ fn print_arrivals(arrivals: &Arrivals) {
             handle(&c.issue, c.number),
             c.title,
             by(&c.author)
+        );
+    }
+    for d in arrivals.docs.iter().filter(|d| d.kind != "adr") {
+        println!("{} added: {} (by {})", d.kind, d.title, d.author);
+    }
+    for s in &arrivals.stale_digests {
+        println!(
+            "digest {} is stale — {} changed since it was written",
+            s.page, s.source
         );
     }
     if !arrivals.now_ready.is_empty() {

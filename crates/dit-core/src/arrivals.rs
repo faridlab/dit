@@ -41,6 +41,30 @@ pub struct ArrivedComment {
     pub body: String,
 }
 
+/// A page another actor added in the range — a decision, a digest, any
+/// document. The kind and title are read from the page's frontmatter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArrivedDoc {
+    pub path: String,
+    /// The page's `kind:` (`adr`, `digest`, `prd`, …), or `page` when it
+    /// carries none.
+    pub kind: String,
+    /// The page's `title:`, or its file name.
+    pub title: String,
+    pub author: String,
+    /// For a decision: the issues it applies to, as `#N` / short refs, from
+    /// the links the page itself makes.
+    pub applies_to: Vec<String>,
+}
+
+/// A digest whose source changed in the range: the page now describes a
+/// past version of what it digests.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArrivedStaleDigest {
+    pub page: String,
+    pub source: String,
+}
+
 /// Everything that arrived in `since..head`, grouped for a reader.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Arrivals {
@@ -58,6 +82,12 @@ pub struct Arrivals {
     pub claims: Vec<ArrivedChange>,
     pub changes: Vec<ArrivedChange>,
     pub comments: Vec<ArrivedComment>,
+    /// Pages another actor added — decisions and digests are news the issue
+    /// fields do not carry (proposal Part 2, N4.9).
+    pub docs: Vec<ArrivedDoc>,
+    /// Digests whose source changed in the range, so they now describe a
+    /// past version.
+    pub stale_digests: Vec<ArrivedStaleDigest>,
     /// Issues ready now because a blocker finished in the range.
     pub now_ready: Vec<ReadyIssue>,
 }
@@ -70,7 +100,20 @@ impl Arrivals {
             && self.claims.is_empty()
             && self.changes.is_empty()
             && self.comments.is_empty()
+            && self.docs.is_empty()
+            && self.stale_digests.is_empty()
             && self.now_ready.is_empty()
+    }
+
+    /// How many items the reader will see, for the brief's one line.
+    pub fn count(&self) -> usize {
+        self.created.len()
+            + self.finished.len()
+            + self.claims.len()
+            + self.changes.len()
+            + self.comments.len()
+            + self.docs.len()
+            + self.stale_digests.len()
     }
 }
 
@@ -178,6 +221,75 @@ impl Dit {
                 author: comment.author,
                 body: comment.body,
             });
+        }
+
+        // Pages another actor added — decisions and digests included. The
+        // kind and title come from the page itself, so a workspace's own
+        // document kinds arrive by their names.
+        for (author, path) in self.repo.added_by_authors(since, &head)? {
+            if !not_mine(&author) || !path.starts_with("docs/") || !path.ends_with(".md") {
+                continue;
+            }
+            let Some(text) = self.repo.show_text(&format!("{head}:{path}")) else {
+                continue;
+            };
+            let Ok(page) = dit_parse::Document::parse(&text) else {
+                continue;
+            };
+            let fallback = path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&path)
+                .trim_end_matches(".md")
+                .to_owned();
+            let kind = page
+                .get_str("kind")
+                .flatten()
+                .unwrap_or_else(|| "page".into());
+            // A decision says what it governs: the issues it links become its
+            // applies-to, so an arrival answers "does this change my work?".
+            let applies_to = if kind == "adr" {
+                self.index
+                    .links_from_doc(&path)?
+                    .into_iter()
+                    .filter_map(|l| {
+                        let hit = self.get(&l.target).ok().flatten()?;
+                        Some(match hit.issue.number {
+                            Some(n) => format!("#{n}"),
+                            None => hit.issue.id.short_ref().as_str().to_owned(),
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            out.docs.push(ArrivedDoc {
+                path,
+                kind,
+                title: page.get_str("title").flatten().unwrap_or(fallback),
+                author,
+                applies_to,
+            });
+        }
+
+        // A digest whose source changed in the range is stale news: the page
+        // describes a past version of what it digests. Only a source inside
+        // the repository can be seen moving; one outside it never matches.
+        let changed = self.repo.changed_paths(since, &head)?;
+        if !changed.is_empty() {
+            for entry in self.list_docs() {
+                let Ok(text) = self.read_doc(entry.path.as_str()) else {
+                    continue;
+                };
+                for (_line, digest) in dit_parse::digest::digests(&text) {
+                    if digest.hash.is_some() && changed.contains(&digest.source) {
+                        out.stale_digests.push(ArrivedStaleDigest {
+                            page: entry.path.as_str().to_owned(),
+                            source: digest.source,
+                        });
+                    }
+                }
+            }
         }
 
         let finished: HashSet<IssueId> = out.finished.iter().map(|c| c.issue).collect();

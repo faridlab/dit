@@ -40,6 +40,8 @@ pub enum VcsError {
     /// process holds the workspace. Carries the holder's name.
     #[error("another DIT process is writing to this workspace: {0}")]
     Busy(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
 /// A git repository on disk.
@@ -515,6 +517,45 @@ impl Repo {
     /// path with unusual characters arrives as written, never quoted.
     pub fn added_paths(&self, from: &str, to: &str) -> Result<Vec<String>, VcsError> {
         let out = self.run(&["diff", "--name-only", "--diff-filter=A", "-z", from, to])?;
+        Ok(out
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Paths added between two commits with the author of the commit that
+    /// added each — arrival kinds that name people, not only files.
+    pub fn added_by_authors(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<(String, String)>, VcsError> {
+        let out = self.run(&[
+            "log",
+            "--format=%an%x00",
+            "--name-only",
+            "--diff-filter=A",
+            &format!("{from}..{to}"),
+        ])?;
+        let mut out_pairs = Vec::new();
+        let mut author = None;
+        for line in out.lines() {
+            if let Some(name) = line.strip_suffix('\0') {
+                author = Some(name.to_owned());
+            } else if !line.is_empty() {
+                if let Some(name) = &author {
+                    out_pairs.push((name.clone(), line.to_owned()));
+                }
+            }
+        }
+        Ok(out_pairs)
+    }
+
+    /// Paths changed between two commits — added, modified or renamed — for
+    /// arrival kinds that ask what moved, not only what is new.
+    pub fn changed_paths(&self, from: &str, to: &str) -> Result<Vec<String>, VcsError> {
+        let out = self.run(&["diff", "--name-only", "-z", from, to])?;
         Ok(out
             .split('\0')
             .filter(|p| !p.is_empty())

@@ -70,6 +70,14 @@ impl Index {
         Ok(())
     }
 
+    /// The links a doc page makes — the issues a decision applies to.
+    pub fn links_from_doc(&self, path: &str) -> Result<Vec<StoredLink>, IndexError> {
+        self.links_where(
+            "l.source_kind = 'doc' AND l.source = ?1 ORDER BY l.seq",
+            path,
+        )
+    }
+
     /// The links an issue makes: its body first, then its comments oldest
     /// first, each in the order written.
     pub fn links_from_issue(&self, id: &IssueId) -> Result<Vec<StoredLink>, IndexError> {

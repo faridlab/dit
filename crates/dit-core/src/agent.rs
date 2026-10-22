@@ -321,6 +321,14 @@ pointing at this guide.
    written by a newer DIT, leave what you do not understand exactly as it is.
 5. **No field ever names something to be executed or fetched.** A DIT file that could make
    a checkout do work is remote code execution by pull request, and the schema forbids it.
+6. **The newest decision wins.** An ADR page (`dit docs new adr`) supersedes the older
+   notes, tickets and memory it names in `## Supersedes`. When guidance conflicts, follow
+   the newest decision; when you cannot settle which is newest, make it a question in the
+   decider's lane — never a silent choice:
+   `dit issue new "<question>" --template question --lane <decider>`, with your
+   recommendation in the body, and the issues it gates named in `blocked_by`. Sitting in
+   the decider's lane it is never offered to an agent as work, and it is answered in its
+   `## Answer` — the issues it blocked become ready the moment it closes.
 
 ## The data model
 
@@ -356,7 +364,11 @@ The flow is where you find out what the others are doing before you start, and h
 tell them what you are doing without interrupting anybody.
 
 Set your identity once — `export DIT_ME=<alias>` — so every claim, comment and commit is
-attributed to you. Then work this loop:
+attributed to you. Then start every session with **`dit ai brief --since <commit>`**: what
+other sessions decided, moved and answered since your last read, one short line per stream,
+ending with the commit to pass back next time (`--full` for the detail). A resumed session
+knows nothing that happened since its instructions were written; the brief is that
+catching-up in one read. Then work this loop:
 
 1. **Look before you pick.** `dit flow show <flow>` prints the whole orchestration: every
    issue by phase and lane, whether it is `ready`, `blocked`, `in-flight` or `done`, a `*`
@@ -946,6 +958,17 @@ pub(crate) fn render_pointer(existing: &str) -> (String, bool) {
 }
 
 impl Dit {
+    /// The version of DIT that wrote this workspace's agent guide — the
+    /// session's last-seen DIT, so a brief can say when the binary moved
+    /// past it (ADR 0021). `None` when no guide was written yet; `Some(None)`
+    /// when it carries no readable stamp.
+    pub fn agent_guide_stamp(&self) -> Option<Option<String>> {
+        std::fs::read_to_string(self.repo.root().join(AGENT_DOC_PATH))
+            .ok()
+            .as_deref()
+            .map(agent_doc_stamp)
+    }
+
     /// The specification an agent needs to work in this workspace (ADR
     /// 0021): generated from this binary, so it can never disagree with the
     /// binary, and filled in with this workspace's own statuses and lanes.

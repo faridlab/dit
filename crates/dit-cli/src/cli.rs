@@ -225,6 +225,20 @@ pub(crate) enum Command {
         #[arg(long, default_value = "main")]
         branch: String,
     },
+    /// What other actors changed since a commit (ADR 0036): decisions and
+    /// pages added, issues moved, claims, comments, digests gone stale, and
+    /// what became ready. Stateless: the last line names the commit it read
+    /// up to — pass it back as `--since` next time. A fresh session starts
+    /// here.
+    Arrivals {
+        /// The commit a last read ended at; every arrivals output names
+        /// its own end commit as its last line.
+        #[arg(long)]
+        since: String,
+        /// Include your own writes; by default only other actors' are news.
+        #[arg(long)]
+        include_mine: bool,
+    },
     /// The orchestration flows (ADR 0019): list them, or show one as a
     /// stage-by-stage text tree. Membership is `dit issue set flows=...`.
     Flow {
@@ -304,6 +318,20 @@ pub(crate) enum AiCmd {
     Spec {
         /// A topic: issues, flow, morse, code, docs.
         topic: Option<String>,
+    },
+    /// One short read at session start (proposal Part 2, N4.9): what other
+    /// actors did since a commit, and whether this binary moved past the
+    /// guide the session learned from. One line per stream; `--full` for the
+    /// detail. Whatever enters the context at turn 1 is re-read every turn,
+    /// so the lines stay short.
+    Brief {
+        /// The commit a last brief ended at; the brief names its own end
+        /// commit as its last line.
+        #[arg(long)]
+        since: Option<String>,
+        /// Print the arrivals in full instead of one line.
+        #[arg(long)]
+        full: bool,
     },
 }
 

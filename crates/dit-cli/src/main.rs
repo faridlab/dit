@@ -97,7 +97,7 @@ fn run(cli: Cli) -> Result<ExitCode, DitError> {
         Command::Docs { cmd } => docs::docs(cmd, explicit.as_deref()),
         Command::MigrateLayout { to } => maintenance::migrate_layout(to),
         Command::Renumber => maintenance::renumber(),
-        Command::Ai { cmd } => ai::ai(cmd),
+        Command::Ai { cmd } => ai::ai(cmd, explicit.as_deref()),
         Command::Workflow { cmd } => coordination::workflow(cmd),
         Command::Claim {
             reference,
@@ -137,6 +137,10 @@ fn run(cli: Cli) -> Result<ExitCode, DitError> {
         ),
         Command::Code { cmd } => code::code(cmd, explicit.as_deref()),
         Command::Morse { cmd } => morse::morse(cmd, explicit.as_deref()),
+        Command::Arrivals {
+            since,
+            include_mine,
+        } => coordination::arrivals(&since, include_mine, explicit.as_deref()),
         Command::Flow { cmd } => flow::flow(cmd),
         Command::MergeDriver {
             base,

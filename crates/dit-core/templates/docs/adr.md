@@ -25,6 +25,16 @@ folder: docs/adr
 
 *What becomes easier, what becomes harder, and what must now be done.*
 
-## Related
+## Decided by
 
-*The documents and issues this decision affects, and any record it replaces.*
+*Who decided — a person, with the date; a decision nobody owns is a suggestion.*
+
+## Supersedes
+
+*The records this one replaces, as links. The newest decision wins: an older
+ADR, note or ticket it names is history now, not guidance.*
+
+## Applies to
+
+*The issues and code paths this decision governs, as `[[<short-ref>]]` links
+and paths — `dit issue related` shows it both ways from here.*

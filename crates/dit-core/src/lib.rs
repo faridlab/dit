@@ -73,8 +73,8 @@ pub use agent::{
     PERSONAL_AGENT_FILE,
 };
 pub use arrivals::{
-    Arrivals, ArrivedChange, ArrivedComment, WaitFor, WaitOptions, WaitOutcome, WaitTick,
-    ARRIVALS_LIST_LIMIT,
+    Arrivals, ArrivedChange, ArrivedComment, ArrivedDoc, ArrivedStaleDigest, WaitFor, WaitOptions,
+    WaitOutcome, WaitTick, ARRIVALS_LIST_LIMIT,
 };
 pub use attachment::{AttachTarget, Attached, AttachmentBytes};
 pub use dit_index::{IndexedIssue, IndexedRelease, WorkspaceComment};
