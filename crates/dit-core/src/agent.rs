@@ -468,6 +468,11 @@ on `issues`, `flow`, `morse`, `code` and `docs`.
 - **Write a project document:** `dit docs templates` lists the kinds (PRD, FSD, business flow, …);
   `dit docs new <kind> "<title>"` makes one in its stage folder. `dit ai spec docs` says how each
   is filled.
+- **Digest a big source once:** the first agent to read a large artifact (a design export, a long
+  spec) writes a digest page and everyone else loads the digest:
+  `dit docs digest <file> --as <name> --body-file -`. The page records the source's content
+  hash, and `dit doctor` says when the source has changed since. A URL is recorded and never
+  fetched — refreshing it is the reading agent's job.
 
 ## Shaping a flow diagram
 
@@ -624,6 +629,12 @@ dependency. To make a page or a comment show up under `linked from`, write the i
 
 Comments are files too, merged the same way. `dit inbox --lane <lane>` lists threads
 waiting on you.
+
+A long report — or any body with paragraphs — goes in through a file or a pipe, not
+shell quoting: `dit issue comment '#<n>' --body-file -`. A templated report is filled
+non-interactively: read the skeleton with `dit templates show <name>`, fill it, and post
+`dit issue comment '#<n>' --template <name> --body-file -`. Post the summary line in the
+conversation and the full report on the issue; `issue new --body-file` works the same.
 "##;
 
 const TOPIC_FLOW: &str = r##"# Flows in depth

@@ -675,3 +675,42 @@ fn a_skipped_file_is_named_with_its_reason() {
         report.skipped_files[0].reason
     );
 }
+
+/// A digest page's source hash is recomputed by `dit doctor`: a source that
+/// changed since the digest was taken is stale, a source that vanished is
+/// gone, and an unmoved one says nothing (proposal Part 2, N4.2).
+#[test]
+fn doctor_names_a_digest_whose_source_moved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let source = tmp.path().join("design.html");
+    std::fs::write(&source, "v1").unwrap();
+    let mut tx = dit.transaction("agent").unwrap();
+    tx.write_digest(source.to_str().unwrap(), "design", None)
+        .unwrap();
+    tx.commit("dit docs digest: design").unwrap();
+
+    let find = |d: &dit_core::Dit| -> Vec<String> {
+        d.doctor()
+            .into_iter()
+            .filter(|x| x.code == "digest")
+            .map(|x| x.message)
+            .collect()
+    };
+    assert!(
+        find(&dit).is_empty(),
+        "the source has not moved: {:?}",
+        find(&dit)
+    );
+
+    std::fs::write(&source, "v2 — a rework").unwrap();
+    let stale = find(&dit);
+    assert_eq!(stale.len(), 1, "{stale:?}");
+    assert!(stale[0].contains("design"), "{stale:?}");
+    assert!(stale[0].contains("changed"), "{stale:?}");
+
+    std::fs::remove_file(&source).unwrap();
+    let gone = find(&dit);
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert!(gone[0].contains("no longer"), "{gone:?}");
+}

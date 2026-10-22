@@ -320,3 +320,59 @@ fn list_docs_skips_names_the_editor_cannot_address() {
     let paths: Vec<&str> = docs.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(paths, vec!["docs/good.md"]);
 }
+
+/// A digest page records the source it digests and the content hash it was
+/// read at (proposal Part 2, N4.2). A local file is hashed through git; a
+/// URL is recorded verbatim and never fetched, carrying no hash to check.
+#[test]
+fn a_digest_page_records_its_source_and_hash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let source = tmp.path().join("checkout.html");
+    std::fs::write(&source, "<html>first pass</html>").unwrap();
+
+    let mut tx = dit.transaction("agent").unwrap();
+    let page = tx
+        .write_digest(source.to_str().unwrap(), "Checkout Redesign", None)
+        .unwrap();
+    tx.commit("dit docs digest: checkout-redesign").unwrap();
+    assert_eq!(page, "docs/digests/checkout-redesign.md");
+
+    let body = dit.read_doc(&page).unwrap();
+    assert!(body.contains("```dit-digest"), "{body}");
+    assert!(body.contains("hash: "), "a local file is hashed: {body}");
+    assert!(
+        body.contains("checkout.html"),
+        "a source inside the workspace is recorded relative: {body}"
+    );
+    assert!(
+        !body.contains(tmp.path().to_str().unwrap()),
+        "never the whole absolute path of an inside source: {body}"
+    );
+    assert!(
+        body.contains("## What it says"),
+        "an ungiven body is seeded with the sections: {body}"
+    );
+
+    // A URL is recorded, never fetched, and carries no hash.
+    let mut tx = dit.transaction("agent").unwrap();
+    let url_page = tx
+        .write_digest(
+            "https://example.com/spec",
+            "remote-spec",
+            Some("Only the rules.".into()),
+        )
+        .unwrap();
+    tx.commit("dit docs digest: remote-spec").unwrap();
+    let url_body = dit.read_doc(&url_page).unwrap();
+    assert!(url_body.contains("https://example.com/spec"), "{url_body}");
+    assert!(!url_body.contains("hash: "), "{url_body}");
+    assert!(url_body.contains("Only the rules."), "{url_body}");
+
+    // A digest of a missing file names it, not a panic.
+    let mut tx = dit.transaction("agent").unwrap();
+    let err = tx
+        .write_digest(tmp.path().join("nope.html").to_str().unwrap(), "gone", None)
+        .unwrap_err();
+    assert!(err.to_string().contains("nope.html"), "{err}");
+}

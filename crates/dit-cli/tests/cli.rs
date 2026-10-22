@@ -1289,3 +1289,302 @@ fn a_workspace_is_found_from_any_folder_inside_it() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(stdout(&dit(&deep, &["list"])).contains("From a subfolder"));
 }
+
+/// An agent fills a template non-interactively: it reads the skeleton with
+/// `templates show`, fills it, and posts it through `--body-file` — no
+/// editor, no refusal of text beside a template. The untouched skeleton is
+/// still refused, the file form like the editor form; and `--body-file`
+/// with `--body` (or with positional text) never both.
+#[test]
+fn a_templated_comment_can_be_filled_non_interactively() {
+    let tmp = tempfile::tempdir().unwrap();
+    dit(tmp.path(), &["init"]);
+    let new = dit(tmp.path(), &["--me", "agent", "issue", "new", "Ship it"]);
+    let short = short_of(&new);
+
+    // The skeleton is readable — the read side of `templates edit`.
+    let show = dit(tmp.path(), &["templates", "show", "story"]);
+    assert!(show.status.success(), "{}", stderr(&show));
+    let skeleton = stdout(&show);
+    assert!(!skeleton.trim().is_empty(), "a template has a body");
+
+    // Posting the untouched skeleton is refused, however it arrives.
+    std::fs::write(tmp.path().join("report.md"), &skeleton).unwrap();
+    let untouched = dit(
+        tmp.path(),
+        &[
+            "--me",
+            "agent",
+            "issue",
+            "comment",
+            &short,
+            "--template",
+            "story",
+            "--body-file",
+            "report.md",
+        ],
+    );
+    assert!(!untouched.status.success(), "the skeleton is not a report");
+    assert!(
+        stderr(&untouched).contains("untouched"),
+        "{}",
+        stderr(&untouched)
+    );
+
+    // A filled template posts, from a file or straight from stdin.
+    std::fs::write(
+        tmp.path().join("report.md"),
+        format!("{skeleton}\nBuilt the thing, tests green.\n"),
+    )
+    .unwrap();
+    let posted = dit(
+        tmp.path(),
+        &[
+            "--me",
+            "agent",
+            "issue",
+            "comment",
+            &short,
+            "--template",
+            "story",
+            "--body-file",
+            "report.md",
+        ],
+    );
+    assert!(posted.status.success(), "{}", stderr(&posted));
+    assert!(stdout(&dit(tmp.path(), &["issue", "show", &short])).contains("Built the thing"));
+
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut cmd = command(tmp.path());
+    cmd.args([
+        "--me",
+        "agent",
+        "issue",
+        "comment",
+        &short,
+        "--body-file",
+        "-",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"Piped from stdin.\n")
+        .unwrap();
+    let piped = child.wait_with_output().unwrap();
+    assert!(
+        piped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&piped.stderr)
+    );
+    assert!(
+        stdout(&dit(tmp.path(), &["issue", "show", &short])).contains("Piped from stdin."),
+        "the piped body is the comment"
+    );
+
+    // Two body sources never combine: positional text and `--body-file`.
+    let both = dit(
+        tmp.path(),
+        &[
+            "--me",
+            "agent",
+            "issue",
+            "comment",
+            &short,
+            "Some text",
+            "--body-file",
+            "report.md",
+        ],
+    );
+    assert!(!both.status.success());
+    assert!(stderr(&both).contains("not both"), "{}", stderr(&both));
+}
+
+/// `issue new --body-file`: the body an agent writes lands whole, and never
+/// beside `--body`.
+#[test]
+fn an_issue_body_can_come_from_a_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    dit(tmp.path(), &["init"]);
+    std::fs::write(
+        tmp.path().join("brief.md"),
+        "## Ask\n\nIs the migration reversible?\n",
+    )
+    .unwrap();
+    let created = dit(
+        tmp.path(),
+        &[
+            "--me",
+            "agent",
+            "issue",
+            "new",
+            "Ask about the migration",
+            "--body-file",
+            "brief.md",
+        ],
+    );
+    assert!(created.status.success(), "{}", stderr(&created));
+    let short = short_of(&created);
+    assert!(stdout(&dit(tmp.path(), &["issue", "show", &short])).contains("reversible?"));
+
+    let both = dit(
+        tmp.path(),
+        &[
+            "--me",
+            "agent",
+            "issue",
+            "new",
+            "Another",
+            "--body",
+            "x",
+            "--body-file",
+            "brief.md",
+        ],
+    );
+    assert!(!both.status.success());
+    assert!(stderr(&both).contains("not both"), "{}", stderr(&both));
+}
+
+/// `dit docs digest` end to end: the page is written with the source's
+/// hash, and `dit doctor` names it when the source has moved since.
+#[test]
+fn a_digest_page_flags_its_moved_source_in_doctor() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let tmp = tempfile::tempdir().unwrap();
+    dit(tmp.path(), &["init"]);
+    std::fs::write(tmp.path().join("design.html"), "<html>first</html>").unwrap();
+
+    let mut cmd = command(tmp.path());
+    cmd.args([
+        "--me",
+        "agent",
+        "docs",
+        "digest",
+        "design.html",
+        "--as",
+        "checkout-redesign",
+        "--body-file",
+        "-",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"## What it says\nCheckout is three screens.\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let page = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert_eq!(
+        page,
+        "docs/digests/checkout-redesign.md",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(tmp.path().join(&page).exists());
+    let text = std::fs::read_to_string(tmp.path().join(&page)).unwrap();
+    assert!(text.contains("```dit-digest"), "{text}");
+    assert!(text.contains("three screens"), "{text}");
+
+    // The source has not moved: doctor says nothing about digests.
+    let clean = dit(tmp.path(), &["doctor"]);
+    assert!(clean.status.success(), "{}", stderr(&clean));
+    assert!(!stdout(&clean).contains("digest"), "{}", stdout(&clean));
+
+    // The source moves: doctor names the page.
+    std::fs::write(tmp.path().join("design.html"), "<html>reworked</html>").unwrap();
+    let stale = dit(tmp.path(), &["doctor"]);
+    assert!(
+        stdout(&stale).contains("changed since"),
+        "{}",
+        stdout(&stale)
+    );
+    assert!(
+        stdout(&stale).contains("checkout-redesign"),
+        "{}",
+        stdout(&stale)
+    );
+}
+
+/// `dit arrivals --since <commit>` and `dit ai brief --full` (proposal Part
+/// 2, N4.9): what other actors did since a commit, one stateless read that
+/// ends with the commit to pass back — and the writer's own work is never
+/// their own news.
+#[test]
+fn arrivals_and_brief_are_stateless_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    dit(tmp.path(), &["init"]);
+    let made = dit(tmp.path(), &["--me", "farid", "issue", "new", "Ship it"]);
+    assert!(made.status.success(), "{}", stderr(&made));
+
+    let head = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+
+    dit(
+        tmp.path(),
+        &["--me", "david", "issue", "comment", "#1", "Looks good."],
+    );
+    dit(
+        tmp.path(),
+        &[
+            "--me",
+            "farid",
+            "issue",
+            "comment",
+            "#1",
+            "Thanks, mine follows.",
+        ],
+    );
+
+    let arrivals = dit(tmp.path(), &["--me", "farid", "arrivals", "--since", &head]);
+    assert!(arrivals.status.success(), "{}", stderr(&arrivals));
+    let text = stdout(&arrivals);
+    assert!(text.contains("Looks good"), "{text}");
+    assert!(
+        !text.contains("mine follows"),
+        "own writes are not own news: {text}"
+    );
+    assert!(text.contains("read up to "), "{text}");
+    assert!(
+        text.contains("--since"),
+        "the footer teaches the handoff: {text}"
+    );
+
+    let brief = dit(
+        tmp.path(),
+        &["--me", "farid", "ai", "brief", "--since", &head],
+    );
+    assert!(brief.status.success(), "{}", stderr(&brief));
+    let one_line = stdout(&brief);
+    assert!(one_line.contains("1 arrival since"), "{one_line}");
+    assert!(one_line.contains("no agent guide yet"), "{one_line}");
+
+    let full = dit(
+        tmp.path(),
+        &["--me", "farid", "ai", "brief", "--since", &head, "--full"],
+    );
+    assert!(stdout(&full).contains("Looks good"), "{}", stdout(&full));
+}

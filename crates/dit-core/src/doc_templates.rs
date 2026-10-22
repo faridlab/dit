@@ -214,6 +214,82 @@ impl Transaction<'_> {
         self.write_doc(&path, &page.serialize())?;
         Ok(path)
     }
+
+    /// A digest page (proposal Part 2, N4.2): what one agent read out of a
+    /// big source, with the source recorded in a `dit-digest` fence — its
+    /// content hash, so `dit doctor` can say when the source moved. A local
+    /// file is hashed through git, the content hash this system already
+    /// speaks; a URL is recorded verbatim and never fetched, carrying no
+    /// hash, because whether it moved is only the agent that read it can
+    /// judge. `body` is the digest itself; without one the page is seeded
+    /// with the sections a digest wants.
+    pub fn write_digest(
+        &mut self,
+        source: &str,
+        name: &str,
+        body: Option<String>,
+    ) -> Result<String, DitError> {
+        let name = slug(name);
+        if name.is_empty() {
+            return Err(DitError::Refuse(
+                "a digest name needs letters or digits".into(),
+            ));
+        }
+        let url = source.starts_with("http://") || source.starts_with("https://");
+        let (recorded, hash) = if url {
+            (source.to_owned(), None)
+        } else {
+            let given = std::path::Path::new(source);
+            let abs = if given.is_absolute() {
+                given.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map_err(|e| DitError::Refuse(format!("cannot read `{source}`: {e}")))?
+                    .join(given)
+            };
+            let bytes = std::fs::read(&abs)
+                .map_err(|e| DitError::Refuse(format!("cannot read `{source}`: {e}")))?;
+            let abs = abs.canonicalize().unwrap_or(abs);
+            // A source inside the workspace is recorded relative, so the
+            // page travels with it; one outside stays absolute.
+            let recorded = abs
+                .strip_prefix(self.dit.root())
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| abs.to_string_lossy().into_owned());
+            let repo = self.dit.repo_for(None).map_err(|e| DitError::Refuse(e))?;
+            (recorded, Some(repo.get().hash_bytes(&bytes)?))
+        };
+        let path = format!("docs/digests/{name}.md");
+        DocPath::parse(&path)?;
+        match self.dit.read_doc(&path) {
+            Ok(_) => {
+                return Err(DitError::Refuse(format!(
+                    "a page already exists at `{path}` — open it, or choose another name"
+                )))
+            }
+            Err(DitError::Missing(_)) => {}
+            Err(e) => return Err(e),
+        }
+        let today = OffsetDateTime::now_utc().date().to_string();
+        let digest = dit_parse::digest::Digest {
+            source: recorded,
+            hash,
+            digested: today.clone(),
+        };
+        let body = body
+            .unwrap_or_else(|| "## What it says\n\n## Rules to keep\n\n## Open questions".into());
+        let mut page = Document::parse("").map_err(|e| DitError::Refuse(e.to_string()))?;
+        page.set_raw("kind", &serialize_scalar("digest"));
+        page.set_raw("title", &serialize_scalar(&name));
+        page.set_body(format!(
+            "A digest of `{}`, read {}.\n\n{}\n\n{body}",
+            digest.source,
+            today,
+            dit_parse::digest::fence(&digest),
+        ));
+        self.write_doc(&path, &page.serialize())?;
+        Ok(path)
+    }
 }
 
 #[cfg(test)]

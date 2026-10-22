@@ -414,6 +414,34 @@ impl Repo {
         self.run(&["show", revspec]).ok()
     }
 
+    /// The git blob sha of some bytes — the content hash this system already
+    /// speaks — without writing anything into the repository. A digest page
+    /// records this for the source it digests, and `dit doctor` recomputes
+    /// it to say when the source moved.
+    pub fn hash_bytes(&self, bytes: &[u8]) -> Result<String, VcsError> {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = std::process::Command::new("git")
+            .args(["hash-object", "--stdin"])
+            .current_dir(&self.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| VcsError::GitMissing)?;
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(bytes)
+            .map_err(VcsError::Io)?;
+        let out = child.wait_with_output().map_err(VcsError::Io)?;
+        if !out.status.success() {
+            return Err(VcsError::Io(std::io::Error::other("hash-object failed")));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
     /// Read many blobs in one `git cat-file --batch` — the code map reads
     /// thousands of files at reindex, and a process per file was minutes.
     /// Results come back in the order asked; `None` for a sha the repository

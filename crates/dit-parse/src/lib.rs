@@ -14,6 +14,7 @@
 
 pub mod codemap;
 pub mod comment;
+pub mod digest;
 pub mod flowshape;
 pub mod fmt;
 pub mod frontmatter;

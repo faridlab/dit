@@ -592,6 +592,10 @@ pub(crate) enum Issue {
         estimate: Option<u32>,
         #[arg(long)]
         body: Option<String>,
+        /// Read the body from a file, or from stdin when `-` — how an agent
+        /// writes a multi-paragraph body without shell quoting.
+        #[arg(long = "body-file", value_name = "PATH|-")]
+        body_file: Option<String>,
         /// Seed the body from `.dit/templates/<name>.md` instead of `--body`.
         #[arg(long)]
         template: Option<String>,
@@ -645,6 +649,11 @@ pub(crate) enum Issue {
         /// $EDITOR, and post the result (refused if left untouched).
         #[arg(long)]
         template: Option<String>,
+        /// Read the comment from a file, or from stdin when `-` — how an
+        /// agent fills a template non-interactively, no editor involved:
+        /// `--template report --body-file -`.
+        #[arg(long = "body-file", value_name = "PATH|-")]
+        body_file: Option<String>,
     },
 }
 
@@ -701,6 +710,9 @@ pub(crate) enum Mode {
 pub(crate) enum Templates {
     /// Print the template names `issue new --template` accepts.
     List,
+    /// Print one template's skeleton — the read side of `edit`, for an
+    /// agent filling it through `--body-file`.
+    Show { name: String },
     /// Open a template in $EDITOR.
     Edit { name: String },
 }
@@ -718,6 +730,21 @@ pub(crate) enum Docs {
         /// The page's title; its file name is made from it.
         #[arg(required = true, trailing_var_arg = true)]
         title: Vec<String>,
+    },
+    /// Digest a big source into a page: `dit docs digest design.html --as
+    /// checkout` writes `docs/digests/checkout.md` recording the source's
+    /// content hash in a `dit-digest` fence, so `dit doctor` says when the
+    /// source moved. A URL is recorded and never fetched.
+    Digest {
+        /// The source digested: a file, or a URL (recorded, never fetched).
+        source: String,
+        /// The digest's name; the page lands at `docs/digests/<name>.md`.
+        #[arg(long = "as")]
+        name: String,
+        /// The digest text from a file, or stdin when `-`; without it the
+        /// page is seeded with the sections a digest wants.
+        #[arg(long = "body-file", value_name = "PATH|-")]
+        body_file: Option<String>,
     },
     /// Regenerate `issues/README.md`, the human-browsable issue index.
     Build {

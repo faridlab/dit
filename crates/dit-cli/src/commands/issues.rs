@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use dit_core::{Dit, DitError, FieldPatch, IssueDraft, IssueKind, Priority};
 
-use super::{me_for, open, resolve};
+use super::{me_for, open, read_body_file, resolve};
 use crate::cli::{Issue, Templates};
 use crate::output::{print_board, print_issue, print_list, print_relations};
 
@@ -49,6 +49,7 @@ pub(crate) fn issue(cmd: Issue, explicit: Option<&str>) -> Result<ExitCode, DitE
             label,
             estimate,
             body,
+            body_file,
             template,
             lane,
             flows,
@@ -58,6 +59,17 @@ pub(crate) fn issue(cmd: Issue, explicit: Option<&str>) -> Result<ExitCode, DitE
                 eprintln!("dit: a title is required");
                 return Ok(ExitCode::from(2));
             }
+            if body.is_some() && body_file.is_some() {
+                eprintln!("dit: pass either --body or --body-file, not both");
+                return Ok(ExitCode::from(2));
+            }
+            // A file (or stdin) is the agent's body source: multi-paragraph
+            // text without shell quoting, a filled template without an editor.
+            let body = match (&body_file, &body) {
+                (Some(source), _) => Some(read_body_file(source)?),
+                (None, Some(text)) => Some(text.clone()),
+                (None, None) => None,
+            };
             let mut dit = open()?;
             let me = me_for(&dit, explicit);
             let mut tx = dit.transaction(&me)?;
@@ -196,9 +208,34 @@ pub(crate) fn issue(cmd: Issue, explicit: Option<&str>) -> Result<ExitCode, DitE
             text,
             reply,
             template,
+            body_file,
         } => {
+            if !text.is_empty() && body_file.is_some() {
+                eprintln!("dit: pass either text or --body-file, not both");
+                return Ok(ExitCode::from(2));
+            }
             let mut body = text.join(" ");
-            if let Some(name) = &template {
+            if let Some(source) = &body_file {
+                // The non-interactive form of `--template`: the skeleton is
+                // read with `dit templates show`, filled, and piped back —
+                // still refused if it comes back untouched, for the same
+                // reason the editor form is.
+                let dit = open()?;
+                body = read_body_file(source)?;
+                if let Some(name) = &template {
+                    let Some(path) = dit.template_path(name) else {
+                        return Err(DitError::TemplateMissing(name.clone()));
+                    };
+                    let skeleton = std::fs::read_to_string(&path)?;
+                    if body.trim() == skeleton.trim() {
+                        eprintln!(
+                            "dit: the `{name}` template came back untouched — fill it in, or drop \
+                             --template to write freely"
+                        );
+                        return Ok(ExitCode::from(2));
+                    }
+                }
+            } else if let Some(name) = &template {
                 // An evidence report (or any templated comment) is drafted in
                 // the editor and posted from what comes back; posting the
                 // untouched skeleton would be noise wearing a report's shape.
@@ -300,6 +337,19 @@ pub(crate) fn templates(cmd: Templates) -> Result<ExitCode, DitError> {
                     println!("{name}");
                 }
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        Templates::Show { name } => {
+            // The read side of `edit`: an agent reads the skeleton, fills it,
+            // and posts it non-interactively with `--body-file`.
+            let dit = open()?;
+            let Some(path) = dit.template_path(&name) else {
+                return Err(DitError::TemplateMissing(name));
+            };
+            if !path.is_file() {
+                return Err(DitError::TemplateMissing(name));
+            }
+            print!("{}", std::fs::read_to_string(&path)?);
             Ok(ExitCode::SUCCESS)
         }
         Templates::Edit { name } => {

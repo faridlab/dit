@@ -18,6 +18,20 @@ pub(crate) mod morse;
 pub(crate) mod relations;
 pub(crate) mod workspace;
 
+/// Read a body from a file, or from stdin when the path is `-`: the body
+/// source an agent uses — multi-paragraph text without shell quoting, a
+/// filled template without an editor.
+pub(crate) fn read_body_file(path: &str) -> Result<String, DitError> {
+    use std::io::Read;
+    if path == "-" {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        Ok(buf)
+    } else {
+        Ok(std::fs::read_to_string(path)?)
+    }
+}
+
 /// The workspace `--workspace` or `DIT_WORKSPACE` named, resolved once at
 /// start; every command that opens "the workspace" opens this, else the
 /// current directory.

@@ -375,6 +375,46 @@ impl Dit {
                 "no git user configured — every commit this tool makes would fail",
             ));
         }
+        // Digest pages record their source's content hash (proposal Part 2,
+        // N4.2); one whose source moved since is stale, and one whose source
+        // vanished is gone — a digest nobody suspects of age is worse than
+        // none. A URL carries no hash: DIT never fetches it, so whether it
+        // moved is only the agent that read it can judge.
+        for entry in self.list_docs() {
+            let Ok(text) = self.read_doc(entry.path.as_str()) else {
+                continue;
+            };
+            for (_line, digest) in dit_parse::digest::digests(&text) {
+                let Some(recorded) = digest.hash else {
+                    continue;
+                };
+                let source = if std::path::Path::new(&digest.source).is_absolute() {
+                    std::path::PathBuf::from(&digest.source)
+                } else {
+                    self.repo.root().join(&digest.source)
+                };
+                let current = std::fs::read(&source)
+                    .ok()
+                    .and_then(|bytes| self.repo.hash_bytes(&bytes).ok());
+                match current {
+                    Some(hash) if hash == recorded => {}
+                    Some(_) => out.push(Diagnostic::warn(
+                        "digest",
+                        format!(
+                            "{} digests `{}` as it was on {} — the source has changed since",
+                            entry.path, digest.source, digest.digested
+                        ),
+                    )),
+                    None => out.push(Diagnostic::warn(
+                        "digest",
+                        format!(
+                            "{} digests `{}`, which can no longer be read",
+                            entry.path, digest.source
+                        ),
+                    )),
+                }
+            }
+        }
         if self.repo.merge_driver_ready() {
             out.push(Diagnostic::ok(
                 "merge-driver",

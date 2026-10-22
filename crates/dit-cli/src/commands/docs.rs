@@ -32,6 +32,23 @@ pub(crate) fn docs(cmd: Docs, explicit: Option<&str>) -> Result<ExitCode, DitErr
             println!("{path}");
             Ok(ExitCode::SUCCESS)
         }
+        Docs::Digest {
+            source,
+            name,
+            body_file,
+        } => {
+            let body = match &body_file {
+                Some(path) => Some(super::read_body_file(path)?),
+                None => None,
+            };
+            let mut dit = open()?;
+            let me = me_for(&dit, explicit);
+            let mut tx = dit.transaction(&me)?;
+            let path = tx.write_digest(&source, &name, body)?;
+            tx.commit(&format!("dit docs digest: {name}"))?;
+            println!("{path}");
+            Ok(ExitCode::SUCCESS)
+        }
         Docs::Build { index } => {
             if !index {
                 eprintln!("dit: nothing to build — pass --index for the issue index README");
