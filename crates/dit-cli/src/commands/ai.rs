@@ -98,53 +98,13 @@ pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitErro
                 None if remember => dit.brief_last_seen(),
                 None => None,
             };
-            let mut head = None;
-            match since {
+            let head = match &since {
                 Some(since) => {
                     let me = me_for(&dit, explicit);
-                    let got = match (&lane, &issue) {
-                        (Some(lane), _) => dit.arrivals_for_lane(&since, Some(&me), lane)?,
-                        (None, Some(issue)) => {
-                            let id = super::resolve(&dit, issue)?;
-                            dit.arrivals_for_issue(&since, Some(&me), &id)?
-                        }
-                        (None, None) => dit.arrivals(&since, Some(&me))?,
-                    };
-                    if got.reset {
-                        eprintln!(
-                            "dit: `{since}` is not in this history — the range was rewritten; take a fresh look"
-                        );
-                        return Ok(ExitCode::from(2));
-                    }
-                    head = Some(got.head.clone());
-                    let short = &since[..12.min(since.len())];
-                    if full {
-                        super::coordination::print_arrivals(&got);
-                    } else if got.is_empty() {
-                        println!("no arrivals since {short}");
-                    } else {
-                        let decisions = got.docs.iter().filter(|d| d.kind == "adr").count();
-                        let extra = if decisions > 0 {
-                            format!(
-                                " ({decisions} decision{})",
-                                if decisions > 1 { "s" } else { "" }
-                            )
-                        } else {
-                            String::new()
-                        };
-                        let noun = if got.count() == 1 {
-                            "arrival"
-                        } else {
-                            "arrivals"
-                        };
-                        println!(
-                            "{} {noun}{extra} since {short} — `dit ai brief --since {short} --full`",
-                            got.count()
-                        );
-                    }
+                    brief_arrivals(&mut dit, since, full, &lane, &issue, &me)?
                 }
-                None => println!("arrivals: pass --since <commit> from your last brief"),
-            }
+                None => None,
+            };
             // The DIT stream: the guide's stamp is the session's last-seen
             // version (ADR 0021), so a binary that moved past it is news.
             match dit.agent_guide_stamp() {
@@ -196,6 +156,58 @@ pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitErro
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// The brief's arrivals stream: the `--since` read, one line or the full
+/// listing, returning the commit it read up to.
+fn brief_arrivals(
+    dit: &mut Dit,
+    since: &str,
+    full: bool,
+    lane: &Option<String>,
+    issue: &Option<String>,
+    me: &str,
+) -> Result<Option<String>, DitError> {
+    let got = match (lane, issue) {
+        (Some(lane), _) => dit.arrivals_for_lane(since, Some(me), lane)?,
+        (None, Some(issue)) => {
+            let id = super::resolve(dit, issue)?;
+            dit.arrivals_for_issue(since, Some(me), &id)?
+        }
+        (None, None) => dit.arrivals(since, Some(me))?,
+    };
+    if got.reset {
+        eprintln!(
+            "dit: `{since}` is not in this history — the range was rewritten; take a fresh look"
+        );
+        return Ok(None);
+    }
+    let short = &since[..12.min(since.len())];
+    if full {
+        super::coordination::print_arrivals(&got);
+    } else if got.is_empty() {
+        println!("no arrivals since {short}");
+    } else {
+        let decisions = got.docs.iter().filter(|d| d.kind == "adr").count();
+        let extra = if decisions > 0 {
+            format!(
+                " ({decisions} decision{})",
+                if decisions > 1 { "s" } else { "" }
+            )
+        } else {
+            String::new()
+        };
+        let noun = if got.count() == 1 {
+            "arrival"
+        } else {
+            "arrivals"
+        };
+        println!(
+            "{} {noun}{extra} since {short} — `dit ai brief --since {short} --full`",
+            got.count()
+        );
+    }
+    Ok(Some(got.head))
 }
 
 /// `dit ai init` in a code repository: point its agents at the workspace

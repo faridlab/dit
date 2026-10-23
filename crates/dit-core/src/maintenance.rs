@@ -381,116 +381,8 @@ impl Dit {
                 "no git user configured — every commit this tool makes would fail",
             ));
         }
-        // Digest pages record their source's content hash (proposal Part 2,
-        // N4.2); one whose source moved since is stale, and one whose source
-        // vanished is gone — a digest nobody suspects of age is worse than
-        // none. A URL carries no hash: DIT never fetches it, so whether it
-        // moved is only the agent that read it can judge.
-        for entry in self.list_docs() {
-            let Ok(text) = self.read_doc(entry.path.as_str()) else {
-                continue;
-            };
-            for (_line, digest) in dit_parse::digest::digests(&text) {
-                let Some(recorded) = digest.hash else {
-                    continue;
-                };
-                let source = if std::path::Path::new(&digest.source).is_absolute() {
-                    std::path::PathBuf::from(&digest.source)
-                } else {
-                    self.repo.root().join(&digest.source)
-                };
-                let current = std::fs::read(&source)
-                    .ok()
-                    .and_then(|bytes| self.repo.hash_bytes(&bytes).ok());
-                match current {
-                    Some(hash) if hash == recorded => {}
-                    Some(_) => out.push(Diagnostic::warn(
-                        "digest",
-                        format!(
-                            "{} digests `{}` as it was on {} — the source has changed since",
-                            entry.path, digest.source, digest.digested
-                        ),
-                    )),
-                    None => out.push(Diagnostic::warn(
-                        "digest",
-                        format!(
-                            "{} digests `{}`, which can no longer be read",
-                            entry.path, digest.source
-                        ),
-                    )),
-                }
-            }
-        }
-        // Notes are pinned to what they describe — a symbol, a range of
-        // lines, a branch (proposal Part 2, N4.5) — so a note that outlived
-        // its fact says so. Fresh is quiet: a symbol that moved line within
-        // its file holds, an edit outside pinned lines holds, and a pin on
-        // a code root that is no longer mapped says nothing (the map left,
-        // not the fact).
-        for entry in self.list_docs() {
-            let Ok(text) = self.read_doc(entry.path.as_str()) else {
-                continue;
-            };
-            for (_line, pin) in dit_parse::note::note_pins(&text) {
-                let stale = match &pin {
-                    dit_parse::note::NotePin::Symbol { root, path, name } => {
-                        if !self.config.code.iter().any(|r| r.id == *root) {
-                            continue;
-                        }
-                        let defined = self
-                            .index
-                            .code_symbols_of(root, path)
-                            .map(|symbols| symbols.iter().any(|s| s.name == *name))
-                            .unwrap_or(false);
-                        (!defined).then(|| {
-                            format!(
-                                "{} pins `{}` in {}:{}, which that file no longer defines",
-                                entry.path, name, root, path
-                            )
-                        })
-                    }
-                    dit_parse::note::NotePin::Lines {
-                        path,
-                        start,
-                        end,
-                        hash,
-                    } => {
-                        let current = self
-                            .repo
-                            .show_text(&format!("HEAD:{path}"))
-                            .and_then(|text| {
-                                let lines: Vec<&str> = text.lines().collect();
-                                (*end as usize <= lines.len())
-                                    .then(|| lines[*start as usize - 1..*end as usize].join("\n"))
-                            })
-                            .and_then(|slice| self.repo.hash_bytes(slice.as_bytes()).ok());
-                        match current {
-                            Some(seen) if &seen == hash => None,
-                            Some(_) => Some(format!(
-                                "{} pins {} lines {}-{}, which have since changed",
-                                entry.path, path, start, end
-                            )),
-                            None => Some(format!(
-                                "{} pins {} lines {}-{}, which are gone — the file shrank or                                  left",
-                                entry.path, path, start, end
-                            )),
-                        }
-                    }
-                    dit_parse::note::NotePin::Branch { name } => {
-                        if self.repo.has_branch(name) {
-                            continue;
-                        }
-                        Some(format!(
-                            "{} pins branch `{}`, which is merged or deleted",
-                            entry.path, name
-                        ))
-                    }
-                };
-                if let Some(message) = stale {
-                    out.push(Diagnostic::warn("note", message));
-                }
-            }
-        }
+        self.doctor_digests(&mut out);
+        self.doctor_notes(&mut out);
         if self.repo.merge_driver_ready() {
             out.push(Diagnostic::ok(
                 "merge-driver",
@@ -1103,6 +995,126 @@ impl Dit {
         self.reload_schema();
         self.reindex(ReindexMode::All)?;
         Ok(report)
+    }
+}
+
+impl Dit {
+    /// Digest staleness findings (proposal Part 2, N4.2): a source that moved since it was digested, or vanished.
+    fn doctor_digests(&self, out: &mut Vec<Diagnostic>) {
+        // Digest pages record their source's content hash (proposal Part 2,
+        // N4.2); one whose source moved since is stale, and one whose source
+        // vanished is gone — a digest nobody suspects of age is worse than
+        // none. A URL carries no hash: DIT never fetches it, so whether it
+        // moved is only the agent that read it can judge.
+        for entry in self.list_docs() {
+            let Ok(text) = self.read_doc(entry.path.as_str()) else {
+                continue;
+            };
+            for (_line, digest) in dit_parse::digest::digests(&text) {
+                let Some(recorded) = digest.hash else {
+                    continue;
+                };
+                let source = if std::path::Path::new(&digest.source).is_absolute() {
+                    std::path::PathBuf::from(&digest.source)
+                } else {
+                    self.repo.root().join(&digest.source)
+                };
+                let current = std::fs::read(&source)
+                    .ok()
+                    .and_then(|bytes| self.repo.hash_bytes(&bytes).ok());
+                match current {
+                    Some(hash) if hash == recorded => {}
+                    Some(_) => out.push(Diagnostic::warn(
+                        "digest",
+                        format!(
+                            "{} digests `{}` as it was on {} — the source has changed since",
+                            entry.path, digest.source, digest.digested
+                        ),
+                    )),
+                    None => out.push(Diagnostic::warn(
+                        "digest",
+                        format!(
+                            "{} digests `{}`, which can no longer be read",
+                            entry.path, digest.source
+                        ),
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Note staleness findings (proposal Part 2, N4.5): a pin that moved, by its kind.
+    fn doctor_notes(&self, out: &mut Vec<Diagnostic>) {
+        // Notes are pinned to what they describe — a symbol, a range of
+        // lines, a branch (proposal Part 2, N4.5) — so a note that outlived
+        // its fact says so. Fresh is quiet: a symbol that moved line within
+        // its file holds, an edit outside pinned lines holds, and a pin on
+        // a code root that is no longer mapped says nothing (the map left,
+        // not the fact).
+        for entry in self.list_docs() {
+            let Ok(text) = self.read_doc(entry.path.as_str()) else {
+                continue;
+            };
+            for (_line, pin) in dit_parse::note::note_pins(&text) {
+                let stale = match &pin {
+                    dit_parse::note::NotePin::Symbol { root, path, name } => {
+                        if !self.config.code.iter().any(|r| r.id == *root) {
+                            continue;
+                        }
+                        let defined = self
+                            .index
+                            .code_symbols_of(root, path)
+                            .map(|symbols| symbols.iter().any(|s| s.name == *name))
+                            .unwrap_or(false);
+                        (!defined).then(|| {
+                            format!(
+                                "{} pins `{}` in {}:{}, which that file no longer defines",
+                                entry.path, name, root, path
+                            )
+                        })
+                    }
+                    dit_parse::note::NotePin::Lines {
+                        path,
+                        start,
+                        end,
+                        hash,
+                    } => {
+                        let current = self
+                            .repo
+                            .show_text(&format!("HEAD:{path}"))
+                            .and_then(|text| {
+                                let lines: Vec<&str> = text.lines().collect();
+                                (*end as usize <= lines.len())
+                                    .then(|| lines[*start as usize - 1..*end as usize].join("\n"))
+                            })
+                            .and_then(|slice| self.repo.hash_bytes(slice.as_bytes()).ok());
+                        match current {
+                        Some(seen) if &seen == hash => None,
+                        Some(_) => Some(format!(
+                            "{} pins {} lines {}-{}, which have since changed",
+                            entry.path, path, start, end
+                        )),
+                        None => Some(format!(
+                            "{} pins {} lines {}-{}, which are gone — the file shrank or                                  left",
+                            entry.path, path, start, end
+                        )),
+                    }
+                    }
+                    dit_parse::note::NotePin::Branch { name } => {
+                        if self.repo.has_branch(name) {
+                            continue;
+                        }
+                        Some(format!(
+                            "{} pins branch `{}`, which is merged or deleted",
+                            entry.path, name
+                        ))
+                    }
+                };
+                if let Some(message) = stale {
+                    out.push(Diagnostic::warn("note", message));
+                }
+            }
+        }
     }
 }
 

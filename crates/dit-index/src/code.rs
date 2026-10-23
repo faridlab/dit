@@ -105,6 +105,10 @@ fn split_names(joined: &str) -> Vec<String> {
         .collect()
 }
 
+/// One declared route as the index holds it: `(root, path, verb, route,
+/// line)`.
+pub type StoredRoute = (String, String, String, String, u32);
+
 impl Index {
     /// Forget every map fence and its judged entries.
     pub fn clear_code_maps(&mut self) -> Result<(), IndexError> {
@@ -609,7 +613,7 @@ impl Index {
 
     /// Every path-shaped literal: `(root, path, text, line)`.
     /// Every route a decorator declares: `(root, path, verb, route, line)`.
-    pub fn code_routes(&self) -> Result<Vec<(String, String, String, String, u32)>, IndexError> {
+    pub fn code_routes(&self) -> Result<Vec<StoredRoute>, IndexError> {
         let mut stmt = self.conn.prepare(
             "SELECT root, path, verb, route, line FROM code_routes ORDER BY root, path, line",
         )?;

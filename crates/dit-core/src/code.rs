@@ -646,7 +646,7 @@ impl Dit {
             }
             let mut prefix = false;
             let mut fits: Vec<(usize, usize)> = Vec::new();
-            for (i, (op, spec)) in ops.iter().enumerate() {
+            for (i, (_, spec)) in ops.iter().enumerate() {
                 match dit_model::api_fit(&segs, spec) {
                     dit_model::ApiFit::Calls { guessed } => fits.push((guessed, i)),
                     dit_model::ApiFit::Prefix => prefix = true,

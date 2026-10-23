@@ -367,7 +367,7 @@ pub(crate) fn routes(root: Node<'_>, src: &[u8]) -> Vec<CodeRoute> {
             .child_by_field_name("function")
             .filter(|f| text(*f, src) == "APIRouter");
         let Some(_function) = function else { continue };
-        for arguments in call.child_by_field_name("arguments") {
+        if let Some(arguments) = call.child_by_field_name("arguments") {
             let mut args = arguments.walk();
             for argument in arguments.named_children(&mut args) {
                 if argument.kind() != "keyword_argument" {
@@ -719,7 +719,6 @@ __all__ = ["make", "User"]
         );
     }
 
-    #[test]
     #[test]
     fn decorator_routes_are_declared_with_their_prefixes() {
         let f = extract(

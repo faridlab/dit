@@ -134,11 +134,10 @@ fn resolve_dart(from: &str, specifier: &str, root: &RootIndex<'_>) -> Resolved {
         };
         if !root.dart_package.is_empty() && package == root.dart_package {
             let stem = format!("lib/{path}");
-            return root
-                .files
-                .contains(&stem)
-                .then(|| Resolved::File(stem))
-                .unwrap_or(Resolved::Unresolved);
+            if root.files.contains(&stem) {
+                return Resolved::File(stem);
+            }
+            return Resolved::Unresolved;
         }
         return Resolved::External;
     }

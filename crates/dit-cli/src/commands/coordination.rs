@@ -443,9 +443,11 @@ pub(crate) fn print_arrivals(arrivals: &Arrivals) {
     let by = |author: &str| format!("by {author}");
     // Decisions first: they change how the remaining news is read.
     for d in arrivals.docs.iter().filter(|d| d.kind == "adr") {
-        let applies = (!d.applies_to.is_empty())
-            .then(|| format!(" — applies to {}", d.applies_to.join(", ")))
-            .unwrap_or_default();
+        let applies = if d.applies_to.is_empty() {
+            String::new()
+        } else {
+            format!(" — applies to {}", d.applies_to.join(", "))
+        };
         println!(
             "decision added: {} ({} by {}){applies}",
             d.title, d.path, d.author

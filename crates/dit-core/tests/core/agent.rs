@@ -376,7 +376,6 @@ fn a_code_repository_is_pointed_at_its_workspace_without_a_commit() {
 fn the_context_page_reads_within_a_budget_and_names_its_cuts() {
     use crate::write_doc;
     use dit_vcs::Repo;
-    use std::path::Path;
 
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path();

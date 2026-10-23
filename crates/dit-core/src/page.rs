@@ -37,9 +37,11 @@ impl Dit {
             .as_ref()
             .map(|l| format!(", lane {l}"))
             .unwrap_or_default();
-        let people = (!issue.assignees.is_empty())
-            .then(|| format!(", {}", issue.assignees.join(", ")))
-            .unwrap_or_default();
+        let people = if issue.assignees.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", issue.assignees.join(", "))
+        };
         let header = format!(
             "#{} {} — {}{lane}{people}\n",
             issue.number.map(|n| n.to_string()).unwrap_or_default(),

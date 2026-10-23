@@ -105,7 +105,7 @@ fn symbol(node: Node<'_>, src: &[u8], facts: &mut FileFacts) {
     // A type alias carries no `name` field: its first child is the alias.
     let name_node = node.child_by_field_name("name").or_else(|| {
         (node.kind() == "type_alias")
-            .then(|| node)
+            .then_some(node)
             .and_then(|n| n.named_child(0))
     });
     let Some(name) = name_node else {
