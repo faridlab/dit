@@ -1097,10 +1097,15 @@ impl Dit {
         // re-export stays its own row: `users` treats it as a hop.
         let mut grouped: Vec<UsedImport> = Vec::new();
         for import in imports {
-            match grouped
-                .iter_mut()
-                .find(|g| g.target == import.target && g.reexport == import.reexport)
-            {
+            // Only rows that reached a file fold together — that is what
+            // "each file once" means. A row with no target (unresolved,
+            // package, external) is its own diagnosis; merging them would
+            // hide one behind another's specifier.
+            match grouped.iter_mut().find(|g| {
+                import.target.is_some()
+                    && g.target == import.target
+                    && g.reexport == import.reexport
+            }) {
                 Some(g) => {
                     for n in import.names {
                         if !g.names.contains(&n) {
