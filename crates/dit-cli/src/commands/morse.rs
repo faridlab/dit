@@ -376,9 +376,10 @@ fn check() -> Result<ExitCode, DitError> {
         if !api.calls.is_empty() {
             println!(
                 "\ncode: {} orphan call(s) no spec describes, {} operation(s) called and \
-             proven nowhere — `dit code api`",
+             proven nowhere, {} operation(s) with no handler — `dit code api`",
                 api.orphans().count(),
-                api.unproven().len()
+                api.unproven().len(),
+                api.handlerless.len()
             );
         }
     }

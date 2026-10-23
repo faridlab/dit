@@ -11,6 +11,7 @@ pub enum CodeLang {
     Rust,
     Kotlin,
     Python,
+    Dart,
 }
 
 impl CodeLang {
@@ -24,6 +25,7 @@ impl CodeLang {
             "rs" => Some(CodeLang::Rust),
             "kt" | "kts" => Some(CodeLang::Kotlin),
             "py" | "pyi" => Some(CodeLang::Python),
+            "dart" => Some(CodeLang::Dart),
             _ => None,
         }
     }
@@ -35,6 +37,7 @@ impl CodeLang {
             CodeLang::Rust => "rust",
             CodeLang::Kotlin => "kotlin",
             CodeLang::Python => "python",
+            CodeLang::Dart => "dart",
         }
     }
 
@@ -45,6 +48,7 @@ impl CodeLang {
             "rust" => CodeLang::Rust,
             "kotlin" => CodeLang::Kotlin,
             "python" => CodeLang::Python,
+            "dart" => CodeLang::Dart,
             _ => return None,
         })
     }
@@ -164,6 +168,20 @@ pub struct CodeConst {
     pub value: String,
 }
 
+/// A route a decorator declares (proposal M4): `@router.get("/users/{id}")`
+/// — the verb, the path with the router's own prefix in front, and the line.
+/// `from x import y`-style plumbing (`include_router`) is a blind spot: a
+/// prefix given at the mounting site, not in the file, is not resolved.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CodeRoute {
+    /// get, post, put, delete, patch, options or head, lower-case.
+    pub verb: String,
+    /// The path as declared, the router's `prefix=` in front when it has one.
+    pub path: String,
+    /// 1-based.
+    pub line: u32,
+}
+
 /// Everything the extractor reads out of one file.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct FileFacts {
@@ -179,8 +197,18 @@ pub struct FileFacts {
     /// once with its first line: a same-package dependency is often only a
     /// type, never called.
     pub type_refs: Vec<CodeCall>,
+    /// Routes decorators declare (Python, proposal M4).
+    pub routes: Vec<CodeRoute>,
     /// The header says a tool wrote it (`@generated`, `DO NOT EDIT`).
     pub generated: bool,
+}
+
+/// A Dart file a tool wrote, by suffix — the codegen conventions (json,
+/// freezed, config, mocks) — beside the header rule every language shares.
+pub fn is_generated_dart(path: &str) -> bool {
+    [".g.dart", ".freezed.dart", ".config.dart", ".mocks.dart"]
+        .iter()
+        .any(|s| path.ends_with(s))
 }
 
 /// Whether a path is a test file — the conventions every mapped language

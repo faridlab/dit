@@ -612,6 +612,7 @@ version = "0.20.2"
 dependencies = [
  "dit-model",
  "tree-sitter",
+ "tree-sitter-dart",
  "tree-sitter-kotlin-ng",
  "tree-sitter-language",
  "tree-sitter-python",
@@ -3381,6 +3382,16 @@ dependencies = [
  "regex-syntax",
  "serde_json",
  "streaming-iterator",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-dart"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bba6bf8675e6fe92ba6da371a5497ee5df2a04d2c503e3599c8ad771f6f1faec"
+dependencies = [
+ "cc",
  "tree-sitter-language",
 ]
 

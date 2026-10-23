@@ -698,7 +698,8 @@ Two layers, kept apart on purpose.
 
 **The derived graph** is computed from the code at HEAD and never written into a file:
 imports, re-exports, definitions, calls and trait/class relations, for TypeScript, Rust,
-Kotlin and Python. Kotlin imports name declarations, not files: they resolve through each file's
+Kotlin and Python, and Dart resolves `package:<pubspec name>/x.dart` into `lib/x.dart`, with parts and
+exports linking a library whole. Kotlin imports name declarations, not files: they resolve through each file's
 `package`, and a file using a declaration of its own package — which Kotlin never imports —
 depends on it all the same. Python imports resolve under the source roots the refresh
 prints (the repository, a `src/` layout, a tests tree, or `python_paths:` in the config),
@@ -998,9 +999,8 @@ impl Dit {
             )));
         }
         let mut root: serde_json::Value = match std::fs::read_to_string(&settings) {
-            Ok(text) => serde_json::from_str(&text).map_err(|e| {
-                DitError::Refuse(format!("{rel} does not parse as JSON: {e}"))
-            })?,
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|e| DitError::Refuse(format!("{rel} does not parse as JSON: {e}")))?,
             Err(_) => serde_json::json!({}),
         };
         const COMMAND: &str = "dit ai brief --remember";
@@ -1025,9 +1025,9 @@ impl Dit {
             .ok_or_else(|| DitError::Refuse("`hooks.SessionStart[0]` is not an object".into()))?
             .entry("hooks")
             .or_insert_with(|| serde_json::json!([]));
-        let commands = entries
-            .as_array_mut()
-            .ok_or_else(|| DitError::Refuse("`.hooks.SessionStart[0].hooks` is not a list".into()))?;
+        let commands = entries.as_array_mut().ok_or_else(|| {
+            DitError::Refuse("`.hooks.SessionStart[0].hooks` is not a list".into())
+        })?;
         if commands
             .iter()
             .any(|h| h.get("command").and_then(|c| c.as_str()) == Some(COMMAND))
@@ -1046,7 +1046,9 @@ impl Dit {
 
     /// This workspace's HEAD, for the brief's remembered end commit.
     pub fn current_head(&self) -> Result<String, DitError> {
-        self.repo.head().map_err(|e| DitError::Refuse(e.to_string()))
+        self.repo
+            .head()
+            .map_err(|e| DitError::Refuse(e.to_string()))
     }
 
     /// The commit the last `dit ai brief --remember` read up to; `None`

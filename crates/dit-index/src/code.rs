@@ -332,6 +332,7 @@ impl Index {
             "code_calls",
             "code_relations",
             "code_strings",
+            "code_routes",
             "code_consts",
             "code_type_refs",
         ] {
@@ -349,6 +350,12 @@ impl Index {
             tx.execute(
                 "INSERT INTO code_strings (root, path, text, line) VALUES (?1, ?2, ?3, ?4)",
                 params![root, path, s.text, s.line],
+            )?;
+        }
+        for r in &facts.routes {
+            tx.execute(
+                "INSERT INTO code_routes (root, path, verb, route, line) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![root, path, r.verb, r.path, r.line],
             )?;
         }
         for t in &facts.type_refs {
@@ -601,6 +608,23 @@ impl Index {
     }
 
     /// Every path-shaped literal: `(root, path, text, line)`.
+    /// Every route a decorator declares: `(root, path, verb, route, line)`.
+    pub fn code_routes(&self) -> Result<Vec<(String, String, String, String, u32)>, IndexError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT root, path, verb, route, line FROM code_routes ORDER BY root, path, line",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get::<_, i64>(4)? as u32,
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn code_strings(&self) -> Result<Vec<(String, String, String, u32)>, IndexError> {
         let mut stmt = self
             .conn

@@ -5,6 +5,7 @@
 //! Pure over its input: the caller reads the file through `dit-vcs` (I3) and
 //! hands the text here; nothing in this crate touches the disk or the network.
 
+mod dart;
 mod kotlin;
 mod python;
 mod resolve;
@@ -19,7 +20,7 @@ pub use resolve::{resolve, KotlinIndex, Resolved, RootIndex};
 /// Bumped whenever extraction changes what it reads out of a file. The index
 /// cache is keyed by blob, so without this a fixed extractor would never
 /// reach a file that did not change.
-pub const EXTRACTOR_VERSION: &str = "6";
+pub const EXTRACTOR_VERSION: &str = "8";
 
 /// Extract one file's facts. A file that fails to parse cleanly still yields
 /// whatever the grammar recovered — tree-sitter parses around errors — so a
@@ -31,6 +32,7 @@ pub fn extract(lang: CodeLang, text: &str) -> FileFacts {
         CodeLang::Rust => rust::extract(text),
         CodeLang::Kotlin => kotlin::extract(text),
         CodeLang::Python => python::extract(text),
+        CodeLang::Dart => dart::extract(text),
     };
     facts.generated = says_generated(text);
     facts

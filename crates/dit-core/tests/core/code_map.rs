@@ -924,3 +924,129 @@ fn a_confined_workspace_reads_no_spec_from_a_linked_checkout() {
     let spec = confined.morse_report().unwrap().specs.remove(0);
     assert!(spec.operations.is_empty(), "{spec:?}");
 }
+
+/// Proposal M4: a FastAPI route is a declared operation — the decorator's
+/// path with the router's own prefix in front — read against the registered
+/// specs. A route no spec describes is an orphan; an operation no route or
+/// literal serves is handlerless.
+#[test]
+fn fastapi_routes_meet_the_spec() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    let _ = workspace(path);
+    std::fs::create_dir_all(path.join("api/jobs")).unwrap();
+    let files: &[(&str, &str)] = &[
+        (
+            "api/jobs/router.py",
+            "from fastapi import APIRouter\n\nrouter = APIRouter(prefix=\"/api/v1/jobs\")\n\n@router.get(\"/{job_id}/assets\")\ndef list_assets(job_id: str):\n    pass\n\n@router.post(\"/internal/secret\")\ndef secret():\n    pass\n",
+        ),
+        (
+            "api/openapi.yaml",
+            "openapi: 3.0.3\npaths:\n  /api/v1/jobs/{job_id}/assets:\n    get:\n      operationId: listJobAssets\n  /api/v1/jobs/export:\n    post:\n      operationId: exportJobs\n",
+        ),
+    ];
+    for (rel, text) in files {
+        std::fs::write(path.join(rel), text).unwrap();
+    }
+    std::fs::create_dir_all(path.join(".dit")).unwrap();
+    std::fs::write(
+        path.join(".dit/config.yaml"),
+        "schema_version: 1\nlayout: root\nnumbering: local\nspecs:\n  - { id: jobs, path: api/openapi.yaml }\ncode:\n  - { id: backend, include: [\"api/**\"] }\n",
+    )
+    .unwrap();
+    let repo = Repo::open(path).unwrap();
+    repo.add(".").unwrap();
+    repo.commit("a fastapi service").unwrap();
+    let mut dit = Dit::open(path).unwrap();
+    dit.reindex(ReindexMode::All).unwrap();
+    dit.refresh_code().unwrap();
+
+    let api = dit.code_api().unwrap();
+    let served = api
+        .calls
+        .iter()
+        .find(|c| c.resolved == "/api/v1/jobs/{job_id}/assets")
+        .expect("the declared route is a call");
+    assert!(
+        served
+            .operations
+            .iter()
+            .any(|o| o.operation_id == "listJobAssets"),
+        "{served:?}"
+    );
+    let orphans: Vec<&str> = api.orphans().map(|c| c.resolved.as_str()).collect();
+    assert!(
+        orphans.contains(&"/api/v1/jobs/internal/secret"),
+        "a route no spec describes: {orphans:?}"
+    );
+    assert!(
+        api.handlerless
+            .iter()
+            .any(|o| o.operation_id == "exportJobs"),
+        "the spec promises, nothing serves: {:?}",
+        api.handlerless
+    );
+}
+
+/// Proposal M5: a Flutter package maps — `package:<pubspec name>/…` resolves
+/// into `lib/…`, other packages and `dart:` are external, a part and its
+/// owner are one library linked both ways, and the codegen suffixes mark
+/// their files generated.
+#[test]
+fn a_flutter_package_maps_with_parts_and_generated_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    let _ = workspace(path);
+    std::fs::create_dir_all(path.join("lib/core")).unwrap();
+    let files: &[(&str, &str)] = &[
+        ("pubspec.yaml", "name: acme\n"),
+        (
+            "lib/main.dart",
+            "import 'package:acme/core/x.dart';\nimport 'package:flutter/material.dart';\nimport 'dart:async';\npart 'main.g.dart';\n\nclass App {\n  final User u = User();\n}\n",
+        ),
+        ("lib/core/x.dart", "class User {}\n"),
+        (
+            "lib/main.g.dart",
+            "part of 'main.dart';\n\nclass _Generated {}\n",
+        ),
+    ];
+    for (rel, text) in files {
+        std::fs::write(path.join(rel), text).unwrap();
+    }
+    std::fs::create_dir_all(path.join(".dit")).unwrap();
+    std::fs::write(
+        path.join(".dit/config.yaml"),
+        "schema_version: 1\nlayout: root\nnumbering: local\ncode:\n  - { id: app, include: [\"lib/**\"] }\n",
+    )
+    .unwrap();
+    let repo = Repo::open(path).unwrap();
+    repo.add(".").unwrap();
+    repo.commit("a flutter package").unwrap();
+    let mut dit = Dit::open(path).unwrap();
+    let report = dit.refresh_code().unwrap();
+    assert_eq!(report.unresolved, 0, "{report:?}");
+
+    // Who uses User: main.dart, through the package: import.
+    let users = dit.code_users("User").unwrap();
+    assert_eq!(users.len(), 1, "{users:?}");
+    assert_eq!(users[0].path, "lib/main.dart");
+
+    // The part is the same library: both directions are edges.
+    let uses = dit.code_uses("lib/main.dart").unwrap();
+    let targets: Vec<&str> = uses
+        .imports
+        .iter()
+        .filter_map(|i| i.target.as_deref())
+        .collect();
+    assert!(targets.contains(&"lib/main.g.dart"), "{uses:?}");
+    let part = dit.code_uses("lib/main.g.dart").unwrap();
+    assert!(
+        part.imports
+            .iter()
+            .any(|i| i.target.as_deref() == Some("lib/main.dart")),
+        "part of links back: {part:?}"
+    );
+
+    // Codegen suffixes are generated, beside any header or config glob.
+    assert!(dit.code_explain("lib/main.g.dart").unwrap().generated);
+}

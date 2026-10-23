@@ -73,6 +73,10 @@ pub struct RootIndex<'a> {
     /// `pyproject.toml`): never resolved locally, even when a local folder
     /// shares the name.
     pub python_external: &'a HashSet<String>,
+    /// The name in `pubspec.yaml` — `package:<name>/x.dart` resolves to
+    /// `lib/x.dart` only for the workspace's own package. Empty when the
+    /// root is not a Dart package.
+    pub dart_package: &'a str,
 }
 
 /// Resolve one specifier written in `from`.
@@ -82,6 +86,7 @@ pub fn resolve(lang: CodeLang, from: &str, specifier: &str, root: &RootIndex<'_>
         CodeLang::Rust => resolve_rust(from, specifier, root),
         CodeLang::Kotlin => resolve_kotlin(specifier, root.kotlin),
         CodeLang::Python => resolve_python(from, specifier, root),
+        CodeLang::Dart => resolve_dart(from, specifier, root),
     }
 }
 
@@ -116,6 +121,35 @@ fn resolve_kotlin(spec: &str, k: &KotlinIndex) -> Resolved {
 
 fn parent(path: &str) -> &str {
     path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+/// Dart resolution (proposal M5): `package:<name>/x.dart` is the
+/// workspace's own package when `name` is the pubspec name — `lib/x.dart` —
+/// and an external one otherwise; `dart:` is the standard library; anything
+/// else is relative to the importing file.
+fn resolve_dart(from: &str, specifier: &str, root: &RootIndex<'_>) -> Resolved {
+    if let Some(rest) = specifier.strip_prefix("package:") {
+        let Some((package, path)) = rest.split_once('/') else {
+            return Resolved::External;
+        };
+        if !root.dart_package.is_empty() && package == root.dart_package {
+            let stem = format!("lib/{path}");
+            return root
+                .files
+                .contains(&stem)
+                .then(|| Resolved::File(stem))
+                .unwrap_or(Resolved::Unresolved);
+        }
+        return Resolved::External;
+    }
+    if specifier.starts_with("dart:") {
+        return Resolved::External;
+    }
+    // Everything without a scheme is a relative URI — Dart allows the
+    // leading `./` to be omitted, as `part 'main.g.dart'` always does.
+    let stem = normalise(parent(from), specifier);
+    stem.and_then(|stem| root.files.contains(&stem).then_some(stem))
+        .map_or(Resolved::Unresolved, Resolved::File)
 }
 
 /// Python resolution, strict like the interpreter: no dropping segments, no
@@ -440,6 +474,7 @@ mod tests {
             kotlin: &KotlinIndex::default(),
             python_roots: &[],
             python_external: &HashSet::new(),
+            dart_package: "",
         };
         let from = "src/desks/people/PayrollRunsPage.tsx";
         let r = |spec: &str| resolve(CodeLang::Tsx, from, spec, &root);
@@ -486,6 +521,7 @@ mod tests {
             kotlin: &KotlinIndex::default(),
             python_roots: &[],
             python_external: &HashSet::new(),
+            dart_package: "",
         };
         let lib = "crates/dit-core/src/lib.rs";
         let r = |from: &str, spec: &str| resolve(CodeLang::Rust, from, spec, &root);
@@ -556,6 +592,7 @@ mod tests {
             kotlin: &KotlinIndex::default(),
             python_roots: &roots,
             python_external: &external,
+            dart_package: "",
         };
         let r = |from: &str, spec: &str| resolve(CodeLang::Python, from, spec, &root);
 
@@ -649,6 +686,7 @@ mod tests {
             kotlin: &KotlinIndex::default(),
             python_roots: &roots,
             python_external: &HashSet::new(),
+            dart_package: "",
         };
         let r = |spec: &str| resolve(CodeLang::Python, "src/app/main.py", spec, &root);
         assert_eq!(r("app.main"), Resolved::File("src/app/main.py".into()));
@@ -656,6 +694,29 @@ mod tests {
         assert_eq!(r("app.svc:run"), Resolved::File("src/app/svc.py".into()));
         assert_eq!(r("flask"), Resolved::External);
         assert_eq!(r("app.gone"), Resolved::Unresolved, "the head is local");
+    }
+
+    #[test]
+    fn dart_resolves_package_relative_and_standard_library() {
+        let files = set(&["lib/core/x.dart", "lib/main.dart", "lib/widgets.g.dart"]);
+        let package = "acme".to_owned();
+        let root = RootIndex {
+            files: &files,
+            aliases: &[],
+            kotlin: &KotlinIndex::default(),
+            python_roots: &[],
+            python_external: &HashSet::new(),
+            dart_package: &package,
+        };
+        let r = |spec: &str| resolve(CodeLang::Dart, "lib/main.dart", spec, &root);
+        assert_eq!(
+            r("package:acme/core/x.dart"),
+            Resolved::File("lib/core/x.dart".into())
+        );
+        assert_eq!(r("package:acme/gone.dart"), Resolved::Unresolved);
+        assert_eq!(r("package:flutter/material.dart"), Resolved::External);
+        assert_eq!(r("dart:async"), Resolved::External);
+        assert_eq!(r("./core/x.dart"), Resolved::File("lib/core/x.dart".into()));
     }
 
     #[test]
@@ -670,6 +731,7 @@ mod tests {
             kotlin: &k,
             python_roots: &[],
             python_external: &HashSet::new(),
+            dart_package: "",
         };
         let r = |s: &str| resolve(CodeLang::Kotlin, "src/ui/A.kt", s, &root);
         assert_eq!(

@@ -5,9 +5,11 @@
 //! specifier: `a.b.c` for `import a.b.c`, `a.b:C` for `from a.b import C`,
 //! dots kept for relative forms.
 
+use std::collections::HashMap;
+
 use dit_model::{
-    path_shaped, CodeCall, CodeConst, CodeImport, CodeRelation, CodeString, CodeSymbol, FileFacts,
-    RelationKind, SymbolKind,
+    path_shaped, CodeCall, CodeConst, CodeImport, CodeRelation, CodeRoute, CodeString, CodeSymbol,
+    FileFacts, RelationKind, SymbolKind,
 };
 use tree_sitter::{Node, Parser};
 
@@ -31,6 +33,7 @@ pub(crate) fn extract(text: &str) -> FileFacts {
         top_level(node, src, &mut facts, &mut dunder_all);
     }
     collect_imports(root, src, &mut facts.imports);
+    facts.routes = routes(root, src);
     collect_calls(root, src, &mut facts.calls);
     collect_strings(root, src, &mut facts.strings);
     // `__all__` is the module's own word on what it exports; when it stands,
@@ -332,6 +335,126 @@ fn module_text(node: Node<'_>, src: &[u8]) -> String {
     text(node, src).to_owned()
 }
 
+/// The routes decorators declare (proposal M4): `@router.get("/users/{id}")`,
+/// with the router's own `APIRouter(prefix=…)` in front. A prefix given where
+/// the router is mounted (`include_router(…, prefix=…)`) lives in another
+/// file and is a documented blind spot.
+pub(crate) fn routes(root: Node<'_>, src: &[u8]) -> Vec<CodeRoute> {
+    const VERBS: [&str; 7] = ["get", "post", "put", "delete", "patch", "options", "head"];
+    // Each router this module declares, by variable name, with its prefix.
+    let mut prefixes: HashMap<String, String> = HashMap::new();
+    let mut cursor = root.walk();
+    for statement in root.named_children(&mut cursor) {
+        // A module-level statement is an `expression_statement` wrapping the
+        // assignment itself.
+        let assignment = statement
+            .named_child(0)
+            .filter(|c| c.kind() == "assignment");
+        let Some(assignment) = assignment else {
+            continue;
+        };
+        let (Some(name), Some(value)) = (
+            assignment.child_by_field_name("left"),
+            assignment.child_by_field_name("right"),
+        ) else {
+            continue;
+        };
+        if name.kind() != "identifier" {
+            continue;
+        }
+        let call = value;
+        let function = call
+            .child_by_field_name("function")
+            .filter(|f| text(*f, src) == "APIRouter");
+        let Some(_function) = function else { continue };
+        for arguments in call.child_by_field_name("arguments") {
+            let mut args = arguments.walk();
+            for argument in arguments.named_children(&mut args) {
+                if argument.kind() != "keyword_argument" {
+                    continue;
+                }
+                let (Some(key), Some(value)) = (
+                    argument.child_by_field_name("name"),
+                    argument.child_by_field_name("value"),
+                ) else {
+                    continue;
+                };
+                if text(key, src) == "prefix" && value.kind() == "string" {
+                    if let Some(prefix) = string_value(value, src) {
+                        prefixes.insert(
+                            text(name, src).to_owned(),
+                            prefix.trim_end_matches('/').to_owned(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // The decorators, anywhere in the file.
+    let mut out = Vec::new();
+    collect_routes(root, src, &prefixes, &mut out, &VERBS);
+    out
+}
+
+fn collect_routes(
+    node: Node<'_>,
+    src: &[u8],
+    prefixes: &HashMap<String, String>,
+    out: &mut Vec<CodeRoute>,
+    verbs: &[&str],
+) {
+    if node.kind() == "decorated_definition" {
+        let mut cursor = node.walk();
+        for decorator in node
+            .named_children(&mut cursor)
+            .filter(|c| c.kind() == "decorator")
+        {
+            let Some(call) = decorator.named_child(0).filter(|c| c.kind() == "call") else {
+                continue;
+            };
+            let Some(function) = call.child_by_field_name("function") else {
+                continue;
+            };
+            if function.kind() != "attribute" {
+                continue;
+            }
+            let (Some(object), Some(verb)) = (
+                function.child_by_field_name("object"),
+                function.child_by_field_name("attribute"),
+            ) else {
+                continue;
+            };
+            if object.kind() != "identifier" || !verbs.contains(&text(verb, src)) {
+                continue;
+            }
+            let Some(arguments) = call.child_by_field_name("arguments") else {
+                continue;
+            };
+            let mut args = arguments.walk();
+            let Some(path) = arguments
+                .named_children(&mut args)
+                .find(|a| a.kind() == "string")
+                .and_then(|a| string_value(a, src))
+            else {
+                continue;
+            };
+            let prefix = prefixes
+                .get(text(object, src))
+                .map(String::as_str)
+                .unwrap_or_default();
+            out.push(CodeRoute {
+                verb: text(verb, src).to_owned(),
+                path: format!("{prefix}{path}"),
+                line: line(decorator),
+            });
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_routes(child, src, prefixes, out, verbs);
+    }
+}
+
 fn collect_calls(node: Node<'_>, src: &[u8], out: &mut Vec<CodeCall>) {
     if node.kind() == "call" {
         if let Some(function) = node.child_by_field_name("function") {
@@ -593,6 +716,29 @@ __all__ = ["make", "User"]
                 },
             ],
             "a module-level string — an f-string whole — is a constant; `int` is not"
+        );
+    }
+
+    #[test]
+    #[test]
+    fn decorator_routes_are_declared_with_their_prefixes() {
+        let f = extract(
+            "from fastapi import APIRouter\n\nrouter = APIRouter(prefix=\"/api/v1/jobs\")\n\n@router.get(\"/{job_id}/assets\")\ndef list_assets(job_id: str):\n    pass\n\n@bare.post(\"/raise-422\")\ndef raise_422():\n    pass\n",
+        );
+        assert_eq!(
+            f.routes,
+            [
+                CodeRoute {
+                    verb: "get".into(),
+                    path: "/api/v1/jobs/{job_id}/assets".into(),
+                    line: 5
+                },
+                CodeRoute {
+                    verb: "post".into(),
+                    path: "/raise-422".into(),
+                    line: 9
+                },
+            ]
         );
     }
 

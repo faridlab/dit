@@ -46,7 +46,7 @@ with it, that branch or tag is read through git without checking it out.
 | `dit code refresh [--full]` | Bring the map up to HEAD now (every command above does this first). |
 | `dit code hook install` | Opt in: refresh in the background after every commit, merge, checkout and rebase. |
 
-Languages: TypeScript, TSX and JavaScript, Rust, Kotlin, Python. The map covers committed
+Languages: TypeScript, TSX and JavaScript, Rust, Kotlin, Python, Dart. The map covers committed
 code: a file written but not committed appears after its commit.
 
 ### Python
@@ -74,9 +74,30 @@ What the map does not see in Python:
    records the module, so `users X` does not list that file.
 5. `TYPE_CHECKING` imports are real edges — `path` may show a chain that does not exist at
    run time.
-6. FastAPI routes declared with `@router.get("/x")` are not API calls (`dit code api` does
-   not match them).
+6. ~~FastAPI routes declared with `@router.get("/x")` are not API calls~~ — declared routes
+   are matched since the FastAPI seam landed; a prefix given where the router is mounted
+   (`include_router(…, prefix=…)`) is still not resolved.
 7. `mock.patch("pkg.mod.Name")` names a module without importing it.
+
+### Dart
+
+Dart imports are URIs: `package:<pubspec name>/x.dart` resolves into `lib/x.dart` for the
+workspace's own package (the name read from `pubspec.yaml`), `dart:` and other packages are
+external, and everything else is relative to the importing file — including a `part`, whose
+directive links the part and its owner both ways, so generated files stay attached to the
+library they belong to. An `export` is a re-export, followed like a barrel. Symbols are the
+top-level declarations, private under Dart's leading underscore. The codegen suffixes
+(`.g.dart`, `.freezed.dart`, `.config.dart`, `.mocks.dart`) mark a file generated beside
+any header or config glob.
+
+### FastAPI routes as declared operations
+
+A route decorator declares an operation: `@router.get("/{job_id}/assets")`, with the
+router's own `APIRouter(prefix=…)` in front. Declared routes join `dit code api` beside
+path literals — a route no registered spec describes is an **orphan**, and an operation no
+route or literal serves is listed as having **no handler at all**. A prefix given where the
+router is mounted (`include_router(…, prefix=…)`) lives in another file and is not
+resolved: such routes keep their in-file path.
 
 ## In the browser
 

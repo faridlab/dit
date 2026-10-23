@@ -468,3 +468,14 @@ Python joins the map under the same rules, with four decisions of its own:
    dependencies are read from every `requirements*.txt` and `pyproject.toml`
    at any depth and never resolve locally, so a local folder named like an
    installed package does not swallow its imports.
+
+## Addendum: the FastAPI seam and Dart (2026-10-23)
+
+Two later additions on the same rules. **A route decorator declares an
+operation** (`@router.get("…")`, the router's own prefix in front): declared
+routes join the seam link beside path literals, so `dit code api` lists
+handlers no spec describes and — new — operations no handler serves. A
+prefix given at the mounting site (`include_router`) is not resolved; the
+path stays as the file wrote it. **Dart** maps like the others: `package:`
+URIs resolve through the pubspec name into `lib/`, parts link a library
+whole both ways, and the codegen suffixes mark their files generated.

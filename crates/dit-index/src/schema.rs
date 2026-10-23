@@ -250,7 +250,15 @@ CREATE TABLE IF NOT EXISTS code_strings (
   text TEXT NOT NULL,
   line INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS code_routes (
+  root TEXT NOT NULL,
+  path TEXT NOT NULL,
+  verb TEXT NOT NULL,
+  route TEXT NOT NULL,
+  line INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS code_strings_path ON code_strings (root, path);
+CREATE INDEX IF NOT EXISTS code_routes_path ON code_routes (root, path);
 CREATE TABLE IF NOT EXISTS code_consts (
   root  TEXT NOT NULL,
   path  TEXT NOT NULL,
@@ -349,4 +357,4 @@ CREATE INDEX IF NOT EXISTS idx_links_issue ON links(issue_id);
 /// Bumped whenever the schema below changes shape. The index is disposable —
 /// an on-disk file stamped with an older version is dropped and rebuilt from
 /// git rather than migrated in place (§6: SQLite is only an index).
-pub(crate) const INDEX_VERSION: i64 = 13;
+pub(crate) const INDEX_VERSION: i64 = 14;

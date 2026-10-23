@@ -79,6 +79,9 @@ pub struct ApiReport {
     /// Literals too generic to name one path — mostly wildcards, like a
     /// CRUD client's `${base}/${module}/${collection}` — left out.
     pub generic: usize,
+    /// Registered operations no route or literal calls — the spec promises
+    /// an endpoint nobody serves (proposal M4).
+    pub handlerless: Vec<ApiOperation>,
 }
 
 impl ApiReport {
@@ -618,8 +621,17 @@ impl Dit {
 
         let mut calls = Vec::new();
         let mut generic = 0;
-        for (root, path, written, line) in self.index.code_strings()? {
-            let resolved = lookup.expand(&root, &path, &written, 0);
+        let mut matched: Vec<bool> = vec![false; ops.len()];
+        // One candidate — a path literal or a declared route — read against
+        // every operation: the closest fits win, and whatever matches is
+        // served.
+        let mut consider = |calls: &mut Vec<ApiCall>,
+                            generic: &mut usize,
+                            root: String,
+                            path: String,
+                            line: u32,
+                            written: String,
+                            resolved: String| {
             let mut segs = dit_model::api_segments(&resolved);
             // A leading value nobody can read — a base URL from the
             // environment — is where the host goes, not part of the path.
@@ -627,16 +639,16 @@ impl Dit {
                 segs.remove(0);
             }
             let Some(dit_model::ApiSegment::Lit(first)) = segs.first() else {
-                continue;
+                return;
             };
             if !roots.contains(first) {
-                continue;
+                return;
             }
             let mut prefix = false;
-            let mut fits: Vec<(usize, &ApiOperation)> = Vec::new();
-            for (op, spec) in &ops {
+            let mut fits: Vec<(usize, usize)> = Vec::new();
+            for (i, (op, spec)) in ops.iter().enumerate() {
                 match dit_model::api_fit(&segs, spec) {
-                    dit_model::ApiFit::Calls { guessed } => fits.push((guessed, op)),
+                    dit_model::ApiFit::Calls { guessed } => fits.push((guessed, i)),
                     dit_model::ApiFit::Prefix => prefix = true,
                     dit_model::ApiFit::None => {}
                 }
@@ -645,16 +657,19 @@ impl Dit {
             // not `items/bulk`.
             let closest = fits.iter().map(|(g, _)| *g).min();
             if closest.is_some_and(|g| g > MAX_GUESSED) {
-                generic += 1;
-                continue;
+                *generic += 1;
+                return;
             }
             let operations: Vec<ApiOperation> = fits
                 .into_iter()
                 .filter(|(g, _)| Some(*g) == closest)
-                .map(|(_, op)| op.clone())
+                .map(|(_, i)| {
+                    matched[i] = true;
+                    ops[i].0.clone()
+                })
                 .collect();
             if operations.is_empty() && prefix {
-                continue;
+                return;
             }
             calls.push(ApiCall {
                 root,
@@ -664,12 +679,46 @@ impl Dit {
                 resolved,
                 operations,
             });
+        };
+        for (root, path, written, line) in self.index.code_strings()? {
+            let resolved = lookup.expand(&root, &path, &written, 0);
+            consider(
+                &mut calls,
+                &mut generic,
+                root,
+                path,
+                line,
+                written,
+                resolved,
+            );
         }
+        // A declared route is a call the code answers for real (proposal
+        // M4): `@router.get("/users/{id}")`, the router's prefix in front.
+        for (root, path, _verb, route, line) in self.index.code_routes()? {
+            consider(
+                &mut calls,
+                &mut generic,
+                root,
+                path,
+                line,
+                route.clone(),
+                route,
+            );
+        }
+        // The spec's promise nobody serves: an operation no route or literal
+        // ever matched.
+        let handlerless: Vec<ApiOperation> = ops
+            .iter()
+            .zip(&matched)
+            .filter(|(_, m)| !**m)
+            .map(|((op, _), _)| op.clone())
+            .collect();
         Ok(ApiReport {
             calls,
             roots,
             operations: ops.len(),
             generic,
+            handlerless,
         })
     }
 
@@ -842,6 +891,16 @@ impl Dit {
             .into_iter()
             .flatten()
             .collect();
+        // The pubspec name — `package:<name>/…` resolves to `lib/…` only
+        // for the workspace's own Dart package.
+        let dart_package = repo
+            .show_text(&format!("{}:pubspec.yaml", root.rev()))
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix("name:"))
+                    .map(|n| n.trim().trim_matches('"').to_owned())
+            })
+            .unwrap_or_default();
         let covered: Vec<(String, String)> = listed
             .into_iter()
             .filter(|(p, _)| CodeLang::of(p).is_some() && root.covers(p))
@@ -927,7 +986,9 @@ impl Dit {
                     &path,
                     &blob,
                     lang.as_str(),
-                    root.is_generated(&path) || facts.generated,
+                    root.is_generated(&path)
+                        || dit_model::is_generated_dart(&path)
+                        || facts.generated,
                     &facts,
                 )
                 .map_err(|e| e.to_string())?;
@@ -995,6 +1056,7 @@ impl Dit {
             kotlin: &kotlin,
             python_roots: &python_roots,
             python_external: &python_external,
+            dart_package: &dart_package,
         };
         let imports = self
             .index
@@ -1230,7 +1292,10 @@ impl Dit {
             return Ok(());
         }
         for imp in self.index.code_importers(root, file)? {
-            let takes = imp.names.iter().any(|n| n == symbol || n == "*");
+            // A name-taking import uses the symbol it names; a module import
+            // (Dart, `import a.b.c` in Python) takes the whole file, so its
+            // importer depends on every symbol it exports.
+            let takes = imp.names.is_empty() || imp.names.iter().any(|n| n == symbol || n == "*");
             if !takes || !seen.insert((imp.root.clone(), imp.path.clone())) {
                 continue;
             }

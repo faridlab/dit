@@ -247,16 +247,23 @@ fn print_code_api(report: &dit_core::ApiReport, all: bool) {
     let unproven = report.unproven();
     let matched = report.calls.len() - orphans.len();
     println!(
-        "{} literal call(s) into {}: {matched} matched, {} orphan; {} operation(s) called and proven nowhere",
+        "{} literal call(s) into {}: {matched} matched, {} orphan; {} operation(s) called and proven nowhere; {} operation(s) with no handler at all",
         report.calls.len(),
         report.roots.iter().map(|r| format!("/{r}")).collect::<Vec<_>>().join(", "),
         orphans.len(),
-        unproven.len()
+        unproven.len(),
+        report.handlerless.len()
     );
     if !orphans.is_empty() {
         println!("\norphan — no registered spec describes it:");
         for c in &orphans {
             println!("  {}:{}:{}  {}", c.root, c.path, c.line, c.resolved);
+        }
+    }
+    if !report.handlerless.is_empty() {
+        println!("\nno handler at all — the spec promises, nothing serves:");
+        for o in &report.handlerless {
+            println!("  {} {} {} ({})", o.method, o.path, o.operation_id, o.spec);
         }
     }
     if !unproven.is_empty() {
