@@ -2,8 +2,11 @@
 
 `dit code` answers the questions an agent — or a person — asks before changing code:
 who imports this, what does it depend on, how does one file reach another, which files
-answer a question. It reads the code from git, keeps an index next to it, and answers in
-one short reply instead of a page of grep matches. The design and its trade-offs are in
+answer a question. It reads the code from git and keeps an index next to it. What it is
+worth, measured against the grep a person would actually type: the name questions
+(`users`, `where`) come back about the same size as their grep — the gain is importers
+only, resolved and ranked, not fewer tokens — while `path` and `hubs` answer questions
+grep cannot answer at all. The design and its trade-offs are in
 [ADR 0025](adr/0025-code-map-derived-graph-and-pinned-intent.md); this page is how to use
 it and what it costs, measured.
 

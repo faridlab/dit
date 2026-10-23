@@ -431,11 +431,12 @@ declarative chain of requests against a registered API spec, with no scripts.
 
 ## Reading the code
 
-DIT keeps a map of the code derived from git — TypeScript, Rust, Kotlin and Python: which file
+DIT keeps a map of the code derived from git — TypeScript, Rust, Kotlin, Python and Dart: which file
 imports which, what each file defines and calls, followed through path aliases, barrel
 re-exports, Kotlin packages and Python packages. It is rebuilt from
 HEAD on every `dit code` command, so it is never older than the last commit. Ask it before
-grepping — one answer instead of a page of matches.
+grepping: `path` and `hubs` answer what grep cannot, and `users` and `where` answer with
+importers and ranked files instead of mentions of the name.
 
 - **Code roots** here: {code_line}.
 - `dit code users <file|symbol>` — who imports it; the blast radius of changing it.
