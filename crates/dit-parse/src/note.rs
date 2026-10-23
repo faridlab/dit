@@ -64,8 +64,10 @@ impl NotePin {
     /// `lines` hash; the writer's command line may leave it out.
     fn parse(line: &str, require_hash: bool) -> Option<NotePin> {
         let trimmed = line.trim();
-        let rest = trimmed.strip_prefix("pin:").unwrap_or(trimmed);
-        let mut words = rest.trim().split_whitespace();
+        let mut words = trimmed
+            .strip_prefix("pin:")
+            .unwrap_or(trimmed)
+            .split_whitespace();
         match words.next()? {
             "symbol" => {
                 let target = words.next()?;
