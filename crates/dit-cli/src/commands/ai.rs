@@ -161,7 +161,10 @@ pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitErro
                     );
                 }
             }
-            let end = head.unwrap_or_else(|| dit.current_head().expect("HEAD"));
+            let end = match head {
+                Some(h) => h,
+                None => dit.current_head()?,
+            };
             if remember {
                 dit.set_brief_last_seen(&end)?;
             }

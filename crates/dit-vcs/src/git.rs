@@ -431,12 +431,11 @@ impl Repo {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| VcsError::GitMissing)?;
-        child
+        let mut stdin = child
             .stdin
             .take()
-            .expect("piped stdin")
-            .write_all(bytes)
-            .map_err(VcsError::Io)?;
+            .ok_or_else(|| VcsError::Io(std::io::Error::other("the piped stdin vanished")))?;
+        stdin.write_all(bytes).map_err(VcsError::Io)?;
         let out = child.wait_with_output().map_err(VcsError::Io)?;
         if !out.status.success() {
             return Err(VcsError::Io(std::io::Error::other("hash-object failed")));
