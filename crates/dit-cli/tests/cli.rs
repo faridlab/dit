@@ -1708,5 +1708,9 @@ fn news_prints_and_the_brief_remembers_where_it_stopped() {
     // Nothing arrived in between: the remembered read says so.
     let second = dit(tmp.path(), &["--me", "farid", "ai", "brief", "--remember"]);
     assert!(second.status.success(), "{}", stderr(&second));
-    assert!(stdout(&second).contains("no arrivals since"), "{}", stdout(&second));
+    assert!(
+        stdout(&second).contains("no arrivals since"),
+        "{}",
+        stdout(&second)
+    );
 }

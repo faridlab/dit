@@ -59,7 +59,11 @@ impl Dit {
             if !exits.contains(&other.issue.status.as_str()) {
                 blockers.push(format!(
                     "  {} {} — {}{}\n",
-                    other.issue.number.map(|n| format!("#{n}")).unwrap_or_default(),
+                    other
+                        .issue
+                        .number
+                        .map(|n| format!("#{n}"))
+                        .unwrap_or_default(),
                     other.issue.title,
                     other.issue.status,
                     other
@@ -120,7 +124,12 @@ impl Dit {
             } else {
                 format!(
                     " (defines {}; {} users)",
-                    hit.symbols.iter().map(|(n, _)| n.as_str()).take(3).collect::<Vec<_>>().join(", "),
+                    hit.symbols
+                        .iter()
+                        .map(|(n, _)| n.as_str())
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     hit.users
                 )
             };
@@ -130,10 +139,10 @@ impl Dit {
         // Sections fill the budget in reading order; one that does not fit
         // is cut whole and counted, never hidden.
         let section = |page: &mut String,
-                           used: &mut usize,
-                           cuts: &mut Vec<String>,
-                           label: &str,
-                           items: Vec<String>| {
+                       used: &mut usize,
+                       cuts: &mut Vec<String>,
+                       label: &str,
+                       items: Vec<String>| {
             if items.is_empty() {
                 return;
             }
@@ -147,7 +156,13 @@ impl Dit {
             }
         };
         section(&mut page, &mut used, &mut cuts, "waits on", blockers);
-        section(&mut page, &mut used, &mut cuts, "decisions that apply", decisions);
+        section(
+            &mut page,
+            &mut used,
+            &mut cuts,
+            "decisions that apply",
+            decisions,
+        );
         section(&mut page, &mut used, &mut cuts, "digests", digests);
 
         // The body fills what remains, line by line — it is the task's own

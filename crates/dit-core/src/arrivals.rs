@@ -318,13 +318,12 @@ impl Dit {
         lane: &str,
     ) -> Result<Arrivals, DitError> {
         let mut out = self.arrivals(since, me)?;
-        let in_lane =
-            |id: &IssueId| {
-                self.get(id.as_str())
-                    .ok()
-                    .flatten()
-                    .is_some_and(|h| h.issue.lane.as_deref() == Some(lane))
-            };
+        let in_lane = |id: &IssueId| {
+            self.get(id.as_str())
+                .ok()
+                .flatten()
+                .is_some_and(|h| h.issue.lane.as_deref() == Some(lane))
+        };
         out.created.retain(|c| in_lane(&c.issue));
         out.finished.retain(|c| in_lane(&c.issue));
         out.claims.retain(|c| in_lane(&c.issue));

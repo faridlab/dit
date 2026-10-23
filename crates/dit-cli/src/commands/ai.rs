@@ -59,7 +59,10 @@ pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitErro
             let dit = open()?;
             let lines = dit.ai_news(since.as_deref())?;
             if lines.is_empty() {
-                println!("nothing newer than {}", since.as_deref().unwrap_or("your guide"));
+                println!(
+                    "nothing newer than {}",
+                    since.as_deref().unwrap_or("your guide")
+                );
             } else {
                 for line in lines {
                     println!("{line}");
@@ -71,9 +74,9 @@ pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitErro
             AiHookCmd::Install => {
                 let dit = open()?;
                 match dit.install_agent_hook()? {
-                    true => println!(
-                        "installed: every Claude session here now opens with the brief"
-                    ),
+                    true => {
+                        println!("installed: every Claude session here now opens with the brief")
+                    }
                     false => println!("already installed"),
                 }
                 Ok(ExitCode::SUCCESS)

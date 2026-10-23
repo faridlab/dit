@@ -433,9 +433,7 @@ fn the_context_page_reads_within_a_budget_and_names_its_cuts() {
     write_doc(
         &mut dit,
         "docs/decisions/gate.md",
-        &format!(
-            "---\nkind: adr\ntitle: One gate per site\n---\n\nApplies to [[{task_ref}]].\n"
-        ),
+        &format!("---\nkind: adr\ntitle: One gate per site\n---\n\nApplies to [[{task_ref}]].\n"),
     );
     write_doc(
         &mut dit,
@@ -463,7 +461,10 @@ fn the_context_page_reads_within_a_budget_and_names_its_cuts() {
     // with the command that fits them.
     let tight = dit.ai_page("#2", 40).unwrap();
     assert!(tight.contains("Ship the export gate"), "{tight}");
-    assert!(tight.contains("cut: run `dit ai page #2 --budget 80`"), "{tight}");
+    assert!(
+        tight.contains("cut: run `dit ai page #2 --budget 80`"),
+        "{tight}"
+    );
     assert!(!tight.contains("export_gate.py"), "{tight}");
 }
 
@@ -475,7 +476,10 @@ fn agent_lines_come_newer_than_a_version() {
     let dit = crate::workspace(tmp.path());
     let lines = dit.ai_news(None).unwrap();
     assert!(!lines.is_empty(), "no guide means everything is new");
-    assert!(lines.iter().all(|l| l.starts_with("unreleased")), "{lines:?}");
+    assert!(
+        lines.iter().all(|l| l.starts_with("unreleased")),
+        "{lines:?}"
+    );
     assert!(lines.iter().any(|l| l.contains("Python")), "{lines:?}");
     assert_eq!(dit.ai_news(Some("0.20.2")).unwrap().len(), lines.len());
     // `unreleased` is the next version: newer than any released one, so it
@@ -493,7 +497,10 @@ fn the_session_hook_installs_once_and_refuses_the_teams_file() {
     let dit = crate::workspace(tmp.path());
     let file = tmp.path().join(".claude/settings.local.json");
 
-    assert!(dit.install_agent_hook().unwrap(), "the first install writes");
+    assert!(
+        dit.install_agent_hook().unwrap(),
+        "the first install writes"
+    );
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("dit ai brief --remember"), "{text}");
     assert!(text.contains("SessionStart"), "{text}");
@@ -505,7 +512,8 @@ fn the_session_hook_installs_once_and_refuses_the_teams_file() {
     let repo = dit_vcs::Repo::open(tmp.path()).unwrap();
     // DIT's own .gitignore keeps the personal file personal; a team that
     // commits it anyway has chosen to, and the refusal is for them.
-    repo.git(&["add", "-f", ".claude/settings.local.json"]).unwrap();
+    repo.git(&["add", "-f", ".claude/settings.local.json"])
+        .unwrap();
     repo.commit("the team's settings").unwrap();
     let refused = dit.install_agent_hook().unwrap_err();
     assert!(refused.to_string().contains("committed"), "{refused}");
