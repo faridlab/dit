@@ -342,17 +342,13 @@ The same applies to humans and to AI.
    └─ As small as possible to get the test green.
 
 5. VERIFY
-   └─ `just check`   (fmt, clippy, test, architecture, wasm, deny)
+   └─ `just check`   (fmt, clippy, test, architecture, invariants, wasm;
+      CI also runs `just deny`)
 
 6. COMMIT
-   └─ Conventional commit + DIT trailer:
-
-      fix(parse): preserve unknown frontmatter fields
-
-      Old clients deleted fields they did not recognize when
-      rewriting, violating I8.
-
-      Closes: #Q2R7VN8
+   └─ Per CONTRIBUTING.md "Commits": one reason per commit, a plain
+      one-line message saying what changed and why, signed off
+      (`git commit -s`, DCO).
 ```
 
 ### When an ADR is mandatory
