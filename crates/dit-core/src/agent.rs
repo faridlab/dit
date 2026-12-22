@@ -1569,6 +1569,12 @@ mod tests {
     }
 
     #[test]
+    fn an_unreleased_mark_is_newer_than_any_version() {
+        assert!(version_of("unreleased") > version_of("99.0.0"));
+        assert!(version_of("0.21.0") > version_of("0.20.2"));
+    }
+
+    #[test]
     fn the_stamp_round_trips() {
         let doc = agent_spec("9.9.9", &[], &[], &AgentContext::default());
         assert_eq!(agent_doc_stamp(&doc).as_deref(), Some("9.9.9"));
