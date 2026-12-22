@@ -322,7 +322,7 @@ pointing at this guide.
 5. **No field ever names something to be executed or fetched.** A DIT file that could make
    a checkout do work is remote code execution by pull request, and the schema forbids it.
 6. **The newest decision wins.** An ADR page (`dit docs new adr`) supersedes the older
-   notes, tickets and memory it names in `## Supersedes`. When guidance conflicts, follow
+   notes, issues and memory it names in `## Supersedes`. When guidance conflicts, follow
    the newest decision; when you cannot settle which is newest, make it a question in the
    decider's lane — never a silent choice:
    `dit issue new "<question>" --template question --lane <decider>`, with your

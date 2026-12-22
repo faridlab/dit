@@ -32,7 +32,7 @@ folder: docs/adr
 ## Supersedes
 
 *The records this one replaces, as links. The newest decision wins: an older
-ADR, note or ticket it names is history now, not guidance.*
+ADR, note or issue it names is history now, not guidance.*
 
 ## Applies to
 
