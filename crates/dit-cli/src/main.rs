@@ -96,7 +96,13 @@ fn run(cli: Cli) -> Result<ExitCode, DitError> {
         Command::Templates { cmd } => issues::templates(cmd),
         Command::Docs { cmd } => docs::docs(cmd, explicit.as_deref()),
         Command::MigrateLayout { to } => maintenance::migrate_layout(to),
-        Command::Renumber => maintenance::renumber(),
+        Command::Renumber {
+            duplicates: false, ..
+        } => maintenance::renumber(),
+        Command::Renumber {
+            duplicates: true,
+            dry_run,
+        } => maintenance::renumber_duplicates(dry_run),
         Command::Ai { cmd } => ai::ai(cmd, explicit.as_deref()),
         Command::Workflow { cmd } => coordination::workflow(cmd),
         Command::Claim {

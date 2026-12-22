@@ -32,6 +32,7 @@ mod issues;
 pub mod login_item;
 mod maintenance;
 pub mod morse;
+mod numbers;
 mod page;
 pub mod registry;
 mod relations;
@@ -126,6 +127,7 @@ pub use dit_morse::{RunOutcome, StepOutcome};
 pub use flow::FlowShapeRef;
 pub use issues::IssuePage;
 pub use maintenance::{run_merge_driver, IndexReport, MigrationReport, ReindexMode, SkippedFile};
+pub use numbers::{DuplicateRenumber, NumberMention, NumberMove};
 pub use relations::{
     DependencyHop, DependencyHub, IssueBrief, IssueNeighbourhood, IssueRelations, LinkIn, LinkOut,
     RelationEdge, RelationKind,

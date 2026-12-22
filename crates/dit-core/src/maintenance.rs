@@ -457,7 +457,7 @@ impl Dit {
                     out.push(Diagnostic::error(
                         "numbers",
                         format!(
-                            "#{n} is held by {} — renumber all but one (`dit edit`)",
+                            "#{n} is held by {} — renumber all but one (`dit renumber --duplicates --dry-run` shows how)",
                             refs.join(", ")
                         ),
                     ));
@@ -848,23 +848,16 @@ impl Dit {
     /// gained a number (`Ok(0)` = nothing to do, no commit). Refused on
     /// `numbering: on-merge`, where merge serialization owns assignment.
     pub fn renumber(&mut self) -> Result<usize, DitError> {
-        if !matches!(self.config.numbering, Numbering::Local) {
-            return Err(DitError::Refuse(format!(
-                "numbers are assigned on merge here (`numbering: {}`) — merge \
-                 serialization owns assignment, so this command is for `local` \
-                 workspaces",
-                self.config.numbering.as_str()
-            )));
-        }
-        if !self.repo.is_clean().unwrap_or(false) {
-            return Err(DitError::Refuse(
-                "the working tree is not clean — commit or stash before renumbering".into(),
-            ));
-        }
+        self.ensure_local_numbering()?;
+        self.ensure_clean_for_renumber()?;
+        // The lock first: what is unnumbered, and what comes next, must not
+        // change between looking and writing.
+        let mut tx = self.transaction("dit")?;
+        tx.dit.catch_up()?;
         // Creation order is ULID order (ADR 0001: Crockford base32 preserves
         // time order); same-millisecond ties break by random bits — either
         // way the id string decides, never a wall clock.
-        let mut hits = self.all_issues()?;
+        let mut hits = tx.dit.all_issues()?;
         hits.sort_by(|a, b| a.issue.id.as_str().cmp(b.issue.id.as_str()));
         let targets: Vec<IssueId> = hits
             .iter()
@@ -874,9 +867,12 @@ impl Dit {
         if targets.is_empty() {
             return Ok(0);
         }
-        let mut next = self.index.max_number()?.map_or(1, |n| n.saturating_add(1));
+        let mut next = tx
+            .dit
+            .store
+            .highest_issue_number()?
+            .map_or(1, |n| n.saturating_add(1));
         let count = targets.len();
-        let mut tx = self.transaction("dit")?;
         for id in &targets {
             tx.set_fields(
                 id,
