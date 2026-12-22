@@ -185,6 +185,7 @@ fn changed_issues(
         "-r",
         "-M",
         "--raw",
+        "-z",
         "--no-abbrev",
         "--",
     ];
@@ -202,41 +203,42 @@ fn changed_issues(
 
     let mut answered = 0usize;
     let mut changes = Vec::new();
-    for line in String::from_utf8_lossy(&out).lines() {
-        let Some(raw) = line.strip_prefix(':') else {
+    // NUL-separated, so no path arrives quoted: a commit id per diff, then per
+    // file `:<old mode> <new mode> <old sha> <new sha> <status>`, its path, and
+    // for a rename or copy the new path.
+    let out = String::from_utf8_lossy(&out);
+    let mut fields = out.split('\0').filter(|f| !f.is_empty());
+    while let Some(field) = fields.next() {
+        let Some(raw) = field.strip_prefix(':') else {
             answered += 1;
             continue;
         };
-        // <old mode> <new mode> <old sha> <new sha> <status>\t<path>[\t<new path>]
-        let mut fields = raw.split('\t');
-        let meta: Vec<&str> = fields.next().unwrap_or_default().split(' ').collect();
+        let meta: Vec<&str> = raw.split(' ').collect();
         let [_, _, old_sha, new_sha, status] = meta[..] else {
             continue;
         };
         let Some(old_path) = fields.next() else {
             continue;
         };
-        let new_path = fields.next().unwrap_or(old_path);
+        let new_path = if status.starts_with('R') || status.starts_with('C') {
+            fields.next().unwrap_or(old_path)
+        } else {
+            old_path
+        };
         if !looks_like_issue_body(old_path, layout) && !looks_like_issue_body(new_path, layout) {
             continue;
         }
         // A file appearing or vanishing is handled by the same None-aware
         // field diff: absent → present is a creation event, present → absent
-        // a removal. A path git had to quote is left unread.
-        let side = |absent: bool, path: &str, sha: &str| {
-            (!absent && !path.starts_with('"')).then(|| sha.to_owned())
-        };
+        // a removal.
+        let side = |absent: bool, sha: &str| (!absent).then(|| sha.to_owned());
         let Some(diff) = answered.checked_sub(1) else {
             continue;
         };
         changes.push(Change {
             diff,
-            old: side(
-                status.starts_with('A') || status.starts_with('C'),
-                old_path,
-                old_sha,
-            ),
-            new: side(status.starts_with('D'), new_path, new_sha),
+            old: side(status.starts_with('A') || status.starts_with('C'), old_sha),
+            new: side(status.starts_with('D'), new_sha),
         });
     }
     if answered != batch.len() {

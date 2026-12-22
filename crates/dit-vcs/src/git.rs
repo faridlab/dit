@@ -124,13 +124,31 @@ impl Repo {
     /// Run git, capturing output. Non-zero exit becomes `VcsError::Git`
     /// carrying stderr verbatim.
     fn run(&self, args: &[&str]) -> Result<String, VcsError> {
+        let out = self.run_bytes(args)?;
+        Ok(String::from_utf8_lossy(&out).trim().to_owned())
+    }
+
+    /// The fields of a `-z` listing. Line-based output quotes a path with
+    /// non-ASCII or control characters, and the quoted form names no file, so
+    /// every command that answers with paths is asked for NUL separators and
+    /// read through here, untrimmed.
+    fn run_z(&self, args: &[&str]) -> Result<Vec<String>, VcsError> {
+        let out = self.run_bytes(args)?;
+        Ok(String::from_utf8_lossy(&out)
+            .split('\0')
+            .filter(|f| !f.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn run_bytes(&self, args: &[&str]) -> Result<Vec<u8>, VcsError> {
         let out = Command::new("git")
             .args(args)
             .current_dir(&self.root)
             .output()
             .map_err(|_| VcsError::GitMissing)?;
         if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            Ok(out.stdout)
         } else {
             Err(VcsError::Git {
                 args: args.join(" "),
@@ -589,15 +607,9 @@ impl Repo {
         Ok(out.lines().map(str::to_owned).collect())
     }
 
-    /// Paths added between two commits. NUL-separated on the wire, so a
-    /// path with unusual characters arrives as written, never quoted.
+    /// Paths added between two commits.
     pub fn added_paths(&self, from: &str, to: &str) -> Result<Vec<String>, VcsError> {
-        let out = self.run(&["diff", "--name-only", "--diff-filter=A", "-z", from, to])?;
-        Ok(out
-            .split('\0')
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned)
-            .collect())
+        self.run_z(&["diff", "--name-only", "--diff-filter=A", "-z", from, to])
     }
 
     /// Paths added between two commits with the author of the commit that
@@ -607,21 +619,27 @@ impl Repo {
         from: &str,
         to: &str,
     ) -> Result<Vec<(String, String)>, VcsError> {
-        let out = self.run(&[
+        // Each commit answers `\x01<author>`, then a newline before its
+        // first path; the mark tells an author from a path.
+        let fields = self.run_z(&[
             "log",
-            "--format=%an%x00",
+            "--format=%x01%an",
             "--name-only",
             "--diff-filter=A",
+            "-z",
             &format!("{from}..{to}"),
         ])?;
         let mut out_pairs = Vec::new();
         let mut author = None;
-        for line in out.lines() {
-            if let Some(name) = line.strip_suffix('\0') {
+        for field in fields {
+            if let Some(name) = field.strip_prefix('\u{1}') {
                 author = Some(name.to_owned());
-            } else if !line.is_empty() {
-                if let Some(name) = &author {
-                    out_pairs.push((name.clone(), line.to_owned()));
+                continue;
+            }
+            let path = field.strip_prefix('\n').unwrap_or(&field);
+            if let Some(name) = &author {
+                if !path.is_empty() {
+                    out_pairs.push((name.clone(), path.to_owned()));
                 }
             }
         }
@@ -631,12 +649,35 @@ impl Repo {
     /// Paths changed between two commits — added, modified or renamed — for
     /// arrival kinds that ask what moved, not only what is new.
     pub fn changed_paths(&self, from: &str, to: &str) -> Result<Vec<String>, VcsError> {
-        let out = self.run(&["diff", "--name-only", "-z", from, to])?;
-        Ok(out
-            .split('\0')
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned)
-            .collect())
+        self.run_z(&["diff", "--name-only", "-z", from, to])
+    }
+
+    /// `(status letter, path)` per file that differs between two revisions,
+    /// renames followed; a renamed or copied file is listed under its new
+    /// name.
+    pub fn name_status(
+        &self,
+        from: &str,
+        to: &str,
+        pathspecs: &[&str],
+    ) -> Result<Vec<(char, String)>, VcsError> {
+        let mut args = vec!["diff", "--name-status", "-M", "-z", from, to, "--"];
+        args.extend(pathspecs);
+        let mut fields = self.run_z(&args)?.into_iter();
+        let mut changes = Vec::new();
+        // `<status>`, `<path>`; a rename or copy has its old path first.
+        while let Some(status) = fields.next() {
+            let Some(status) = status.chars().next() else {
+                continue;
+            };
+            if matches!(status, 'R' | 'C') {
+                fields.next();
+            }
+            if let Some(path) = fields.next() {
+                changes.push((status, path));
+            }
+        }
+        Ok(changes)
     }
 
     /// Walk `git log` with a custom format — the commit-trailer indexing
@@ -655,9 +696,9 @@ impl Repo {
     /// `ls_tree` at any revision — a pinned branch read without checking it
     /// out.
     pub fn ls_tree_at(&self, rev: &str, prefix: &str) -> Result<Vec<(String, String)>, VcsError> {
-        let out = self.run(&["ls-tree", "-r", rev, "--", prefix])?;
+        let out = self.run_z(&["ls-tree", "-r", "-z", rev, "--", prefix])?;
         let mut files = Vec::new();
-        for line in out.lines() {
+        for line in &out {
             // <mode> <type> <sha>\t<path>
             let Some((meta, path)) = line.split_once('\t') else {
                 continue;
@@ -702,16 +743,21 @@ impl Repo {
 
     /// Files git considers unmerged right now (both-modified, add/add, …).
     pub fn unmerged_paths(&self) -> Result<Vec<PathBuf>, VcsError> {
-        let status = self.run(&["status", "--porcelain"])?;
-        Ok(status
-            .lines()
-            .filter(|l| {
-                let x = l.as_bytes().first().copied().unwrap_or(b' ');
-                let y = l.as_bytes().get(1).copied().unwrap_or(b' ');
-                x == b'U' || y == b'U' || (x == b'A' && y == b'A') || (x == b'D' && y == b'D')
-            })
-            .map(|l| PathBuf::from(l.get(3..).unwrap_or("").trim()))
-            .collect())
+        let mut fields = self.run_z(&["status", "--porcelain", "-z"])?.into_iter();
+        let mut unmerged = Vec::new();
+        // `XY <path>`; a rename or copy is followed by the path it came from.
+        while let Some(entry) = fields.next() {
+            let mut letters = entry.bytes();
+            let x = letters.next().unwrap_or(b' ');
+            let y = letters.next().unwrap_or(b' ');
+            if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
+                fields.next();
+            }
+            if x == b'U' || y == b'U' || (x == b'A' && y == b'A') || (x == b'D' && y == b'D') {
+                unmerged.push(PathBuf::from(entry.get(3..).unwrap_or_default()));
+            }
+        }
+        Ok(unmerged)
     }
 
     /// A rebase is mid-flight (its state directory exists). The merge driver

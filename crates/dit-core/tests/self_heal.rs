@@ -10,8 +10,8 @@
 use std::path::Path;
 use std::process::Command;
 
-use dit_core::{DiagnosticLevel, Dit};
-use dit_model::{IssueDraft, IssueKind};
+use dit_core::{DiagnosticLevel, Dit, ReindexMode};
+use dit_model::{FieldPatch, IssueDraft, IssueKind};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -167,4 +167,44 @@ fn a_file_that_cannot_be_read_is_named_until_it_is_fixed() {
     let dit = Dit::open(tmp.path()).unwrap();
     assert!(dit.unreadable_files().unwrap().is_empty());
     assert!(dit.resolve("#1").is_ok());
+}
+
+/// Git quotes a non-ASCII path unless asked for NUL-separated output; a
+/// quoted path names no file, so the issue dropped out of the index.
+#[test]
+fn an_issue_in_a_non_ascii_folder_stays_indexed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = workspace_with_an_issue(tmp.path());
+    // Set here so a developer's own `core.quotepath=false` cannot hide it.
+    git(tmp.path(), &["config", "core.quotepath", "true"]);
+    let folder = file.strip_suffix("/README.md").unwrap();
+    // The id prefix stays, as a slug written from a non-Latin title would.
+    let renamed = format!("{folder}-é-日本");
+    git(tmp.path(), &["mv", folder, &renamed]);
+    git(tmp.path(), &["commit", "-q", "-m", "rename by hand"]);
+
+    let mut dit = Dit::open(tmp.path()).unwrap();
+    let id = dit.resolve("#1").unwrap();
+
+    // A rebuild from nothing reads it.
+    dit.reindex(ReindexMode::All).unwrap();
+    assert!(
+        dit.get(id.as_str()).unwrap().is_some(),
+        "gone after rebuild"
+    );
+
+    // So does the re-read after DIT's own commit, history included.
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.set_fields(
+        &id,
+        FieldPatch {
+            status: Some("done".into()),
+            ..FieldPatch::default()
+        },
+    )
+    .unwrap();
+    tx.commit("finish").unwrap();
+    assert_eq!(dit.get(id.as_str()).unwrap().unwrap().issue.status, "done");
+    let last = dit.history(&id, Some("status")).unwrap().pop().unwrap();
+    assert_eq!(last.new_value.as_deref(), Some("done"));
 }

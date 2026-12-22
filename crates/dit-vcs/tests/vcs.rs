@@ -718,3 +718,58 @@ fn a_path_is_ignored_exactly_when_git_would_skip_it() {
         "a path need not exist"
     );
 }
+
+/// Git quotes paths with non-ASCII characters in line-based output; every
+/// listing must hand back the name as it is on disk.
+#[test]
+fn listings_answer_non_ascii_paths_as_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    // Set here so a developer's own `core.quotepath=false` cannot hide it.
+    repo.git(&["config", "core.quotepath", "true"]).unwrap();
+    write(&tmp.path().join("plain.md"), "one\n");
+    repo.add(".").unwrap();
+    let first = repo.commit("first").unwrap().unwrap();
+
+    let name = "docs/café 日本.md";
+    write(&tmp.path().join(name), "two\n");
+    repo.add(".").unwrap();
+    let second = repo.commit("second").unwrap().unwrap();
+
+    let listed = repo.ls_tree("docs").unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].0, name);
+    assert_eq!(
+        repo.added_by_authors(&first, &second).unwrap(),
+        [("DIT Test".to_owned(), name.to_owned())]
+    );
+    assert_eq!(
+        repo.name_status(&first, &second, &[]).unwrap(),
+        [('A', name.to_owned())]
+    );
+
+    // A conflict on the same file.
+    repo.git(&["checkout", "-q", "-b", "side"]).unwrap();
+    write(&tmp.path().join(name), "side\n");
+    repo.git(&["commit", "-q", "-am", "side"]).unwrap();
+    repo.git(&["checkout", "-q", "main"]).unwrap();
+    write(&tmp.path().join(name), "main\n");
+    repo.git(&["commit", "-q", "-am", "main"]).unwrap();
+    assert!(repo.git(&["merge", "-q", "side"]).is_err());
+    assert_eq!(repo.unmerged_paths().unwrap(), [Path::new(name)]);
+}
+
+#[test]
+fn a_rename_is_listed_under_its_new_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    write(&tmp.path().join("é.md"), "the same text\n");
+    repo.add(".").unwrap();
+    let first = repo.commit("first").unwrap().unwrap();
+    repo.mv("é.md", "ü.md").unwrap();
+    let second = repo.commit("second").unwrap().unwrap();
+    assert_eq!(
+        repo.name_status(&first, &second, &[]).unwrap(),
+        [('R', "ü.md".to_owned())]
+    );
+}

@@ -546,22 +546,14 @@ impl Dit {
     fn absorb_commit(&mut self, prev_head: Option<&str>, head: &str) -> Result<(), DitError> {
         let base = prev_head.unwrap_or(EMPTY_TREE);
         let layout = self.store.layout().kind();
-        let mut argv = vec!["diff", "--name-status", "-M", base, head, "--"];
-        argv.extend(layout.diff_pathspecs());
-        let diff = self.repo.git(&argv)?;
-        for line in diff.lines() {
-            let mut fields = line.split('\t');
-            let Some(status) = fields.next() else {
-                continue;
-            };
-            let Some(new_path) = fields.next_back() else {
-                continue;
-            };
+        let diff = self.repo.name_status(base, head, layout.diff_pathspecs())?;
+        for (status, new_path) in &diff {
+            let new_path = new_path.as_str();
             // A deletion names a file that is no longer at `head`; its id
             // is read from the side that still has it. Deletions arriving
             // through sync rebuild the whole index anyway, so this only has
             // to be right for this tool's own `delete_issue`.
-            if status.starts_with('D') {
+            if *status == 'D' {
                 let Some(old_text) = self.repo.show_text(&format!("{base}:{new_path}")) else {
                     continue;
                 };
