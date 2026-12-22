@@ -237,7 +237,7 @@ impl<'a> Transaction<'a> {
     /// for the draft's kind (falling back to `default.md`), so every delivery
     /// surface — CLI, server, bot — writes the same shape. Under
     /// `numbering: local` (ADR 0007) a missing number is assigned
-    /// `max(existing) + 1` from the index; callers never choose it.
+    /// `max(existing) + 1` from the issue files; callers never choose it.
     pub fn create_issue(&mut self, mut draft: IssueDraft) -> Result<IssueId, DitError> {
         if let Some(s) = &draft.status {
             if !self.dit.workflow.contains_status(s) {
@@ -290,10 +290,12 @@ impl<'a> Transaction<'a> {
         }
         let next = match self.number_cursor {
             Some(n) => n + 1,
+            // From the files, not the index: this runs under the write lock,
+            // and the files are what that lock protects.
             None => self
                 .dit
-                .index
-                .max_number()?
+                .store
+                .highest_issue_number()?
                 .map_or(1, |n| n.saturating_add(1)),
         };
         self.number_cursor = Some(next);

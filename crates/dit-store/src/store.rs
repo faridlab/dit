@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use dit_model::{
     format_rfc3339, Comment, DocPath, FieldPatch, Issue, IssueDraft, IssueId, Release,
-    ReleasePatch, ISSUE_BODY_FILE, RELEASE_FILE,
+    ReleasePatch, ISSUE_BODY_FILE, LEGACY_ISSUE_BODY_FILE, RELEASE_FILE,
 };
 use dit_parse::Document;
 use time::OffsetDateTime;
@@ -218,6 +218,39 @@ impl Store {
         }
     }
 
+    /// The highest `number:` any issue file holds right now, read from the
+    /// files themselves — what the next number is allocated from, under the
+    /// write lock. The index is a cache that another process may be
+    /// rebuilding or that may lag an outside commit; allocating from it
+    /// hands out numbers that are taken. Every body file counts, wherever it
+    /// was moved under the issues root and whether or not it still parses (a
+    /// conflicted file still owns its number).
+    pub fn highest_issue_number(&self) -> Result<Option<u32>, StoreError> {
+        let mut highest = None;
+        let mut pending = vec![self.layout.issues_dir()];
+        while let Some(dir) = pending.pop() {
+            let entries = match fs::read_dir(&dir) {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for entry in entries {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    pending.push(entry.path());
+                    continue;
+                }
+                let name = entry.file_name();
+                if name != ISSUE_BODY_FILE && name != LEGACY_ISSUE_BODY_FILE {
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&fs::read(entry.path())?).into_owned();
+                highest = highest.max(frontmatter_number(&text));
+            }
+        }
+        Ok(highest)
+    }
+
     /// Visit every issue body under the issues root, cheapest-first. The walk
     /// only descends `year/month/folder`, so the generated `issues/README.md`
     /// index (ADR 0008) is never visited — shape excludes it. Unparsable
@@ -250,6 +283,19 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// The largest `number:` line in a file's frontmatter. Read line by line, not
+/// parsed, so a broken file still reports the number it holds.
+fn frontmatter_number(text: &str) -> Option<u32> {
+    let mut lines = text.lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+    lines
+        .take_while(|line| line.trim_end() != "---")
+        .filter_map(|line| line.strip_prefix("number:")?.trim().parse().ok())
+        .max()
 }
 
 /// A staged write: the final path and what should be there — new bytes, or

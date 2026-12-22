@@ -1553,3 +1553,33 @@ fn a_write_waits_for_another_process_writing_instead_of_failing_busy() {
         "the write waited for the other process and landed"
     );
 }
+
+/// A rebuild wipes and refills the tables while other processes read them.
+/// Seen half way, the index has lost most issues: lookups by number fail.
+#[test]
+fn a_reader_sees_the_previous_index_until_a_rebuild_is_published() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut writer = Index::open(file.path()).unwrap();
+    let mut held = sample_issue(ID, "todo");
+    held.number = Some(7);
+    writer
+        .upsert_issue(&held, "issues/a/README.md", "a")
+        .unwrap();
+    let reader = Index::open(file.path()).unwrap();
+
+    writer.begin().unwrap();
+    writer.wipe_state().unwrap();
+    assert_eq!(reader.issues_with_number(7).unwrap().len(), 1);
+    // An index method's own transaction nests inside the rebuild.
+    writer
+        .upsert_issue(&held, "issues/a/README.md", "a")
+        .unwrap();
+    assert_eq!(reader.issues_with_number(7).unwrap().len(), 1);
+    writer.commit().unwrap();
+    assert_eq!(reader.issues_with_number(7).unwrap().len(), 1);
+
+    writer.begin().unwrap();
+    writer.wipe_state().unwrap();
+    writer.rollback().unwrap();
+    assert_eq!(writer.issues_with_number(7).unwrap().len(), 1);
+}

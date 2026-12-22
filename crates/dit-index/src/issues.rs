@@ -2,9 +2,10 @@
 //! blockers, flows, …): writing an issue's row, and every read that answers
 //! with issues — by id, by DQL query, by full-text search, by number.
 
+use crate::write::Write;
 use dit_model::{Issue, IssueId};
 use dit_query::{compile, Compiled, Query, SqlVal};
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, OptionalExtension};
 use time::OffsetDateTime;
 
 use crate::{Index, IndexError};
@@ -34,7 +35,7 @@ pub const DEFAULT_LIMIT: u32 = 500;
 /// `[b, a]` are different files even though they are the same set. Table and
 /// column names come from this file, never from data.
 fn replace_set(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &rusqlite::Connection,
     table: &str,
     col: &str,
     id: &str,
@@ -241,9 +242,7 @@ impl Index {
         path: &str,
         blob_sha: &str,
     ) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         // Delete-then-insert rather than an upsert clause: the interaction
         // between `ON CONFLICT DO UPDATE` and update triggers has varied
         // across SQLite releases, and every path here must fire the FTS
@@ -344,9 +343,7 @@ impl Index {
 
     /// Drop an issue entirely — the file is gone from the repo.
     pub fn remove_issue(&mut self, id: &IssueId) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         tx.execute("DELETE FROM issues WHERE id = ?1", params![id.as_str()])?;
         tx.execute(
             "DELETE FROM issue_assignees WHERE issue_id = ?1",
@@ -538,8 +535,8 @@ impl Index {
         self.list_issues(&compiled)
     }
 
-    /// The highest assigned `number:` — the next number under
-    /// `numbering: local` is this + 1 (ADR 0007).
+    /// The highest indexed `number:`. A view of the cache: a new number is
+    /// never allocated from it (see `Store::highest_issue_number`).
     pub fn max_number(&self) -> Result<Option<u32>, IndexError> {
         let max = self
             .conn

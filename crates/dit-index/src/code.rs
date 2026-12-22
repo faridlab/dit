@@ -1,7 +1,8 @@
 //! The code map (ADR 0025): maps, files, imports, symbols, calls and the
 //! parse cache keyed by blob — all derived from source at HEAD.
 
-use rusqlite::{params, TransactionBehavior};
+use crate::write::Write;
+use rusqlite::params;
 
 use crate::{Index, IndexError};
 
@@ -174,9 +175,7 @@ impl Index {
         map: &str,
         entries: &[StoredMapEntry],
     ) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         tx.execute("DELETE FROM code_map_entries WHERE map = ?1", params![map])?;
         for e in entries {
             tx.execute(
@@ -268,9 +267,7 @@ impl Index {
         touched: &[(String, String)],
         now: i64,
     ) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         {
             let mut put = tx.prepare(
                 "INSERT OR REPLACE INTO code_blob_cache (blob_sha, lang, facts, used) \
@@ -327,9 +324,7 @@ impl Index {
         generated: bool,
         facts: &dit_model::FileFacts,
     ) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         for table in [
             "code_symbols",
             "code_imports",
@@ -418,9 +413,7 @@ impl Index {
 
     /// Forget a file that is gone from HEAD or no longer covered.
     pub fn remove_code_file(&mut self, root: &str, path: &str) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         for table in [
             "code_files",
             "code_symbols",
@@ -481,9 +474,7 @@ impl Index {
         root: &str,
         rows: &[(String, String, Vec<String>, u32, String)],
     ) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         tx.execute(
             "DELETE FROM code_imports WHERE root = ?1 AND implied = 1",
             params![root],
@@ -724,9 +715,7 @@ impl Index {
         &mut self,
         targets: &[(i64, Option<String>, bool)],
     ) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         {
             let mut stmt =
                 tx.prepare("UPDATE code_imports SET target = ?2, external = ?3 WHERE id = ?1")?;
