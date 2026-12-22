@@ -457,7 +457,7 @@ impl Dit {
                     out.push(Diagnostic::error(
                         "numbers",
                         format!(
-                            "#{n} is held by {} — renumber all but one (`dit edit`)",
+                            "#{n} is held by {} — renumber all but one (`dit renumber --duplicates --dry-run` shows how)",
                             refs.join(", ")
                         ),
                     ));
@@ -581,6 +581,17 @@ impl Dit {
 
     /// Rebuild the index from git.
     pub fn reindex(&mut self, mode: ReindexMode) -> Result<IndexReport, DitError> {
+        self.rebuild(mode, false)
+    }
+
+    /// [`Dit::reindex`]; with `only_if_behind`, nothing is redone when the
+    /// state tier already stands at HEAD once the write lock is held —
+    /// another process rebuilt it while this one waited.
+    fn rebuild(
+        &mut self,
+        mode: ReindexMode,
+        only_if_behind: bool,
+    ) -> Result<IndexReport, DitError> {
         self.reload_schema();
         let Ok(head) = self.repo.head() else {
             // No commits yet: an empty index is the truthful state.
@@ -593,6 +604,44 @@ impl Dit {
                 head: String::new(),
             });
         };
+        // One index transaction around wiping and refilling the state tier:
+        // other processes read the previous index until the new one is
+        // whole, never an empty or half-filled one.
+        self.index.begin()?;
+        let report = self.rebuild_state(mode, &head, only_if_behind);
+        match &report {
+            Ok(_) => self.index.commit()?,
+            Err(_) => self.index.rollback()?,
+        }
+        let mut report = report?;
+        if matches!(mode, ReindexMode::Events | ReindexMode::All) {
+            let watermark = self.index.watermark("events")?;
+            let layout = self.store.layout().kind();
+            let events = dit_vcs::walk_field_events(&self.repo, watermark.as_deref(), layout)?;
+            report.events = self.index.record_field_events(&events)?;
+            self.index.set_watermark("events", &head)?;
+        }
+        Ok(report)
+    }
+
+    /// Wipe and refill the current-state tier for `mode`, inside the caller's
+    /// index transaction.
+    fn rebuild_state(
+        &mut self,
+        mode: ReindexMode,
+        head: &str,
+        only_if_behind: bool,
+    ) -> Result<IndexReport, DitError> {
+        if only_if_behind && self.index.watermark("state")?.as_deref() == Some(head) {
+            return Ok(IndexReport {
+                issues: 0,
+                comments: 0,
+                events: 0,
+                skipped: 0,
+                skipped_files: Vec::new(),
+                head: head.to_owned(),
+            });
+        }
         if mode == ReindexMode::All {
             self.index.wipe()?;
         }
@@ -603,7 +652,7 @@ impl Dit {
             events: 0,
             skipped: 0,
             skipped_files: Vec::new(),
-            head: head.clone(),
+            head: head.to_owned(),
         };
         if matches!(mode, ReindexMode::State | ReindexMode::All) {
             self.index.wipe_state()?;
@@ -699,14 +748,7 @@ impl Dit {
             self.index.set_unreadable(&unreadable)?;
             // Where the state tier currently stands — the watcher's dedupe
             // key (ADR 0017).
-            self.index.set_watermark("state", &head)?;
-        }
-        if matches!(mode, ReindexMode::Events | ReindexMode::All) {
-            let watermark = self.index.watermark("events")?;
-            let layout = self.store.layout().kind();
-            let events = dit_vcs::walk_field_events(&self.repo, watermark.as_deref(), layout)?;
-            report.events = self.index.record_field_events(&events)?;
-            self.index.set_watermark("events", &head)?;
+            self.index.set_watermark("state", head)?;
         }
         Ok(report)
     }
@@ -755,8 +797,7 @@ impl Dit {
         if self.index.watermark("state")?.as_deref() == Some(head.as_str()) {
             return Ok(false);
         }
-        self.reindex(ReindexMode::State)?;
-        self.index.set_watermark("state", &head)?;
+        self.rebuild(ReindexMode::State, true)?;
         Ok(true)
     }
 
@@ -807,23 +848,16 @@ impl Dit {
     /// gained a number (`Ok(0)` = nothing to do, no commit). Refused on
     /// `numbering: on-merge`, where merge serialization owns assignment.
     pub fn renumber(&mut self) -> Result<usize, DitError> {
-        if !matches!(self.config.numbering, Numbering::Local) {
-            return Err(DitError::Refuse(format!(
-                "numbers are assigned on merge here (`numbering: {}`) — merge \
-                 serialization owns assignment, so this command is for `local` \
-                 workspaces",
-                self.config.numbering.as_str()
-            )));
-        }
-        if !self.repo.is_clean().unwrap_or(false) {
-            return Err(DitError::Refuse(
-                "the working tree is not clean — commit or stash before renumbering".into(),
-            ));
-        }
+        self.ensure_local_numbering()?;
+        self.ensure_clean_for_renumber()?;
+        // The lock first: what is unnumbered, and what comes next, must not
+        // change between looking and writing.
+        let mut tx = self.transaction("dit")?;
+        tx.dit.catch_up()?;
         // Creation order is ULID order (ADR 0001: Crockford base32 preserves
         // time order); same-millisecond ties break by random bits — either
         // way the id string decides, never a wall clock.
-        let mut hits = self.all_issues()?;
+        let mut hits = tx.dit.all_issues()?;
         hits.sort_by(|a, b| a.issue.id.as_str().cmp(b.issue.id.as_str()));
         let targets: Vec<IssueId> = hits
             .iter()
@@ -833,9 +867,12 @@ impl Dit {
         if targets.is_empty() {
             return Ok(0);
         }
-        let mut next = self.index.max_number()?.map_or(1, |n| n.saturating_add(1));
+        let mut next = tx
+            .dit
+            .store
+            .highest_issue_number()?
+            .map_or(1, |n| n.saturating_add(1));
         let count = targets.len();
-        let mut tx = self.transaction("dit")?;
         for id in &targets {
             tx.set_fields(
                 id,

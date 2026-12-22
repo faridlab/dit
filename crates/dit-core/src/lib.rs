@@ -32,6 +32,7 @@ mod issues;
 pub mod login_item;
 mod maintenance;
 pub mod morse;
+mod numbers;
 mod page;
 pub mod registry;
 mod relations;
@@ -126,6 +127,7 @@ pub use dit_morse::{RunOutcome, StepOutcome};
 pub use flow::FlowShapeRef;
 pub use issues::IssuePage;
 pub use maintenance::{run_merge_driver, IndexReport, MigrationReport, ReindexMode, SkippedFile};
+pub use numbers::{DuplicateRenumber, NumberMention, NumberMove};
 pub use relations::{
     DependencyHop, DependencyHub, IssueBrief, IssueNeighbourhood, IssueRelations, LinkIn, LinkOut,
     RelationEdge, RelationKind,
@@ -618,11 +620,17 @@ impl Dit {
         }
         let events = dit_vcs::walk_field_events(&self.repo, prev_head, layout)?;
         self.index.record_field_events(&events)?;
-        self.index.set_watermark("events", head)?;
+        // A watermark claims the index matches a commit. This absorbed only
+        // `base..head`, so it may move only from `base`: an index that was
+        // already behind stays marked behind, and the next catch-up heals it.
         // The state watermark is what the watcher (ADR 0017) compares HEAD
         // against: own-process writes move it here, so the watcher no-ops
         // and a write announces exactly once.
-        self.index.set_watermark("state", head)?;
+        for tier in ["events", "state"] {
+            if self.index.watermark(tier)?.as_deref() == prev_head {
+                self.index.set_watermark(tier, head)?;
+            }
+        }
         Ok(())
     }
 

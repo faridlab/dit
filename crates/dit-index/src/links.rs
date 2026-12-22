@@ -3,8 +3,9 @@
 //! and resolved by joining on `issues.short_ref` when read, so a rebuild or a
 //! new issue never leaves an answer stale.
 
+use crate::write::Write;
 use dit_model::{IssueId, LinkSource};
-use rusqlite::{params, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection};
 
 use crate::{Index, IndexError};
 
@@ -23,7 +24,7 @@ pub struct StoredLink {
 
 /// Replace every link one source makes, inside the caller's transaction.
 pub(crate) fn replace_links(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     kind: LinkSource,
     source: &str,
     issue_id: Option<&str>,
@@ -46,9 +47,7 @@ pub(crate) fn replace_links(
 impl Index {
     /// Index the links a doc page makes, replacing what it made before.
     pub fn replace_doc_links(&mut self, path: &str, targets: &[String]) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         replace_links(&tx, LinkSource::Doc, path, None, targets)?;
         tx.commit()?;
         Ok(())

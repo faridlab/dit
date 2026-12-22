@@ -1,7 +1,8 @@
 //! Release plans (DESIGN.md §15.2): one row per release folder.
 
+use crate::write::Write;
 use dit_model::{IssueId, Release, ReleaseStatus};
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, OptionalExtension};
 
 use crate::{Index, IndexError};
 
@@ -37,9 +38,7 @@ impl Index {
     /// Insert or replace one release plan, keeping `release_includes` in
     /// step. Like issues: only called after the file exists in a commit.
     pub fn upsert_release(&mut self, release: &Release, path: &str) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         tx.execute(
             "DELETE FROM releases WHERE version = ?1",
             params![release.version],
@@ -74,9 +73,7 @@ impl Index {
 
     /// Drop a release entirely — the plan file is gone from the repo.
     pub fn remove_release(&mut self, version: &str) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         tx.execute("DELETE FROM releases WHERE version = ?1", params![version])?;
         tx.execute(
             "DELETE FROM release_includes WHERE version = ?1",

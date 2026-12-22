@@ -126,6 +126,52 @@ pub(crate) fn renumber() -> Result<ExitCode, DitError> {
     Ok(ExitCode::SUCCESS)
 }
 
+pub(crate) fn renumber_duplicates(dry_run: bool) -> Result<ExitCode, DitError> {
+    let mut dit = open()?;
+    let plan = if dry_run {
+        dit.plan_duplicate_renumber()?
+    } else {
+        dit.renumber_duplicates()?
+    };
+    if plan.moves.is_empty() {
+        println!("every number is held by one issue — nothing to do");
+        return Ok(ExitCode::SUCCESS);
+    }
+    for m in &plan.moves {
+        println!(
+            "#{} -> #{}  {}  {}\n    #{} stays with {}  {}",
+            m.from,
+            m.to,
+            m.id.short_ref().as_str(),
+            m.title,
+            m.from,
+            m.keeper.short_ref().as_str(),
+            m.keeper_title,
+        );
+    }
+    if !plan.mentions.is_empty() {
+        println!(
+            "\n{} line(s) name a shared number. Which issue each means cannot be known, \
+             so none is rewritten — check them by hand:",
+            plan.mentions.len()
+        );
+        for m in &plan.mentions {
+            let text: String = m.text.trim().chars().take(120).collect();
+            println!("  {}:{}: {text}", m.path, m.line);
+        }
+    }
+    println!(
+        "\nCode repositories and commit messages that say `#N` are not searched.\n{} issue(s) {}",
+        plan.moves.len(),
+        if dry_run {
+            "would get a new number — nothing was written"
+        } else {
+            "got a new number, one commit"
+        }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 pub(crate) fn merge_driver(
     base: PathBuf,
     ours: PathBuf,

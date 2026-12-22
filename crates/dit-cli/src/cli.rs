@@ -152,7 +152,16 @@ pub(crate) enum Command {
     MigrateLayout { to: LayoutArg },
     /// Backfill `#numbers` onto issues created before numbering (ADR 0009):
     /// append-only, one commit, existing numbers never move.
-    Renumber,
+    Renumber {
+        /// Instead repair numbers held by several issues (ADR 0038): the
+        /// oldest holder keeps it, the others get new ones. `#N` written in
+        /// text is listed for you to check, never rewritten.
+        #[arg(long)]
+        duplicates: bool,
+        /// With `--duplicates`: show what would change, and write nothing.
+        #[arg(long, requires = "duplicates")]
+        dry_run: bool,
+    },
     /// Teach AI sessions how this workspace works (ADR 0019, 0020, 0021):
     /// install the agent guide, or print the current specification.
     Ai {

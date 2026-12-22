@@ -22,7 +22,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::Connection;
 
 use crate::schema::{INDEX_VERSION, SCHEMA};
 
@@ -40,6 +40,7 @@ mod relations;
 mod releases;
 mod schema;
 mod state;
+mod write;
 
 pub use code::{
     CodeImporter, KotlinReferences, NamedImport, StoredCodeCall, StoredCodeImport, StoredCodeMap,
@@ -52,6 +53,7 @@ pub use links::StoredLink;
 pub use morse::{StoredMorseProof, StoredMorseRun, StoredMorseScenario, StoredMorseSpec};
 pub use relations::DependencyEdge;
 pub use releases::IndexedRelease;
+use write::Write;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
@@ -124,7 +126,10 @@ impl Index {
         // cache, so extra durability spending buys nothing.
         // The busy timeout first: every statement after it — the pragmas
         // included — waits for another process's lock instead of failing.
-        conn.pragma_update(None, "busy_timeout", 5000)?;
+        // Long, because a rebuild of a large workspace holds the write lock
+        // for a minute, and a writer that gives up leaves its own write out
+        // of the index.
+        conn.pragma_update(None, "busy_timeout", 120_000)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -182,6 +187,32 @@ impl Index {
         Ok(Index { conn })
     }
 
+    // -- many writes as one ---------------------------------------------------
+
+    /// Start collecting every following write into one transaction: other
+    /// connections keep reading what was there until [`Index::commit`].
+    /// Takes the write lock now, so it waits its turn instead of failing
+    /// half way.
+    pub fn begin(&mut self) -> Result<(), IndexError> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(())
+    }
+
+    /// Publish everything written since [`Index::begin`].
+    pub fn commit(&mut self) -> Result<(), IndexError> {
+        if let Err(e) = self.conn.execute_batch("COMMIT") {
+            let _ = self.rollback();
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    /// Discard everything written since [`Index::begin`].
+    pub fn rollback(&mut self) -> Result<(), IndexError> {
+        self.conn.execute_batch("ROLLBACK")?;
+        Ok(())
+    }
+
     // -- the code map (ADR 0025) ----------------------------------------------
 
     /// Drop every stored fact (issues, comments, events, watermarks). The
@@ -189,9 +220,7 @@ impl Index {
     /// stale watermarks would silently skip half of that rebuild, so they go
     /// too.
     pub fn wipe(&mut self) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         for table in [
             "issues",
             "issue_assignees",
@@ -216,9 +245,7 @@ impl Index {
     /// the same commits either way, but the history walk is the expensive
     /// half and has nothing to gain from being redone.
     pub fn wipe_state(&mut self) -> Result<(), IndexError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = Write::begin(&self.conn)?;
         for table in [
             "issues",
             "issue_assignees",

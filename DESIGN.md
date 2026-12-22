@@ -331,7 +331,7 @@ Sequential numbers (`DIT-123`) read nicely but need a central coordinator. Two p
 
 Human-friendly numbers exist, but **only in frontmatter, never in folder names** (ADR 0007). `number:` is assigned at creation in single-writer repos (`numbering: local`, the Mode A default) or by `dit-bot` on merge into the main branch (`numbering: on-merge`, the team default — assigned after merge serialization, so guaranteed unique). The asymmetry that makes this safe where sequential folder names are not: **a number collision is an ambiguity you repair with a field edit; a folder collision forces a rename — and the merge driver is never invoked for rename/modify conflicts.** Display shows `#12 Fix login timeout`; the ULID short ref remains the offline-unique handle. Ordering is never by `number` — `field_events` stays ordered by `seq` (§14).
 
-Issues that predate numbering (or a workspace that switched `on-merge` → `local`) get numbers via **`dit renumber`** (ADR 0009): append-only, so an existing number never moves and nothing already pointing at `#N` re-points; unnumbered issues take `max+1, max+2, …` in creation order (ULID ascending — the same encoding order the month shards rely on), in one commit over a clean tree. It refuses on `numbering: on-merge`, where merge serialization owns assignment.
+Issues that predate numbering (or a workspace that switched `on-merge` → `local`) get numbers via **`dit renumber`** (ADR 0009): append-only, so an existing number never moves and nothing already pointing at `#N` re-points; unnumbered issues take `max+1, max+2, …` in creation order (ULID ascending — the same encoding order the month shards rely on), in one commit over a clean tree. It refuses on `numbering: on-merge`, where merge serialization owns assignment. The next number is always read from the issue files under the write lock, never from the index. Numbers already shared by several issues are repaired by `dit renumber --duplicates [--dry-run]` (ADR 0038): the oldest holder keeps each, and `#N` written in text is listed, never rewritten.
 
 ### 4.3 Anatomy of an issue
 
@@ -2380,6 +2380,8 @@ impl Dit {
     pub fn migrate_layout(&mut self, to: DataLayout) -> Result<MigrationReport>;
     pub fn set_numbering(&mut self, numbering: Numbering) -> Result<()>;
     pub fn renumber(&mut self) -> Result<usize>;  // count numbered; 0 = nothing to do
+    pub fn plan_duplicate_renumber(&mut self) -> Result<DuplicateRenumber>;  // dry run (ADR 0038)
+    pub fn renumber_duplicates(&mut self) -> Result<DuplicateRenumber>;
 
     // Coordination writes (ADR 0015) — claim is one transaction, one commit,
     // refused (not errored into silence) when the protocol is violated:

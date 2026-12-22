@@ -20,6 +20,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// One diagnostic line per error, with git's own words attached.
+/// One matching line of [`Repo::grep_head`].
+#[derive(Debug, Clone)]
+pub struct GrepLine {
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum VcsError {
     #[error("`git {args}` failed:\n{stderr}")]
@@ -416,6 +424,29 @@ impl Repo {
         self.run(&["show", revspec]).ok()
     }
 
+    /// Every line of the committed text under `paths` matching an extended
+    /// regular expression, binary files left out. No match is an empty list.
+    pub fn grep_head(&self, pattern: &str, paths: &[String]) -> Result<Vec<GrepLine>, VcsError> {
+        let mut args = vec!["grep", "-n", "-I", "-z", "-E", "-e", pattern, "HEAD", "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let out = match self.run(&args) {
+            Ok(out) => out,
+            // `git grep` exits 1, saying nothing, when nothing matches.
+            Err(VcsError::Git { stderr, .. }) if stderr.is_empty() => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(out
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(3, '\0');
+                let path = fields.next()?.strip_prefix("HEAD:")?.to_owned();
+                let line = fields.next()?.parse().ok()?;
+                let text = fields.next()?.to_owned();
+                Some(GrepLine { path, line, text })
+            })
+            .collect())
+    }
+
     /// The git blob sha of some bytes — the content hash this system already
     /// speaks — without writing anything into the repository. A digest page
     /// records this for the source it digests, and `dit doctor` recomputes
@@ -436,6 +467,8 @@ impl Repo {
             .take()
             .ok_or_else(|| VcsError::Io(std::io::Error::other("the piped stdin vanished")))?;
         stdin.write_all(bytes).map_err(VcsError::Io)?;
+        // Closed here: git hashes nothing until its input ends.
+        drop(stdin);
         let out = child.wait_with_output().map_err(VcsError::Io)?;
         if !out.status.success() {
             return Err(VcsError::Io(std::io::Error::other("hash-object failed")));

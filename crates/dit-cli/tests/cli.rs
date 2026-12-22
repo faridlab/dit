@@ -1714,3 +1714,45 @@ fn news_prints_and_the_brief_remembers_where_it_stopped() {
         stdout(&second)
     );
 }
+
+#[test]
+fn renumber_duplicates_shows_the_plan_first_then_applies_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    dit(tmp.path(), &["init"]);
+    for title in ["Holder", "Second holder"] {
+        assert!(dit(tmp.path(), &["--me", "farid", "issue", "new", title])
+            .status
+            .success());
+    }
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let file = tmp
+        .path()
+        .join(git(&["grep", "-l", "-e", "^number: 2$", "--", "issues"]));
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("number: 2", "number: 1")).unwrap();
+    git(&["commit", "-am", "share a number"]);
+
+    let plan = dit(tmp.path(), &["renumber", "--duplicates", "--dry-run"]);
+    assert!(plan.status.success(), "{}", stderr(&plan));
+    assert!(stdout(&plan).contains("#1 -> #2"), "{}", stdout(&plan));
+    assert!(stdout(&plan).contains("nothing was written"));
+    assert!(stdout(&dit(tmp.path(), &["doctor"])).contains("renumber --duplicates"));
+
+    let done = dit(tmp.path(), &["renumber", "--duplicates"]);
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert!(stdout(&done).contains("got a new number"));
+    assert!(stdout(&dit(tmp.path(), &["doctor"])).contains("issue numbers are unique"));
+
+    assert!(
+        !dit(tmp.path(), &["renumber", "--dry-run"]).status.success(),
+        "--dry-run belongs to --duplicates"
+    );
+}

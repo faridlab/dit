@@ -30,6 +30,7 @@ mod flow;
 mod issues;
 mod maintenance;
 mod morse;
+mod numbers;
 mod relations;
 mod releases;
 mod sync_loop;
