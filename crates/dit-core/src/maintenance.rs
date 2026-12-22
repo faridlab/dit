@@ -2,6 +2,7 @@
 //! and catching up the index, numbering, and moving between layouts. Nothing
 //! here is part of day-to-day reading or writing of issues.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use dit_model::{Config, DataLayout, FieldPatch, IssueId, Numbering, CONTENT_ROOTS};
@@ -9,8 +10,8 @@ use dit_store::Store;
 use dit_vcs::Repo;
 
 use crate::{
-    acquire_lock_or_busy, agent, diagnostics, ensure_identity, rel_to_root, Diagnostic, Dit,
-    DitError, AGENT_DOC_PATH, MORSE_LOCAL_PATH,
+    acquire_lock_or_busy, agent, diagnostics, ensure_identity, issue_owning, rel_to_root,
+    Diagnostic, Dit, DitError, AGENT_DOC_PATH, MORSE_LOCAL_PATH,
 };
 
 /// Which parts of the index to rebuild. The state half is cheap (read every
@@ -661,32 +662,41 @@ impl Dit {
             // layout puts it (ADR 0005).
             let layout = self.store.layout().kind();
             let issues_root = self.store.layout().content_root_rel("issues");
-            for (path, blob) in self.repo.ls_tree(&issues_root)? {
-                let Some(text) = self.repo.show_text(&format!("HEAD:{path}")) else {
+            let listing = self.repo.ls_tree(&issues_root)?;
+            // Read in one batch, and only what the index takes: attachments
+            // live under the same root.
+            let texts = self.texts_of(&listing, |path| {
+                dit_model::looks_like_issue_body(path, layout)
+                    || (path.contains("/comments/") && path.ends_with(".md"))
+                    || path.ends_with(&format!("/{}", dit_model::ISSUE_BODY_FILE))
+                    || path.ends_with(&format!("/{}", dit_model::LEGACY_ISSUE_BODY_FILE))
+            })?;
+            for (path, blob) in &listing {
+                let Some(text) = texts.get(path.as_str()) else {
                     continue;
                 };
                 // Loose on purpose: a moved or archived issue is still an
                 // issue, and the generated index is excluded by the same
                 // classification (ADR 0008 — an output, never an input).
-                if dit_model::looks_like_issue_body(&path, layout) {
-                    match dit_parse::parse_issue(&text) {
+                if dit_model::looks_like_issue_body(path, layout) {
+                    match dit_parse::parse_issue(text) {
                         Ok((issue, _)) => {
-                            self.index.upsert_issue(&issue, &path, &blob)?;
+                            self.index.upsert_issue(&issue, path, blob)?;
                             report.issues += 1;
                         }
-                        Err(err) => report.skip(&path, err.to_string()),
+                        Err(err) => report.skip(path, err.to_string()),
                     }
                 } else if path.contains("/comments/") && path.ends_with(".md") {
-                    match dit_parse::parse_comment(&text) {
+                    match dit_parse::parse_comment(text) {
                         Ok(comment) => {
-                            if let Some(parent) = self.issue_owning(&path)? {
+                            if let Some(parent) = issue_owning(path, |p| texts.get(p).cloned()) {
                                 self.index.upsert_comment(&parent, &comment)?;
                                 report.comments += 1;
                             } else {
-                                report.skip(&path, "no issue owns this comment".to_owned());
+                                report.skip(path, "no issue owns this comment".to_owned());
                             }
                         }
-                        Err(err) => report.skip(&path, err.to_string()),
+                        Err(err) => report.skip(path, err.to_string()),
                     }
                 }
             }
@@ -707,36 +717,34 @@ impl Dit {
             self.refresh_morse_specs()?;
             for root in dit_model::DOC_ROOTS {
                 let rel = self.store.layout().content_root_rel(root);
-                for (path, _) in self.repo.ls_tree(&rel)? {
-                    if !path.ends_with(".md") {
-                        continue;
-                    }
-                    let Some(text) = self.repo.show_text(&format!("HEAD:{path}")) else {
+                let listing = self.repo.ls_tree(&rel)?;
+                let texts = self.texts_of(&listing, |path| path.ends_with(".md"))?;
+                for (path, _) in &listing {
+                    let Some(text) = texts.get(path.as_str()) else {
                         continue;
                     };
                     // The page's wiki links (ADR 0033), so an issue can name
                     // the pages that discuss it.
                     self.index
-                        .replace_doc_links(&path, &dit_parse::wiki_links(&text))?;
-                    report.skipped += self.absorb_flow_fences(&path, &text)?;
-                    report.skipped += self.absorb_morse_fences(&path, &text)?;
-                    report.skipped += self.absorb_map_fences(&path, &text)?;
+                        .replace_doc_links(path, &dit_parse::wiki_links(text))?;
+                    report.skipped += self.absorb_flow_fences(path, text)?;
+                    report.skipped += self.absorb_morse_fences(path, text)?;
+                    report.skipped += self.absorb_map_fences(path, text)?;
                 }
             }
             self.judge_morse_scenarios()?;
             // Release plans (§15.2) live under `.dit/releases/` in every
             // layout. A workspace without the directory lists nothing —
             // `ls-tree` over a missing prefix is empty, not an error.
-            for (path, _) in self.repo.ls_tree(dit_model::RELEASES_DIR)? {
-                if !dit_model::is_release_file(&path) {
-                    continue;
-                }
-                let Some(text) = self.repo.show_text(&format!("HEAD:{path}")) else {
+            let listing = self.repo.ls_tree(dit_model::RELEASES_DIR)?;
+            let texts = self.texts_of(&listing, dit_model::is_release_file)?;
+            for (path, _) in &listing {
+                let Some(text) = texts.get(path.as_str()) else {
                     continue;
                 };
-                match dit_parse::parse_release(&text) {
-                    Ok((release, _)) => self.index.upsert_release(&release, &path)?,
-                    Err(err) => report.skip(&path, err.to_string()),
+                match dit_parse::parse_release(text) {
+                    Ok((release, _)) => self.index.upsert_release(&release, path)?,
+                    Err(err) => report.skip(path, err.to_string()),
                 }
             }
             // What could not be read, so the UI can name it without doctor.
@@ -751,6 +759,26 @@ impl Dit {
             self.index.set_watermark("state", head)?;
         }
         Ok(report)
+    }
+
+    /// The committed text of the listed files that `wanted` picks, by path —
+    /// one `git` process for the whole listing.
+    fn texts_of<'a>(
+        &self,
+        listing: &'a [(String, String)],
+        wanted: impl Fn(&str) -> bool,
+    ) -> Result<HashMap<&'a str, String>, DitError> {
+        let (paths, shas): (Vec<&str>, Vec<String>) = listing
+            .iter()
+            .filter(|(path, _)| wanted(path))
+            .map(|(path, sha)| (path.as_str(), sha.clone()))
+            .unzip();
+        let texts = self.repo.show_texts(&shas)?;
+        Ok(paths
+            .into_iter()
+            .zip(texts)
+            .filter_map(|(path, text)| Some((path, text?)))
+            .collect())
     }
 
     /// Bring both tiers of the index up to HEAD: what issues are now, and how

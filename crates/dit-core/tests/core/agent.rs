@@ -467,23 +467,28 @@ fn the_context_page_reads_within_a_budget_and_names_its_cuts() {
     assert!(!tight.contains("export_gate.py"), "{tight}");
 }
 
-/// The agent lines (N4.9): `unreleased` is newer than every released
-/// version — it is the next one — and nothing is newer than the future.
+/// The agent lines (N4.9): each is marked `unreleased` or with the version
+/// that shipped it, and only lines newer than the version asked about show.
+/// A version bump renames the marks, so nothing here may depend on them.
 #[test]
 fn agent_lines_come_newer_than_a_version() {
     let tmp = tempfile::tempdir().unwrap();
     let dit = crate::workspace(tmp.path());
     let lines = dit.ai_news(None).unwrap();
     assert!(!lines.is_empty(), "no guide means everything is new");
-    assert!(
-        lines.iter().all(|l| l.starts_with("unreleased")),
-        "{lines:?}"
-    );
     assert!(lines.iter().any(|l| l.contains("Python")), "{lines:?}");
-    assert_eq!(dit.ai_news(Some("0.20.2")).unwrap().len(), lines.len());
-    // `unreleased` is the next version: newer than any released one, so it
-    // shows even beside a future number — and nothing is newer than itself.
-    assert!(!dit.ai_news(Some("99.0.0")).unwrap().is_empty());
+    assert_eq!(dit.ai_news(Some("0.0.0")).unwrap(), lines);
+
+    let unreleased: Vec<String> = lines
+        .iter()
+        .filter(|l| l.starts_with("unreleased "))
+        .cloned()
+        .collect();
+    // Nothing is marked newer than the binary that carries it, so beside
+    // this version — or a future one — only unreleased lines are left.
+    for since in [env!("CARGO_PKG_VERSION"), "99.0.0"] {
+        assert_eq!(dit.ai_news(Some(since)).unwrap(), unreleased, "{since}");
+    }
     assert!(dit.ai_news(Some("unreleased")).unwrap().is_empty());
 }
 

@@ -504,6 +504,35 @@ fn blobs_are_read_in_one_batch_in_the_order_asked() {
     assert!(repo.read_blobs(&[]).unwrap().is_empty());
 }
 
+/// The batch read stands in for one `git show` per file, so it must give the
+/// same text: outer whitespace trimmed, bytes that are not UTF-8 replaced.
+#[test]
+fn a_batch_of_texts_matches_reading_each_file_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    write(&tmp.path().join("a.md"), "\n  padded\n\n");
+    write(&tmp.path().join("empty.md"), "");
+    // More than a pipe holds, in both directions of the exchange.
+    write(&tmp.path().join("big.md"), &"line\n".repeat(100_000));
+    fs::write(tmp.path().join("latin1.md"), b"caf\xe9\n").unwrap();
+    repo.add(".").unwrap();
+    repo.commit("files").unwrap().unwrap();
+
+    let files = repo.ls_tree(".").unwrap();
+    let mut shas: Vec<String> = files.iter().map(|(_, sha)| sha.clone()).collect();
+    let mut alone: Vec<Option<String>> = files
+        .iter()
+        .map(|(path, _)| repo.show_text(&format!("HEAD:{path}")))
+        .collect();
+    shas.push("0".repeat(40));
+    alone.push(None);
+    let asked: Vec<String> = shas.iter().cycle().take(5_000).cloned().collect();
+    let wanted: Vec<Option<String>> = alone.iter().cycle().take(5_000).cloned().collect();
+
+    assert_eq!(files.len(), 4);
+    assert!(repo.show_texts(&asked).unwrap() == wanted);
+}
+
 #[test]
 fn a_blob_id_is_git_s_own_hash_of_the_bytes_even_when_they_are_not_text() {
     let tmp = tempfile::tempdir().unwrap();

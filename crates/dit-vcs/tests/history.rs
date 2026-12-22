@@ -154,6 +154,49 @@ fn merge_commits_diff_against_every_parent() {
     );
 }
 
+/// Commits are diffed many at a time, so a diff that finds nothing — an empty
+/// commit, a change outside the issues, one side of a merge — must not shift
+/// the ones after it onto the wrong commit.
+#[test]
+fn diffs_that_find_nothing_do_not_shift_the_ones_after_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    let path = tmp.path().join(".dit/issues/2026/08/one/issue.md");
+    let id = "01EEEEEEEEEEEEEEEEEEEEEEEE";
+    write(&path, &issue(id, "Login timeout", "todo", "p2"));
+    repo.add(".dit").unwrap();
+    repo.commit("create").unwrap().unwrap();
+
+    repo.git(&["commit", "--allow-empty", "-m", "nothing"])
+        .unwrap();
+    repo.git(&["checkout", "-b", "side"]).unwrap();
+    write(&tmp.path().join("code.txt"), "side\n");
+    repo.add("code.txt").unwrap();
+    repo.commit("code only").unwrap().unwrap();
+    repo.git(&["checkout", "main"]).unwrap();
+    write(&path, &issue(id, "Login timeout", "done", "p2"));
+    repo.add(".dit").unwrap();
+    let finish = repo.commit("finish").unwrap().unwrap();
+    repo.git(&["merge", "side", "-m", "merge side"]).unwrap();
+    let merge = repo.head().unwrap();
+    write(&path, &issue(id, "Login timeout", "done", "p1"));
+    repo.add(".dit").unwrap();
+    let last = repo.commit("raise").unwrap().unwrap();
+
+    let events = walk_field_events(&repo, None, dit_model::DataLayout::DotDir).unwrap();
+    let at = |sha: &str| -> Vec<&str> {
+        events_at(&events, sha)
+            .iter()
+            .map(|e| e.field.as_str())
+            .collect()
+    };
+    assert_eq!(at(&finish), ["status"], "{events:#?}");
+    assert_eq!(at(&last), ["priority"], "{events:#?}");
+    // Against the side branch the merge brings the status; against main,
+    // nothing.
+    assert_eq!(at(&merge), ["status"], "{events:#?}");
+}
+
 #[test]
 fn moved_folders_keep_history_keyed_to_the_issue_id() {
     let tmp = tempfile::tempdir().unwrap();

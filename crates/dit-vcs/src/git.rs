@@ -481,61 +481,92 @@ impl Repo {
     /// Results come back in the order asked; `None` for a sha the repository
     /// does not hold, and for content that is not UTF-8.
     pub fn read_blobs(&self, shas: &[String]) -> Result<Vec<Option<String>>, VcsError> {
-        use std::io::{Read, Write};
-        use std::process::Stdio;
+        Ok(self
+            .cat_file_batch(shas)?
+            .into_iter()
+            .map(|blob| blob.and_then(|bytes| String::from_utf8(bytes).ok()))
+            .collect())
+    }
+
+    /// [`Repo::show_text`] for many blobs in one process: the same text for
+    /// each sha (outer whitespace trimmed, bytes that are not UTF-8
+    /// replaced), in the order asked, `None` for a sha the repository does
+    /// not hold. What the index rebuild reads.
+    pub fn show_texts(&self, shas: &[String]) -> Result<Vec<Option<String>>, VcsError> {
+        Ok(self
+            .cat_file_batch(shas)?
+            .into_iter()
+            .map(|blob| blob.map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned()))
+            .collect())
+    }
+
+    /// The bytes of each object asked for, in order; `None` for one git
+    /// calls missing. An answer cut short is an error, never a shorter list
+    /// of files.
+    fn cat_file_batch(&self, shas: &[String]) -> Result<Vec<Option<Vec<u8>>>, VcsError> {
         if shas.is_empty() {
             return Ok(Vec::new());
         }
-        let mut child = Command::new("git")
-            .args(["cat-file", "--batch"])
-            .current_dir(&self.root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| VcsError::GitMissing)?;
-        let mut stdin = child.stdin.take().ok_or(VcsError::GitMissing)?;
-        let input: String = shas.iter().map(|s| format!("{s}\n")).collect();
-        // Written from its own thread: git answers while we are still asking,
-        // and a full stdout pipe with nobody reading would deadlock both.
-        let writer = std::thread::spawn(move || {
-            let _ = stdin.write_all(input.as_bytes());
-        });
-        let mut out = Vec::new();
-        child
-            .stdout
-            .take()
-            .ok_or(VcsError::GitMissing)?
-            .read_to_end(&mut out)
-            .map_err(|_| VcsError::GitMissing)?;
-        let _ = writer.join();
-        let _ = child.wait();
+        let args = ["cat-file", "--batch"];
+        let input = shas.iter().map(|s| format!("{s}\n")).collect();
+        let out = self.run_fed(&args, input)?;
+        let cut_short = || VcsError::Git {
+            args: args.join(" "),
+            stderr: "the answer ended early".to_owned(),
+        };
 
         let mut results = Vec::with_capacity(shas.len());
         let mut at = 0usize;
         for _ in shas {
-            let Some(nl) = out[at..].iter().position(|&b| b == b'\n') else {
+            let nl = out[at..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .ok_or_else(cut_short)?;
+            let header = String::from_utf8_lossy(&out[at..at + nl]).into_owned();
+            at += nl + 1;
+            // `<sha> <kind> <size>`, or `<sha> missing`.
+            let Some(size) = header
+                .split(' ')
+                .nth(2)
+                .and_then(|n| n.parse::<usize>().ok())
+            else {
                 results.push(None);
                 continue;
             };
-            let header = String::from_utf8_lossy(&out[at..at + nl]).into_owned();
-            at += nl + 1;
-            let mut parts = header.split(' ');
-            let _sha = parts.next();
-            match (
-                parts.next(),
-                parts.next().and_then(|n| n.parse::<usize>().ok()),
-            ) {
-                (Some(_kind), Some(size)) if at + size <= out.len() => {
-                    let body = &out[at..at + size];
-                    results.push(String::from_utf8(body.to_vec()).ok());
-                    // The content is followed by one newline.
-                    at += size + 1;
-                }
-                _ => results.push(None), // `<sha> missing`
-            }
+            let body = out.get(at..at + size).ok_or_else(cut_short)?;
+            results.push(Some(body.to_vec()));
+            // The content is followed by one newline.
+            at += size + 1;
         }
         Ok(results)
+    }
+
+    /// Run git with `input` on its standard input and return its output,
+    /// byte for byte — for the batch commands.
+    pub(crate) fn run_fed(&self, args: &[&str], input: String) -> Result<Vec<u8>, VcsError> {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(&self.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|_| VcsError::GitMissing)?;
+        let mut stdin = child.stdin.take().ok_or(VcsError::GitMissing)?;
+        // Written from its own thread: git answers while we are still asking,
+        // and a full output pipe with nobody reading would deadlock both.
+        let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+        let out = child.wait_with_output()?;
+        let wrote = writer.join().is_ok_and(|w| w.is_ok());
+        if !out.status.success() || !wrote {
+            return Err(VcsError::Git {
+                args: args.join(" "),
+                stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            });
+        }
+        Ok(out.stdout)
     }
 
     /// Whether a local branch exists — a note pinned to a branch is fresh
