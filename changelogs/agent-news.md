@@ -7,4 +7,4 @@
 0.21.0 `dit arrivals --since <commit>` — one stateless read of what other sessions decided and moved, ending with the commit to pass back
 0.21.0 `dit ai brief` — the session-start line: arrivals, decisions, and whether this binary moved past your guide
 0.21.0 `dit ai page <ref> --budget N` — the task's one budgeted read: the issue, what waits on it, the decisions that apply, the code to read; every cut named
-unreleased `dit renumber --duplicates --dry-run` — repairs `#numbers` held by several issues; run it, check the text it lists, then run it without `--dry-run`
+0.21.0 `dit renumber --duplicates --dry-run` — repairs `#numbers` held by several issues; run it, check the text it lists, then run it without `--dry-run`
