@@ -634,31 +634,35 @@ impl Dit {
         Ok(())
     }
 
-    /// The issue a comment file belongs to: the body file living in the
-    /// folder above `comments/` — `README.md` since ADR 0006, the legacy
-    /// `issue.md` for folders that predate it. Derived from the tree, never
-    /// stored, so a moved folder cannot orphan a comment.
+    /// [`issue_owning`] read from HEAD, for a single comment.
     fn issue_owning(&self, comment_path: &str) -> Result<Option<IssueId>, DitError> {
-        let Some(marker) = comment_path.find("/comments/") else {
-            return Ok(None);
-        };
-        let dir = &comment_path[..marker];
-        if dir.is_empty() {
-            return Ok(None);
-        }
-        for name in [
-            dit_model::ISSUE_BODY_FILE,
-            dit_model::LEGACY_ISSUE_BODY_FILE,
-        ] {
-            if let Some(text) = self.repo.show_text(&format!("HEAD:{dir}/{name}")) {
-                return match dit_parse::parse_issue(&text) {
-                    Ok((issue, _)) => Ok(Some(issue.id)),
-                    Err(_) => Ok(None),
-                };
-            }
-        }
-        Ok(None)
+        Ok(issue_owning(comment_path, |path| {
+            self.repo.show_text(&format!("HEAD:{path}"))
+        }))
     }
+}
+
+/// The issue a comment file belongs to: the body file living in the folder
+/// above `comments/` — `README.md` since ADR 0006, the legacy `issue.md` for
+/// folders that predate it. Derived from the tree, never stored, so a moved
+/// folder cannot orphan a comment. `text_at` gives a path's committed text.
+pub(crate) fn issue_owning(
+    comment_path: &str,
+    text_at: impl Fn(&str) -> Option<String>,
+) -> Option<IssueId> {
+    let (dir, _) = comment_path.split_once("/comments/")?;
+    if dir.is_empty() {
+        return None;
+    }
+    let text = [
+        dit_model::ISSUE_BODY_FILE,
+        dit_model::LEGACY_ISSUE_BODY_FILE,
+    ]
+    .iter()
+    .find_map(|name| text_at(&format!("{dir}/{name}")))?;
+    dit_parse::parse_issue(&text)
+        .ok()
+        .map(|(issue, _)| issue.id)
 }
 
 /// A repo-relative, forward-slash path for git arguments — git on every
