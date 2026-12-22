@@ -68,7 +68,8 @@ pub fn walk_field_events(
     ])?;
     let commits: Vec<&str> = out.lines().collect();
 
-    let mut events = Vec::new();
+    // One entry per parent diff, in the order the events must come out.
+    let mut diffs = Vec::new();
     for line in commits {
         // The trailer field ends with its own newline, so a commit without
         // one simply leaves the field empty. Splitting on all separators is
@@ -92,78 +93,159 @@ pub fn walk_field_events(
             parents.split_whitespace().collect()
         };
         for base in bases {
-            diff_one(repo, sha, base, author, date, &mut events, layout)?;
+            diffs.push(ParentDiff {
+                sha,
+                base,
+                author,
+                date,
+            });
         }
+    }
+
+    let mut events = Vec::new();
+    for batch in diffs.chunks(DIFFS_PER_BATCH) {
+        walk_batch(repo, batch, &mut events, layout)?;
     }
     Ok(events)
 }
 
-/// Diff one commit against one base and append the events found in it.
-fn diff_one(
+/// How many parent diffs are asked of git at once: few processes, without
+/// holding every revision of every file in memory together.
+const DIFFS_PER_BATCH: usize = 500;
+
+/// One commit to diff against one of its parents, and who and when to
+/// attribute what is found.
+struct ParentDiff<'a> {
+    sha: &'a str,
+    base: &'a str,
+    author: &'a str,
+    date: &'a str,
+}
+
+/// One issue file that a parent diff touched, by the blob on each side;
+/// `None` for a side the file does not exist on.
+struct Change {
+    diff: usize,
+    old: Option<String>,
+    new: Option<String>,
+}
+
+/// Diff a batch in one `git diff-tree`, read every revision it names in one
+/// `git cat-file`, and append the events in the order of the batch.
+fn walk_batch(
     repo: &Repo,
-    sha: &str,
-    base: &str,
-    author: &str,
-    date: &str,
+    batch: &[ParentDiff<'_>],
     events: &mut Vec<FieldEvent>,
     layout: DataLayout,
 ) -> Result<(), VcsError> {
-    // -M notices folder moves and reports them as renames; the handler reads
-    // each side from its own path either way. The pathspec keeps code-repo
-    // commits (Mode C) out of the walk.
+    let changes = changed_issues(repo, batch, layout)?;
+    let mut shas: Vec<String> = changes
+        .iter()
+        .flat_map(|c| [&c.old, &c.new])
+        .flatten()
+        .cloned()
+        .collect();
+    shas.sort_unstable();
+    shas.dedup();
+    let texts = repo.show_texts(&shas)?;
+    let text_of = |sha: &Option<String>| {
+        let at = shas.binary_search(sha.as_ref()?).ok()?;
+        texts.get(at)?.as_deref()
+    };
+    for change in &changes {
+        let of = &batch[change.diff];
+        push_field_diff(
+            text_of(&change.old),
+            text_of(&change.new),
+            of.sha,
+            base_if_real(of.base),
+            of.author,
+            of.date,
+            events,
+        );
+    }
+    Ok(())
+}
+
+/// The issue files each diff of the batch touched.
+fn changed_issues(
+    repo: &Repo,
+    batch: &[ParentDiff<'_>],
+    layout: DataLayout,
+) -> Result<Vec<Change>, VcsError> {
+    // -M notices folder moves and reports them as renames. `--always` answers
+    // every input line with its commit id, changed or not, which is what ties
+    // each block of output to its place in the batch. The pathspec keeps
+    // code-repo commits (Mode C) out of the walk.
     let mut argv = vec![
-        "diff".to_owned(),
-        "--name-status".to_owned(),
-        "-M".to_owned(),
-        base.to_owned(),
-        sha.to_owned(),
-        "--".to_owned(),
+        "diff-tree",
+        "--stdin",
+        "--always",
+        "--root",
+        "-r",
+        "-M",
+        "--raw",
+        "--no-abbrev",
+        "--",
     ];
-    argv.extend(layout.diff_pathspecs().iter().map(|s| s.to_string()));
-    let argv_ref: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
-    let diff = repo.git(&argv_ref)?;
-    for line in diff.lines() {
-        // <status>\t<path>[\t<new path> for renames/copies]
-        let mut fields = line.split('\t');
-        let Some(status) = fields.next() else {
+    argv.extend(layout.diff_pathspecs());
+    // A commit alone is diffed from nothing (`--root`); a named parent
+    // replaces the commit's own, so a merge diffs against one side at a time.
+    let input = batch
+        .iter()
+        .map(|d| match base_if_real(d.base) {
+            "" => format!("{}\n", d.sha),
+            base => format!("{} {base}\n", d.sha),
+        })
+        .collect();
+    let out = repo.run_fed(&argv, input)?;
+
+    let mut answered = 0usize;
+    let mut changes = Vec::new();
+    for line in String::from_utf8_lossy(&out).lines() {
+        let Some(raw) = line.strip_prefix(':') else {
+            answered += 1;
             continue;
         };
-        let (old_path, new_path) = match (fields.next(), fields.next()) {
-            (Some(a), Some(b)) if status.starts_with('R') || status.starts_with('C') => {
-                (Some(a), Some(b))
-            }
-            (Some(a), _) => (Some(a), Some(a)),
-            _ => continue,
+        // <old mode> <new mode> <old sha> <new sha> <status>\t<path>[\t<new path>]
+        let mut fields = raw.split('\t');
+        let meta: Vec<&str> = fields.next().unwrap_or_default().split(' ').collect();
+        let [_, _, old_sha, new_sha, status] = meta[..] else {
+            continue;
         };
-        let Some(old_path) = old_path else { continue };
-        let Some(new_path) = new_path else { continue };
+        let Some(old_path) = fields.next() else {
+            continue;
+        };
+        let new_path = fields.next().unwrap_or(old_path);
         if !looks_like_issue_body(old_path, layout) && !looks_like_issue_body(new_path, layout) {
             continue;
         }
         // A file appearing or vanishing is handled by the same None-aware
         // field diff: absent → present is a creation event, present → absent
-        // a removal.
-        let old_text = if status.starts_with('A') || status.starts_with('C') {
-            None
-        } else {
-            repo.show_text(&format!("{base}:{old_path}"))
+        // a removal. A path git had to quote is left unread.
+        let side = |absent: bool, path: &str, sha: &str| {
+            (!absent && !path.starts_with('"')).then(|| sha.to_owned())
         };
-        let new_text = if status.starts_with('D') {
-            None
-        } else {
-            repo.show_text(&format!("{sha}:{new_path}"))
+        let Some(diff) = answered.checked_sub(1) else {
+            continue;
         };
-        push_field_diff(
-            old_text.as_deref(),
-            new_text.as_deref(),
-            sha,
-            base_if_real(base),
-            author,
-            date,
-            events,
-        );
+        changes.push(Change {
+            diff,
+            old: side(
+                status.starts_with('A') || status.starts_with('C'),
+                old_path,
+                old_sha,
+            ),
+            new: side(status.starts_with('D'), new_path, new_sha),
+        });
     }
-    Ok(())
+    if answered != batch.len() {
+        return Err(VcsError::Git {
+            args: argv.join(" "),
+            stderr: format!("answered {answered} of {} diffs asked for", batch.len()),
+        });
+    }
+    Ok(changes)
 }
 
 /// Root-commit diffs name the empty tree, but no such object is recorded in
