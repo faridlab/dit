@@ -134,6 +134,12 @@ fn renumbering_duplicates_keeps_the_oldest_and_reports_text() {
         "1",
         "one commit"
     );
+    let was = dit.history(&middle, Some("number")).unwrap().pop().unwrap();
+    assert_eq!(
+        (was.old_value.as_deref(), was.new_value.as_deref()),
+        (Some("1"), Some("3")),
+        "the issue's history keeps its old number"
+    );
     let message = git(tmp.path(), &["log", "-1", "--format=%B"]);
     assert!(
         message.contains(&format!("#1 -> #3 {}", middle.short_ref().as_str())),
