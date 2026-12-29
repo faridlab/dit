@@ -13,6 +13,7 @@
 //! generation lives in `dit-store`. The same reasoning keeps `now()` out of
 //! this crate: adapters inject the clock.
 
+mod ai_context;
 mod attachment;
 mod code;
 mod comment;
@@ -32,6 +33,11 @@ mod status;
 mod time;
 mod workflow;
 
+pub use ai_context::{
+    AiContext, AiContextDraft, AiContextProblem, AiContextRead, AiField, AiProblemKind,
+    AI_CONTEXT_KEY, AI_CONTEXT_VERSION, AI_MAX_BYTES, AI_MAX_ITEMS, AI_MAX_POINTERS,
+    AI_POINTER_BYTES, AI_TEXT_CHARS,
+};
 pub use attachment::{
     attachment_file_name, check_attachment_bytes, doc_attachment_dir, AttachmentError,
     AttachmentPath, ImageKind, MAX_ATTACHMENT_BYTES,
