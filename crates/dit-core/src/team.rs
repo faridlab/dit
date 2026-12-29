@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use crate::{check_alias, DitError};
+use crate::{check_alias, Diagnostic, DitError};
 
 /// Where the open sessions live, inside the config directory.
 pub const SESSIONS_FILE: &str = "team/sessions.json";
@@ -647,6 +647,45 @@ fn verify_hash(hash: &str, password: &str) -> bool {
 fn dummy_hash() -> &'static str {
     static DUMMY: OnceLock<String> = OnceLock::new();
     DUMMY.get_or_init(|| hash_password("no account has this password").unwrap_or_default())
+}
+
+/// What `dit doctor` says about a team server's private files (ADR 0037):
+/// one line per file that is open to other users or closed to this one, or
+/// one that they are in order. Empty on a machine with no team accounts.
+pub fn doctor(config_dir: &Path) -> Vec<Diagnostic> {
+    const CODE: &str = "team-accounts";
+    if !config_dir.join(ACCOUNTS_FILE).exists() {
+        return Vec::new();
+    }
+    let wrong: Vec<Diagnostic> = [ACCOUNTS_FILE, SESSIONS_FILE, INVITES_FILE]
+        .iter()
+        .map(|name| config_dir.join(name))
+        .filter(|file| file.exists())
+        .filter_map(|file| {
+            if let Err(e) = refuse_if_readable_by_others(&file) {
+                return Some(Diagnostic::error(
+                    CODE,
+                    format!("{e}; until then the server refuses to use it"),
+                ));
+            }
+            let e = std::fs::File::open(&file).err()?;
+            Some(Diagnostic::error(
+                CODE,
+                format!(
+                    "{} cannot be read ({e}) — it must belong to the user the server runs as, \
+                     with `chmod 600`",
+                    file.display()
+                ),
+            ))
+        })
+        .collect();
+    if wrong.is_empty() {
+        return vec![Diagnostic::ok(
+            CODE,
+            "only this user can read the team's accounts",
+        )];
+    }
+    wrong
 }
 
 #[cfg(unix)]

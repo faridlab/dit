@@ -1196,6 +1196,35 @@ fn serve_init_prints_a_setup_link_and_answers_only_signed_in_people() {
     let _ = server.wait();
 }
 
+/// ADR 0037: `dit doctor` on the server checks the accounts file's
+/// permissions. A file others can read stops every sign-in.
+#[cfg(unix)]
+#[test]
+fn doctor_reports_an_accounts_file_other_users_can_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    dit(tmp.path(), &["init"]);
+    let quiet = dit(tmp.path(), &["doctor"]);
+    assert!(quiet.status.success(), "{}", stdout(&quiet));
+    assert!(!stdout(&quiet).contains("team-accounts"));
+
+    let file = config_home(tmp.path()).join("dit/team/accounts.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"accounts": []}"#).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out = dit(tmp.path(), &["doctor"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("[ERROR] team-accounts:"),
+        "{}",
+        stdout(&out)
+    );
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let out = dit(tmp.path(), &["doctor"]);
+    assert!(out.status.success(), "{}", stdout(&out));
+}
+
 #[test]
 fn serve_without_people_or_init_says_nobody_can_sign_in() {
     let tmp = tempfile::tempdir().unwrap();

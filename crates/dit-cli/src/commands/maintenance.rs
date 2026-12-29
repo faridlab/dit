@@ -56,7 +56,9 @@ pub(crate) fn reindex(mode: Mode) -> Result<ExitCode, DitError> {
 pub(crate) fn doctor() -> Result<ExitCode, DitError> {
     let dit = open()?;
     let mut failed = false;
-    for d in dit.doctor() {
+    // On a team server, its people's file as well (ADR 0037).
+    let team = dit_core::config_dir().map(|dir| dit_core::team::doctor(&dir));
+    for d in dit.doctor().into_iter().chain(team.unwrap_or_default()) {
         let tag = match d.level {
             DiagnosticLevel::Ok => " ok  ",
             DiagnosticLevel::Warn => "WARN ",

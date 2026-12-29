@@ -280,3 +280,49 @@ fn peeking_at_an_invite_does_not_use_it() {
     );
     assert_eq!(invites.take(&token, now).unwrap(), Some(Role::Member));
 }
+
+/// `dit doctor` says when a private file of the team server is open to other
+/// users or closed to this one — either way nobody can sign in — and says
+/// nothing on a machine that is no team server.
+#[cfg(unix)]
+#[test]
+fn doctor_reports_team_files_with_the_wrong_permissions() {
+    use dit_core::DiagnosticLevel;
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let check = || dit_core::team::doctor(tmp.path());
+    assert!(check().is_empty(), "no accounts, nothing to say");
+
+    let team = team_with_dina(tmp.path());
+    Sessions::load(tmp.path())
+        .unwrap()
+        .start("dina", OffsetDateTime::now_utc())
+        .unwrap();
+    drop(team);
+    let fine = check();
+    assert_eq!(fine.len(), 1, "{fine:?}");
+    assert_eq!(fine[0].level, DiagnosticLevel::Ok);
+    assert_eq!(fine[0].code, "team-accounts");
+
+    let mode = |name: &str, mode: u32| {
+        let file = tmp.path().join("team").join(name);
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for bad in [0o644, 0o640, 0o602, 0o200] {
+        mode("accounts.json", bad);
+        if bad == 0o200 && std::fs::read(tmp.path().join("team/accounts.json")).is_ok() {
+            continue; // root reads a file whatever its mode
+        }
+        let found = check();
+        assert_eq!(found.len(), 1, "{bad:o}: {found:?}");
+        assert_eq!(found[0].level, DiagnosticLevel::Error, "{bad:o}");
+        assert!(found[0].message.contains("chmod 600"), "{found:?}");
+        assert!(found[0].message.contains("accounts.json"), "{found:?}");
+    }
+    mode("accounts.json", 0o600);
+    mode("sessions.json", 0o644);
+    let found = check();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].level, DiagnosticLevel::Error);
+    assert!(found[0].message.contains("sessions.json"), "{found:?}");
+}

@@ -329,7 +329,7 @@ attention** for the file or git's own words; `dit doctor` prints them too.
 | "Address in use" | `--init` and the service at the same time, or another program | Stop one of them |
 | "this server only answers at its public address" | The name in the browser is not the one in `--public-url`, or the proxy changes `Host` | Make them the same |
 | "this request did not come from DIT's own page" | `--public-url` has another scheme, name or port than the browser | Make them the same |
-| Nobody can sign in; the journal says `accounts.json can be read by other users` | Its permissions were changed | `chmod 600` on the file it names, then `systemctl restart dit` |
+| Nobody can sign in; `dit doctor` or the journal says `accounts.json can be read by other users`, or that it cannot be read | Its permissions or its owner were changed | `chown dit:dit` and `chmod 600` on the file it names, then `systemctl restart dit` |
 | No certificate | DNS does not point here, or port 80 or 443 is closed | `journalctl -u caddy` |
 | Two issues have the same `#number` | Two clones made an issue at the same time | Use the `ref`, which never changes. From 0.21.0, `dit renumber --duplicates` in one clone repairs the numbers. |
 
