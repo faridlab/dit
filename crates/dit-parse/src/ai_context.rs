@@ -78,7 +78,15 @@ fn invalid(field: AiField, kind: AiProblemKind) -> AiContextRead {
     }
 }
 
-/// The block as a document of its own, and the indentation taken off it.
+/// A comment or a blank line: it says nothing about how a block is laid out.
+fn is_loose(line: &str) -> bool {
+    let text = line.trim_start();
+    text.is_empty() || text.starts_with('#')
+}
+
+/// The block as a document of its own, and the indentation taken off it. A
+/// comment keeps its whole line in there, so that it is written back as typed
+/// and, starting with a space, does not end the list it stands in.
 struct Block {
     indent: String,
     inner: Document,
@@ -92,20 +100,28 @@ impl Block {
             line: line + 1,
             text: lines[line].as_ref().to_owned(),
         };
-        let first = lines
+        // A comment may stand at any indentation, so it does not set the one
+        // of the block.
+        let indent = lines
             .iter()
             .map(AsRef::as_ref)
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or_default();
-        let indent = " ".repeat(first.len() - first.trim_start_matches(' ').len());
+            .find(|line| !is_loose(line))
+            .map_or(2, |first| first.len() - first.trim_start_matches(' ').len());
+        let indent = " ".repeat(indent);
         let mut text = String::from("---\n");
         for (i, line) in lines.iter().map(AsRef::as_ref).enumerate() {
-            match line.strip_prefix(&indent) {
-                // Would end the block here, and what follows be lost.
-                Some(rest) if matches!(rest.trim_end(), "---" | "...") => return Err(bad(i)),
-                Some(rest) => text.push_str(rest),
-                None if line.trim().is_empty() => {}
-                None => return Err(bad(i)),
+            if is_loose(line) {
+                if !line.starts_with(' ') {
+                    text.push(' ');
+                }
+                text.push_str(line);
+            } else {
+                match line.strip_prefix(&indent) {
+                    // Would end the block here, and what follows be lost.
+                    Some(rest) if matches!(rest.trim_end(), "---" | "...") => return Err(bad(i)),
+                    Some(rest) => text.push_str(rest),
+                    None => return Err(bad(i)),
+                }
             }
             text.push('\n');
         }
@@ -152,7 +168,13 @@ impl Block {
     fn lines(&self) -> Vec<String> {
         self.text()
             .lines()
-            .map(|line| format!("{}{line}", self.indent))
+            .map(|line| {
+                if is_loose(line) && line.starts_with(' ') {
+                    line.to_owned()
+                } else {
+                    format!("{}{line}", self.indent)
+                }
+            })
             .collect()
     }
 
@@ -203,9 +225,19 @@ impl Block {
 
 /// The version a block names; `None` when it names none.
 fn written_version(inner: &Document) -> Result<Option<String>, AiProblemKind> {
-    match inner.get(AiField::Version.as_str()) {
-        None | Some(Value::Scalar(None)) => Ok(None),
-        Some(Value::Scalar(Some(version))) => Ok(Some(version).filter(|v| !v.is_empty())),
+    Ok(scalar(inner, AiField::Version)?.filter(|v| !v.is_empty()))
+}
+
+/// The one line of text under a key; `None` when there is none, also when
+/// only comments stand below it.
+fn scalar(inner: &Document, field: AiField) -> Result<Option<String>, AiProblemKind> {
+    let below = inner.entry(field.as_str()).and_then(|raw| raw.get(1..));
+    match inner.get(field.as_str()) {
+        None => Ok(None),
+        Some(Value::Scalar(text)) => Ok(text),
+        Some(_) if below.is_some_and(|b| !b.is_empty() && b.iter().all(|l| is_loose(l))) => {
+            Ok(None)
+        }
         Some(_) => Err(AiProblemKind::NotSingleLine),
     }
 }
@@ -243,17 +275,10 @@ fn draft_in(inner: &Document) -> (AiContextDraft, Vec<AiContextProblem>) {
             problems.push(AiContextProblem::of(field, AiProblemKind::Duplicate));
         }
     }
-    let summary = match inner.get(AiField::Summary.as_str()) {
-        None | Some(Value::Scalar(None)) => String::new(),
-        Some(Value::Scalar(Some(text))) => text,
-        Some(_) => {
-            problems.push(AiContextProblem::of(
-                AiField::Summary,
-                AiProblemKind::NotSingleLine,
-            ));
-            String::new()
-        }
-    };
+    let summary = scalar(inner, AiField::Summary).unwrap_or_else(|kind| {
+        problems.push(AiContextProblem::of(AiField::Summary, kind));
+        None
+    });
     let mut list = |field| {
         items(inner, field).unwrap_or_else(|problem| {
             problems.push(problem);
@@ -261,7 +286,7 @@ fn draft_in(inner: &Document) -> (AiContextDraft, Vec<AiContextProblem>) {
         })
     };
     let draft = AiContextDraft {
-        summary,
+        summary: summary.unwrap_or_default(),
         acceptance: list(AiField::Acceptance),
         out_of_scope: list(AiField::OutOfScope),
         docs: list(AiField::Docs),
@@ -291,7 +316,7 @@ fn items(inner: &Document, field: AiField) -> Result<Vec<String>, AiContextProbl
     let mut indent = None;
     for line in below {
         let text = line.trim_start();
-        if text.trim().is_empty() || text.starts_with('#') {
+        if is_loose(line) {
             continue;
         }
         let depth = line.len() - text.len();
@@ -328,6 +353,11 @@ pub enum AiContextWriteError {
          or fix the file"
     )]
     Unreadable,
+    #[error(
+        "the AI context would not read back as given beside what the stored one holds — remove \
+         the stored one first (`dit issue context clear`), or fix the file"
+    )]
+    NotReadBack,
     #[error(transparent)]
     Frontmatter(#[from] FrontmatterError),
     #[error(transparent)]
@@ -336,7 +366,8 @@ pub enum AiContextWriteError {
 
 /// Write the block: the six keys DIT knows, each only when its value differs,
 /// so everything else in the block stays as typed. `Ok(false)` when the file
-/// already says exactly this.
+/// already says exactly this. What is written is read back first: a result that
+/// does not say `context` is refused.
 pub fn set_ai_context(
     doc: &mut Document,
     context: &AiContext,
@@ -359,8 +390,14 @@ pub fn set_ai_context(
     if block.text() == before {
         return Ok(false);
     }
-    doc.set_block(AI_CONTEXT_KEY, &block.lines())?;
-    doc.set_raw("updated", &serialize_scalar(updated_rfc3339));
+    let mut written = doc.clone();
+    written.set_block(AI_CONTEXT_KEY, &block.lines())?;
+    written.set_raw("updated", &serialize_scalar(updated_rfc3339));
+    match read_ai_context(&Document::parse(&written.to_string())?) {
+        AiContextRead::Present { context: kept, .. } if kept == *context => {}
+        _ => return Err(AiContextWriteError::NotReadBack),
+    }
+    *doc = written;
     Ok(true)
 }
 

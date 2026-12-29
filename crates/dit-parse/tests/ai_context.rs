@@ -237,6 +237,40 @@ fn a_malformed_block_is_its_problems_and_the_issue_still_parses() {
     }
 }
 
+#[test]
+fn a_comment_may_stand_at_any_indentation() {
+    for block in [
+        "ai_context:\n    # note first\n  version: 1\n  summary: fine",
+        "ai_context:\n # note first\n  version: 1\n  summary: fine",
+        "ai_context:\n  version: 1\n # shallow\n  summary: fine\n      # deep",
+        "ai_context:\n  version: 1\n  summary: fine\n  acceptance:\n  # as the keys\n    - a\n \
+         # shallow\n    - b\n  # last\n  docs:\n  # none yet",
+    ] {
+        let file = with_block(block);
+        let (context, unknown) = present(&file);
+        assert_eq!(context.summary(), "fine", "{block}");
+        assert!(unknown.is_empty());
+        if block.contains("- b") {
+            assert_eq!(context.acceptance(), ["a", "b"]);
+        }
+
+        let mut draft = context.to_draft();
+        assert_eq!(set(&file, draft.clone()), (false, file.clone()));
+        draft.summary = "Better".into();
+        assert_eq!(
+            set(&file, draft).1,
+            later(&file).replace("summary: fine", "summary: Better"),
+            "every comment stays as typed"
+        );
+    }
+    let AiContextRead::Invalid { problems } = read(&with_block(
+        "ai_context:\n  version: 1\n  summary:\n  # later",
+    )) else {
+        panic!("a summary of comments only read as valid");
+    };
+    assert_eq!(problems[0].to_string(), "summary: missing");
+}
+
 /// Every nested frontmatter value has this limit in every release: a blank
 /// line ends it, so what follows is not frontmatter. Pinned because the guide
 /// tells authors so.
@@ -360,6 +394,20 @@ fn an_invalid_block_that_parses_can_be_set_and_keeps_what_dit_does_not_know() {
     assert_eq!(context.to_draft(), english());
     assert_eq!(unknown, ["note"]);
     assert!(file.contains("  note: \"keep: me\"\n"), "{file}");
+}
+
+#[test]
+fn a_set_block_reads_back_whatever_stood_there_before() {
+    for block in [
+        "ai_context:\n  summary: a\n  summary: b\n      # deeper",
+        "ai_context:\n  summary: a\n  version: 1\n  version: 1\n      # deeper\n  note: x",
+        "ai_context:\n  acceptance:\n    - a\n   # under\n  acceptance: [b]\n  # last",
+        "ai_context:\n  note:\n  summary: [a]\n # shallow\n  docs:\n      # deep\n  code: x",
+    ] {
+        let (changed, file) = set(&with_block(block), english());
+        assert!(changed);
+        assert_eq!(present(&file).0.to_draft(), english(), "{file}");
+    }
 }
 
 #[test]
