@@ -83,8 +83,8 @@ collision in a retry goes to step 5 like any other.
 | Where | Text |
 | --- | --- |
 | `SyncState::label` | `held` |
-| `SyncState::detail`, branch on the forge | ``{n} change(s) made on this server wait on the forge as branch `{branch}`. They and the forge changed the same lines in: {paths}. A developer merges that branch into main from their own clone; this server then catches up by itself.`` |
-| `SyncState::detail`, branch not on the forge | ``{n} change(s) made on this server could not be combined with the forge (the same lines changed in: {paths}) and could not be sent there as branch `{branch}`: {reason}. They are safe on this server and saving still works; the server tries again at every sync.`` |
+| `SyncState::detail`, branch on the forge | {n} change(s) made on this server wait on the forge as branch {branch}. The same lines changed here and on the forge in: {paths}. A developer merges that branch into main from their own clone; this server then catches up by itself. |
+| `SyncState::detail`, branch not on the forge | {n} change(s) made on this server could not be combined with the forge (the same lines changed in: {paths}) and could not be sent there as branch {branch}: {reason}. Nothing is lost and saving still works; the server tries again at every sync. |
 | `ConflictInfo::detail` when held | `changed here and on the remote; this clone keeps its own version until the held branch is merged` |
 | Settings → Workspaces (`ATTENTION_WORDS`) | `held`: `changes made here wait for a developer to combine them with the forge` |
 | Settings → Workspaces, under a held workspace | The `detail` sentence as visible text (today it is only a tooltip) |

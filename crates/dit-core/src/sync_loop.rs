@@ -112,7 +112,7 @@ fn held_detail(held: &HeldCommits) -> String {
     };
     let Some(error) = held.push_error.as_deref() else {
         return format!(
-            "{changes} made on this server {wait} on the forge as branch `{branch}`. The same \
+            "{changes} made on this server {wait} on the forge as branch {branch}. The same \
              lines changed here and on the forge in: {paths}. A developer merges that branch into \
              main from their own clone; this server then catches up by itself."
         );
@@ -120,7 +120,7 @@ fn held_detail(held: &HeldCommits) -> String {
     let (reason, git) = error.split_once('\n').unwrap_or((error, ""));
     format!(
         "{changes} made on this server could not be combined with the forge (the same lines \
-         changed in: {paths}) and could not be sent there as branch `{branch}`: {reason}. Nothing \
+         changed in: {paths}) and could not be sent there as branch {branch}: {reason}. Nothing \
          is lost and saving still works; the server tries again at every sync.\n{git}"
     )
     .trim_end()
