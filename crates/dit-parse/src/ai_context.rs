@@ -156,9 +156,7 @@ impl Block {
     /// Write the known keys whose value differs, in the order of the schema.
     fn set(&mut self, context: &AiContext) -> Result<(), FrontmatterError> {
         for field in KEYS {
-            if self.inner.entries_of(field.as_str()).len() > 1 {
-                self.inner.remove(field.as_str());
-            }
+            self.inner.remove_but_comments(field.as_str(), 1);
         }
         let draft = context.to_draft();
         // Written bare: `serialize_scalar` would quote the number.
@@ -170,6 +168,9 @@ impl Block {
         ] {
             let key = field.as_str();
             if self.inner.get_str(key).flatten().as_ref() != Some(value) {
+                if self.inner.entry(key).is_some_and(|raw| raw.len() > 1) {
+                    self.inner.remove_but_comments(key, 0);
+                }
                 self.inner.set_raw(key, written);
             }
         }
@@ -179,10 +180,12 @@ impl Block {
                 continue;
             }
             if list.is_empty() {
-                self.inner.remove(key);
+                self.inner.remove_but_comments(key, 0);
                 continue;
             }
-            self.inner.set_block(key, &item_lines(list))?;
+            let old = self.inner.entry(key).and_then(|raw| raw.get(1..));
+            let lines = relisted(old.unwrap_or_default(), list);
+            self.inner.set_block(key, &lines)?;
         }
         Ok(())
     }
@@ -197,6 +200,21 @@ impl Block {
                 } else {
                     format!("{}{line}", self.indent)
                 }
+            })
+            .collect()
+    }
+
+    /// Every comment in the block, in order, without the text before it.
+    fn comments(&self) -> Vec<String> {
+        self.text()
+            .lines()
+            .filter_map(|line| {
+                let text = line.trim();
+                if text.starts_with('#') {
+                    return Some(text.to_owned());
+                }
+                let text = item_text(line).map_or(text, |(_, text)| text);
+                split_trailing_comment(text).map(|(_, comment)| comment.trim().to_owned())
             })
             .collect()
     }
@@ -281,6 +299,104 @@ fn item_lines(items: &[String]) -> Vec<String> {
     items.iter().map(line).collect()
 }
 
+/// The lines below the key of a list that holds `items` from now on. An item
+/// that was there keeps its line. A comment line moves with the item below it;
+/// when that item is gone, it stays below the one that stood above it, and a
+/// comment below the last item stays last.
+fn relisted(old: &[String], items: &[String]) -> Vec<String> {
+    struct Old<'a> {
+        line: &'a String,
+        value: String,
+        above: Vec<&'a String>,
+        below: Vec<&'a String>,
+        stays: bool,
+    }
+    let mut depth = None;
+    let mut olds: Vec<Old<'_>> = Vec::new();
+    let mut loose = Vec::new();
+    for line in old {
+        if is_loose(line) {
+            loose.push(line);
+            continue;
+        }
+        match item_text(line) {
+            Some((at, text)) if *depth.get_or_insert(at) == at => olds.push(Old {
+                line,
+                value: item_value(text),
+                above: std::mem::take(&mut loose),
+                below: Vec::new(),
+                stays: false,
+            }),
+            // No item: what a broken list holds is replaced.
+            _ => {}
+        }
+    }
+    let taken: Vec<Option<usize>> = items
+        .iter()
+        .map(|item| {
+            let at = olds.iter().position(|o| !o.stays && o.value == *item)?;
+            olds[at].stays = true;
+            Some(at)
+        })
+        .collect();
+
+    let mut lines = Vec::new();
+    let mut last = None;
+    for at in 0..olds.len() {
+        if olds[at].stays {
+            last = Some(at);
+            continue;
+        }
+        let orphans = std::mem::take(&mut olds[at].above);
+        match last {
+            Some(kept) => olds[kept].below.extend(orphans),
+            None => lines.extend(orphans.into_iter().cloned()),
+        }
+    }
+    let indent = " ".repeat(depth.unwrap_or(2));
+    for (item, at) in items.iter().zip(taken) {
+        match at {
+            Some(at) => {
+                let old = &olds[at];
+                let all = old.above.iter().copied().chain([old.line]);
+                lines.extend(all.chain(old.below.iter().copied()).cloned());
+            }
+            None => lines.push(format!("{indent}- {}", serialize_scalar(item))),
+        }
+    }
+    lines.extend(loose.into_iter().cloned());
+    lines
+}
+
+/// How deep a list item stands and what follows its dash, a comment included;
+/// `None` for any other line.
+fn item_text(line: &str) -> Option<(usize, &str)> {
+    let text = line.trim_start();
+    let rest = text
+        .strip_prefix('-')
+        .filter(|rest| rest.is_empty() || rest.starts_with(' '))?;
+    Some((line.len() - text.len(), rest.trim_start()))
+}
+
+/// The value of an item, from what follows its dash.
+fn item_value(text: &str) -> String {
+    unquote(split_trailing_comment(text).map_or(text, |(value, _)| value))
+}
+
+/// The comments of `before` that `after` holds no more, in order.
+fn dropped(before: Vec<String>, mut after: Vec<String>) -> Vec<String> {
+    before
+        .into_iter()
+        .filter(|comment| match after.iter().position(|c| c == comment) {
+            Some(at) => {
+                after.swap_remove(at);
+                false
+            }
+            None => true,
+        })
+        .collect()
+}
+
 fn unknown_keys(inner: &Document) -> Vec<String> {
     inner
         .keys()
@@ -336,23 +452,13 @@ fn items(inner: &Document, field: AiField) -> Result<Vec<String>, AiContextProbl
         };
     }
     let mut items: Vec<String> = Vec::new();
-    let mut indent = None;
+    let mut depth = None;
     for line in below {
-        let text = line.trim_start();
         if is_loose(line) {
             continue;
         }
-        let depth = line.len() - text.len();
-        let item = text
-            .strip_prefix('-')
-            .filter(|rest| rest.is_empty() || rest.starts_with(' '));
-        match item {
-            Some(rest) if *indent.get_or_insert(depth) == depth => {
-                let rest = rest.trim_start();
-                items.push(unquote(
-                    split_trailing_comment(rest).map_or(rest, |(value, _)| value),
-                ));
-            }
+        match item_text(line) {
+            Some((at, text)) if *depth.get_or_insert(at) == at => items.push(item_value(text)),
             _ if items.is_empty() => return Err(not_a_list()),
             _ => {
                 return Err(AiContextProblem {
@@ -387,15 +493,25 @@ pub enum AiContextWriteError {
     Time(#[from] TimeError),
 }
 
+/// What [`set_ai_context`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AiContextChange {
+    /// `false` when the file already said exactly this.
+    pub changed: bool,
+    /// The comments that are in the block no more: those on the line of a
+    /// value that was removed or reworded.
+    pub dropped_comments: Vec<String>,
+}
+
 /// Write the block: the six keys DIT knows, each only when its value differs,
-/// so everything else in the block stays as typed. `Ok(false)` when the file
-/// already says exactly this. What is written is read back first: a result that
+/// so everything else in the block stays as typed. In a list that changes, the
+/// lines of the items that stay do too, and so does every comment line. What is written is read back first: a result that
 /// does not say `context` is refused.
 pub fn set_ai_context(
     doc: &mut Document,
     context: &AiContext,
     updated_rfc3339: &str,
-) -> Result<bool, AiContextWriteError> {
+) -> Result<AiContextChange, AiContextWriteError> {
     parse_rfc3339(updated_rfc3339)?;
     let mut block = match (read_ai_context(doc), doc.get(AI_CONTEXT_KEY)) {
         (AiContextRead::Absent, _) => Block::parse(&["  version: 1"])?,
@@ -408,10 +524,10 @@ pub fn set_ai_context(
         }
         _ => return Err(AiContextWriteError::Unreadable),
     };
-    let before = block.text();
+    let (before, comments) = (block.text(), block.comments());
     block.set(context)?;
     if block.text() == before {
-        return Ok(false);
+        return Ok(AiContextChange::default());
     }
     let mut written = doc.clone();
     written.set_block(AI_CONTEXT_KEY, &block.lines())?;
@@ -421,7 +537,10 @@ pub fn set_ai_context(
         _ => return Err(AiContextWriteError::NotReadBack),
     }
     *doc = written;
-    Ok(true)
+    Ok(AiContextChange {
+        changed: true,
+        dropped_comments: dropped(comments, block.comments()),
+    })
 }
 
 /// Remove the block. `Ok(false)` when there is none.

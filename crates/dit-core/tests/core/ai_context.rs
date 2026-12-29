@@ -149,7 +149,8 @@ fn a_block_written_by_hand_is_read_and_one_of_another_version_is_not_replaced() 
     commit_outside_dit(tmp.path(), &file, Some(&with(block)));
     dit.catch_up().unwrap();
     let mut tx = dit.transaction("farid").unwrap();
-    for refused in [tx.set_ai_context(&id, brief()), tx.clear_ai_context(&id)] {
+    let set = tx.set_ai_context(&id, brief()).map(drop);
+    for refused in [set, tx.clear_ai_context(&id).map(drop)] {
         let said = refused.unwrap_err().to_string();
         assert!(said.contains("version 2"), "{said}");
     }

@@ -102,7 +102,7 @@ pub use dit_model::{
     Selector, SpecField, SpecOperation, SpecParam, SpecServer, StepTarget,
 };
 pub use dit_model::{FlowGroup, FlowPhase, FlowShape, PHASE_LABEL_PREFIX};
-pub use dit_parse::{ai_context_text, parse_ai_context_text, AiContextTextError};
+pub use dit_parse::{ai_context_text, parse_ai_context_text, AiContextChange, AiContextTextError};
 pub use dit_parse::{ImportReport, ImportedScenario};
 pub use dit_vcs::{HeldCommits, OnConflict, SyncOptions, SyncReport};
 pub use doc_templates::{DocTemplate, DOC_TEMPLATE_DIR};

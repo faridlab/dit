@@ -216,7 +216,8 @@ impl Document {
     }
 
     /// Set (or insert) a key whose value is the block `lines` below it, each
-    /// starting with a space; anything else would not parse and is refused.
+    /// starting with a space or a dash; anything else would not parse and is
+    /// refused.
     /// The key keeps its place. A comment on its line moves to its own line
     /// above: the reader takes a block only below a bare `key:`.
     pub fn set_block(&mut self, key: &str, lines: &[String]) -> Result<(), FrontmatterError> {
@@ -229,7 +230,7 @@ impl Document {
         }
         if let Some(i) = lines
             .iter()
-            .position(|l| !l.starts_with(' ') || l.contains('\n'))
+            .position(|l| !l.starts_with([' ', '-']) || l.contains('\n'))
         {
             return Err(bad(i + 1, &lines[i]));
         }
@@ -288,6 +289,28 @@ impl Document {
     pub fn remove(&mut self, key: &str) {
         self.entries
             .retain(|e| !matches!(e, Entry::Pair { key: k, .. } if k == key));
+    }
+
+    /// Remove every entry of a key but the first `keep`. The comment lines
+    /// inside them stay where they are.
+    pub(crate) fn remove_but_comments(&mut self, key: &str, keep: usize) {
+        let mut seen = 0;
+        let mut entries = Vec::with_capacity(self.entries.len());
+        for entry in std::mem::take(&mut self.entries) {
+            match entry {
+                Entry::Pair { key: k, raw } if k == key => {
+                    seen += 1;
+                    if seen <= keep {
+                        entries.push(Entry::Pair { key: k, raw });
+                    } else {
+                        let comments = raw.into_iter().filter(|l| l.trim_start().starts_with('#'));
+                        entries.extend(comments.map(Entry::Loose));
+                    }
+                }
+                other => entries.push(other),
+            }
+        }
+        self.entries = entries;
     }
 
     /// True when both documents carry the same parsed value for `key`.

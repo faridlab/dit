@@ -4,8 +4,8 @@
 use std::process::ExitCode;
 
 use dit_core::{
-    ai_context_text, one_line, parse_ai_context_text, AiContextRead, Dit, DitError, IssueId,
-    Pointer, Transaction,
+    ai_context_text, one_line, parse_ai_context_text, AiContextChange, AiContextRead, Dit,
+    DitError, IssueId, Pointer, Transaction,
 };
 
 use super::{me_for, open, read_body_file, resolve};
@@ -24,7 +24,10 @@ pub(crate) fn context(cmd: IssueContextCmd, me: Option<&str>) -> Result<ExitCode
         }
         IssueContextCmd::Clear { reference } => {
             write(&reference, me, "ai context removed", |tx, id| {
-                tx.clear_ai_context(id)
+                Ok(AiContextChange {
+                    changed: tx.clear_ai_context(id)?,
+                    ..AiContextChange::default()
+                })
             })
         }
         IssueContextCmd::Check { lane } => check(&open()?, &lane),
@@ -35,16 +38,23 @@ fn write(
     reference: &str,
     me: Option<&str>,
     what: &str,
-    stage: impl FnOnce(&mut Transaction<'_>, &IssueId) -> Result<bool, DitError>,
+    stage: impl FnOnce(&mut Transaction<'_>, &IssueId) -> Result<AiContextChange, DitError>,
 ) -> Result<ExitCode, DitError> {
     let mut dit = open()?;
     let id = resolve(&dit, reference)?;
     let short = id.short_ref();
     let me = me_for(&dit, me);
     let mut tx = dit.transaction(&me)?;
-    if stage(&mut tx, &id)? {
+    let change = stage(&mut tx, &id)?;
+    if change.changed {
         tx.commit(&format!("update {short}: {what}"))?;
         println!("updated {short}: {what}");
+        for comment in &change.dropped_comments {
+            eprintln!(
+                "dit: a comment was not kept, the text it stood on is gone: {}",
+                one_line(comment)
+            );
+        }
     } else {
         println!("unchanged {short}");
     }

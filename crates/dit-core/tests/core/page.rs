@@ -1419,7 +1419,7 @@ fn brief(summary: &str) -> dit_core::AiContextDraft {
 
 fn set_brief(dit: &mut Dit, id: &IssueId, draft: dit_core::AiContextDraft) {
     let mut tx = dit.transaction("farid").unwrap();
-    assert!(tx.set_ai_context(id, draft).unwrap());
+    assert!(tx.set_ai_context(id, draft).unwrap().changed);
     tx.commit("ai context").unwrap();
 }
 

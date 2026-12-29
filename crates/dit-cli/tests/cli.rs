@@ -2504,6 +2504,43 @@ fn an_ai_context_is_set_shown_and_cleared_from_the_command_line() {
 }
 
 #[test]
+fn a_comment_that_goes_with_a_reworded_item_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    issue_with_a_comment(path);
+    let set = ["issue", "context", "set", "#1", "--file", "-"];
+    assert!(dit_reading(path, &set, BRIEF).status.success());
+    let (_, file) = git_in(path, &["grep", "-l", "-e", "^number: 1$", "--", "issues"]);
+    let file = path.join(file);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let commented = text.replace(
+        "    - Draf terakhir kembali.\n",
+        "    # agreed with legal\n    - Draf terakhir kembali. # Budi \u{1b}[31masked\n",
+    );
+    assert_ne!(commented, text);
+    std::fs::write(&file, commented).unwrap();
+    git_in(path, &["commit", "-qam", "by hand"]);
+
+    let more = BRIEF.replace("out_of_scope:", "  - Ketiga\nout_of_scope:");
+    let kept = dit_reading(path, &set, &more);
+    assert!(stdout(&kept).starts_with("updated "), "{}", stdout(&kept));
+    assert_eq!(stderr(&kept), "");
+
+    let reworded = dit_reading(path, &set, &more.replace("terakhir", "terbaru"));
+    assert!(reworded.status.success());
+    let said = stderr(&reworded);
+    assert!(
+        said.contains("not kept") && said.contains("# Budi  [31masked"),
+        "{said:?}"
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("    # agreed with legal\n    - Draf terbaru kembali.\n"),
+        "{text}"
+    );
+}
+
+#[test]
 fn an_ai_context_that_breaks_a_rule_is_refused_naming_the_field() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path();

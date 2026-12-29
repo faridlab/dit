@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use dit_model::{AiContext, AiContextDraft, AiContextRead, DocPath, IssueId, DOC_ROOTS};
+use dit_parse::AiContextChange;
 use dit_store::StoreError;
 
 use crate::page::{code_pointer, root_states, Locator, Pointer, Unreachable};
@@ -98,13 +99,14 @@ impl Dit {
 
 impl Transaction<'_> {
     /// Stage the issue's AI context, all of it. A draft that breaks a rule of
-    /// the schema, or whose summary repeats the title, is refused. `false`
-    /// when the issue already says exactly this.
+    /// the schema, or whose summary repeats the title, is refused. Answers
+    /// whether the issue changes, and which comments in its file go with what
+    /// they stood on.
     pub fn set_ai_context(
         &mut self,
         id: &IssueId,
         draft: AiContextDraft,
-    ) -> Result<bool, DitError> {
+    ) -> Result<AiContextChange, DitError> {
         let context = AiContext::new(draft).map_err(|problems| {
             let all: Vec<String> = problems.iter().map(ToString::to_string).collect();
             DitError::Refuse(format!("the AI context was not saved — {}", all.join("; ")))
@@ -130,7 +132,7 @@ impl Transaction<'_> {
 }
 
 /// A stored block nobody may overwrite is a refusal, not a broken store.
-fn answered(result: Result<bool, StoreError>) -> Result<bool, DitError> {
+fn answered<T>(result: Result<T, StoreError>) -> Result<T, DitError> {
     result.map_err(|e| match e {
         StoreError::AiContext(why) => DitError::Refuse(why.to_string()),
         other => other.into(),

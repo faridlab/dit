@@ -6,7 +6,8 @@
 use dit_model::{AiContext, AiContextDraft, AiContextRead};
 use dit_parse::{
     ai_context_entry, ai_context_text, clear_ai_context, parse_ai_context_text, parse_issue,
-    read_ai_context, read_ai_context_entry, set_ai_context, AiContextWriteError, Document,
+    read_ai_context, read_ai_context_entry, set_ai_context, AiContextChange, AiContextWriteError,
+    Document,
 };
 
 const LEGACY: &str = include_str!("fixtures/ai_context/legacy.md");
@@ -14,6 +15,7 @@ const ENGLISH: &str = include_str!("fixtures/ai_context/english.md");
 const INDONESIAN: &str = include_str!("fixtures/ai_context/indonesian.md");
 const UNICODE: &str = include_str!("fixtures/ai_context/unicode.md");
 const UNKNOWN_KEYS: &str = include_str!("fixtures/ai_context/unknown-keys.md");
+const COMMENTED: &str = include_str!("fixtures/ai_context/commented-lists.md");
 const UNKNOWN_VERSION: &str = include_str!("fixtures/ai_context/unknown-version.md");
 
 /// Read a file's block, and check on the way what holds for every file: the
@@ -329,9 +331,14 @@ fn checked(draft: AiContextDraft) -> AiContext {
 
 /// Set a block on a file: whether it changed, and the file after.
 fn set(file: &str, draft: AiContextDraft) -> (bool, String) {
+    let (change, file) = change(file, draft);
+    (change.changed, file)
+}
+
+fn change(file: &str, draft: AiContextDraft) -> (AiContextChange, String) {
     let mut doc = Document::parse(file).unwrap();
-    let changed = set_ai_context(&mut doc, &checked(draft), LATER).unwrap();
-    (changed, doc.to_string())
+    let change = set_ai_context(&mut doc, &checked(draft), LATER).unwrap();
+    (change, doc.to_string())
 }
 
 fn later(file: &str) -> String {
@@ -373,7 +380,7 @@ fn a_new_block_is_written_in_canonical_form() {
 
 #[test]
 fn setting_the_same_block_changes_nothing_and_leaves_updated_alone() {
-    for file in [ENGLISH, INDONESIAN, UNICODE, UNKNOWN_KEYS] {
+    for file in [ENGLISH, INDONESIAN, UNICODE, UNKNOWN_KEYS, COMMENTED] {
         let draft = present(file).0.to_draft();
         assert_eq!(set(file, draft), (false, file.to_owned()));
     }
@@ -420,6 +427,132 @@ fn unknown_keys_comments_and_hand_written_lists_survive_a_set() {
         ),
         "{file}"
     );
+}
+
+/// Set only `acceptance` on the commented file: the lines of the list after,
+/// and the comments that were dropped.
+fn relist(items: &[&str]) -> (Vec<String>, Vec<String>) {
+    let mut draft = present(COMMENTED).0.to_draft();
+    draft.acceptance = texts(items);
+    let (change, file) = change(COMMENTED, draft.clone());
+    assert_eq!(present(&file).0.to_draft(), draft, "{file}");
+    let (head, rest) = file
+        .split_once("  summary: Drafts are restored.\n")
+        .unwrap();
+    let (list, tail) = rest.split_once("  out_of_scope:").unwrap();
+    let (head_before, rest) = COMMENTED
+        .split_once("  summary: Drafts are restored.\n")
+        .unwrap();
+    assert_eq!(head, head_before);
+    assert_eq!(tail, later(rest.split_once("  out_of_scope:").unwrap().1));
+    let list = list.lines().map(|l| l.trim_start().to_owned()).collect();
+    (list, change.dropped_comments)
+}
+
+#[test]
+fn changing_a_list_keeps_the_lines_and_comments_of_every_item_that_stays() {
+    let none: [&str; 0] = [];
+    let (list, dropped) = relist(&["one", "two and a half", "new: item", "three", "last"]);
+    assert_eq!(
+        list,
+        [
+            "acceptance:",
+            "# agreed with legal, do not reword",
+            "- 'one' # from the contract",
+            "- two and a half # Budi asked",
+            "- \"new: item\"",
+            "# the hard one",
+            "- three",
+            "- last",
+            "# more to come",
+        ]
+    );
+    assert_eq!(dropped, none);
+
+    // A comment moves with the item below it.
+    let (list, dropped) = relist(&["three", "two and a half", "one"]);
+    assert_eq!(
+        list,
+        [
+            "acceptance:",
+            "# the hard one",
+            "- three",
+            "- two and a half # Budi asked",
+            "# agreed with legal, do not reword",
+            "- 'one' # from the contract",
+            "# more to come",
+        ]
+    );
+    assert_eq!(dropped, none);
+}
+
+#[test]
+fn a_comment_whose_item_is_gone_keeps_its_place_or_is_named() {
+    // Reworded and removed: the comment lines stay, those on the items go.
+    let (list, dropped) = relist(&["One", "two and a half", "four"]);
+    assert_eq!(
+        list,
+        [
+            "acceptance:",
+            "# agreed with legal, do not reword",
+            "- One",
+            "- two and a half # Budi asked",
+            "# the hard one",
+            "- four",
+            "# more to come",
+        ]
+    );
+    assert_eq!(dropped, ["# from the contract"]);
+
+    // The key goes with its last item, the comment lines do not.
+    let (list, dropped) = relist(&[]);
+    assert_eq!(
+        list,
+        [
+            "# agreed with legal, do not reword",
+            "# the hard one",
+            "# more to come",
+        ]
+    );
+    assert_eq!(dropped, ["# from the contract", "# Budi asked"]);
+}
+
+#[test]
+fn a_flow_list_and_a_list_as_deep_as_its_key_keep_their_comments() {
+    let mut draft = present(COMMENTED).0.to_draft();
+    draft.out_of_scope.push("Other devices".into());
+    draft.docs = texts(&["docs/a.md", "docs/c.md"]);
+    let (change, file) = change(COMMENTED, draft.clone());
+    assert_eq!(present(&file).0.to_draft(), draft);
+    assert!(
+        file.contains(
+            "  # for now\n  out_of_scope:\n    - Submitted invoices\n    - Other devices\n  \
+             docs:\n  # as the keys\n  - docs/a.md\n  - docs/c.md\n  # about the code below\n"
+        ),
+        "{file}"
+    );
+    assert_eq!(change.dropped_comments, ["# the old page"]);
+}
+
+#[test]
+fn comments_in_a_broken_block_are_kept_or_named_too() {
+    let file = with_block(
+        "ai_context:\n  summary: a # first\n  summary: b # second\n  acceptance:\n    \
+         - x # on x\n    # below x\n      goes on\n  acceptance:\n    # twice\n    - y\n  \
+         version:\n    # which one?\n  docs: one # not a list",
+    );
+    let (change, after) = change(&file, english());
+    assert_eq!(present(&after).0.to_draft(), english());
+    for kept in [
+        "# first",
+        "# below x",
+        "# twice",
+        "# which one?",
+        "# not a list",
+    ] {
+        assert!(after.contains(kept), "{kept} is gone from:\n{after}");
+    }
+    assert_eq!(change.dropped_comments, ["# second", "# on x"]);
 }
 
 #[test]

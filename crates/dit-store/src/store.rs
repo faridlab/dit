@@ -16,7 +16,7 @@ use dit_model::{
     format_rfc3339, AiContext, Comment, DocPath, FieldPatch, Issue, IssueDraft, IssueId, Release,
     ReleasePatch, ISSUE_BODY_FILE, LEGACY_ISSUE_BODY_FILE, RELEASE_FILE,
 };
-use dit_parse::Document;
+use dit_parse::{AiContextChange, Document};
 use time::OffsetDateTime;
 
 use crate::atomic;
@@ -530,32 +530,42 @@ impl Transaction {
     }
 
     /// Write the issue's AI context, leaving every other byte of the file
-    /// alone. `Ok(false)` when the file already says this; nothing is staged.
+    /// alone. Nothing is staged when the file already says this.
     pub fn set_ai_context(
         &mut self,
         id: &IssueId,
         context: &AiContext,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<AiContextChange, StoreError> {
         self.edit_ai_context(id, |doc, now| dit_parse::set_ai_context(doc, context, now))
     }
 
     /// Remove it. `Ok(false)` when the issue has none.
     pub fn clear_ai_context(&mut self, id: &IssueId) -> Result<bool, StoreError> {
-        self.edit_ai_context(id, dit_parse::clear_ai_context)
+        let cleared = self.edit_ai_context(id, |doc, now| {
+            let changed = dit_parse::clear_ai_context(doc, now)?;
+            Ok(AiContextChange {
+                changed,
+                ..AiContextChange::default()
+            })
+        })?;
+        Ok(cleared.changed)
     }
 
     fn edit_ai_context(
         &mut self,
         id: &IssueId,
-        edit: impl FnOnce(&mut Document, &str) -> Result<bool, dit_parse::AiContextWriteError>,
-    ) -> Result<bool, StoreError> {
+        edit: impl FnOnce(
+            &mut Document,
+            &str,
+        ) -> Result<AiContextChange, dit_parse::AiContextWriteError>,
+    ) -> Result<AiContextChange, StoreError> {
         let path = self.issue_body(id)?;
         let mut doc = Document::parse(&self.current_bytes(&path)?)?;
-        let changed = edit(&mut doc, &format_rfc3339(self.now))?;
-        if changed {
+        let change = edit(&mut doc, &format_rfc3339(self.now))?;
+        if change.changed {
             self.push_staged(path, StagedWrite::Write(doc.to_string()));
         }
-        Ok(changed)
+        Ok(change)
     }
 
     /// Patch a release plan (status, target date) surgically. The file must

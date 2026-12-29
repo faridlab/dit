@@ -1769,7 +1769,7 @@ async fn an_ai_context_survives_every_write_the_browser_makes() {
             acceptance: vec!["It ships".into()],
             ..Default::default()
         };
-        assert!(tx.set_ai_context(&id, draft).unwrap());
+        assert!(tx.set_ai_context(&id, draft).unwrap().changed);
         tx.commit("ai context").unwrap();
         dit.get(id.as_str()).unwrap().unwrap().issue.ai_context
     };
