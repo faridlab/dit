@@ -733,7 +733,7 @@ impl Pointer {
     }
 
     /// The place, and why it cannot be reached when it cannot.
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         match self.unreachable {
             Some(why) => format!("{} ({})", self.locator.text(), why.as_str()),
             None => self.locator.text(),

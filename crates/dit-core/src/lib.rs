@@ -77,6 +77,7 @@ pub use agent::{
     AgentDocOptions, AgentDocReport, CodeRepoPointer, AGENT_DOC_PATH, AGENT_TOPICS,
     PERSONAL_AGENT_FILE,
 };
+pub use ai_context::{AiContextReport, BriefedIssue};
 pub use arrivals::{
     Arrivals, ArrivedChange, ArrivedComment, ArrivedDoc, ArrivedStaleDigest, WaitFor, WaitOptions,
     WaitOutcome, WaitTick, ARRIVALS_LIST_LIMIT,

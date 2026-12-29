@@ -226,3 +226,82 @@ fn an_ai_context_changes_no_readiness() {
     assert!(plain.contains("Refuse"), "the set holds a refused claim");
     assert_eq!(plain, briefed);
 }
+
+#[test]
+fn a_lane_s_open_issues_are_listed_with_what_their_ai_context_holds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    drop(workspace(path));
+    for (file, text) in [
+        (
+            ".dit/config.yaml",
+            "schema_version: 1\nlayout: root\nnumbering: local\ncode:\n  \
+             - { id: web, include: [\"src/**\"] }\n",
+        ),
+        ("docs/here.md", "Text.\n"),
+    ] {
+        std::fs::create_dir_all(path.join(file).parent().unwrap()).unwrap();
+        commit_outside_dit(path, file, Some(text));
+    }
+    write_issues(path, 7, |n| match n {
+        1 => "lane: backend\nai_context:\n  version: 1\n  summary: Done\n  docs:\n    \
+              - docs/here.md\n    - docs/gone.md\n  code:\n    - web:src/**\n    - x:y\n"
+            .to_owned(),
+        2 => "lane: backend\n".to_owned(),
+        3 => "lane: backend\nai_context: nonsense\n".to_owned(),
+        // Another lane, no lane, finished, given up.
+        4 => "lane: frontend\n".to_owned(),
+        _ => String::new(),
+    });
+    for (n, status) in [(6, "done"), (7, "cancelled")] {
+        let file = file_holding(path, &format!("title: Issue {n}"));
+        let text = std::fs::read_to_string(path.join(&file)).unwrap();
+        let text = text.replace(
+            "status: todo\n",
+            &format!("status: {status}\nlane: backend\n"),
+        );
+        commit_outside_dit(path, &file, Some(&text));
+    }
+    let mut dit = Dit::open(path).unwrap();
+    dit.catch_up().unwrap();
+    let ready = |dit: &Dit| format!("{:?}", dit.ready(Some("backend"), None).unwrap());
+    let before = ready(&dit);
+
+    let report = dit.ai_context_check("backend").unwrap();
+    let states: Vec<(Option<u32>, &str)> = report
+        .issues
+        .iter()
+        .map(|i| (i.number, i.read.state()))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (Some(1), "present"),
+            (Some(2), "absent"),
+            (Some(3), "invalid")
+        ]
+    );
+    let gone: Vec<String> = report.issues[0]
+        .unreachable
+        .iter()
+        .map(dit_core::Pointer::text)
+        .collect();
+    assert_eq!(
+        gone,
+        [
+            "docs/gone.md (missing)",
+            "web:src/** (not_indexed)",
+            "x:y (not_registered)"
+        ]
+    );
+    assert_eq!(report.unreadable_issues, 0);
+    assert_eq!(ready(&dit), before, "a report gates nothing");
+    assert!(dit.ai_context_check("ghost").unwrap().issues.is_empty());
+
+    // An issue nobody can read may be in any lane.
+    let file = file_holding(path, "title: Issue 5");
+    commit_outside_dit(path, &file, Some(crate::BROKEN));
+    dit.catch_up().unwrap();
+    let report = dit.ai_context_check("backend").unwrap();
+    assert_eq!(report.unreadable_issues, 1);
+}
