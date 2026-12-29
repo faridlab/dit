@@ -6,6 +6,12 @@ default: check
 # Everything CI enforces.
 check: fmt clippy test arch invariants wasm
 
+# Not part of `check`: it is a second full build. Run it before a release and after changes to
+# files, processes or paths.
+# Clippy and all Rust tests on Linux, in a container (needs Docker).
+check-linux:
+    scripts/check-linux.sh
+
 fmt:
     cargo fmt --all -- --check
 

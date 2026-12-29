@@ -55,6 +55,7 @@ For UI work, `npm run dev --prefix apps/web` serves the app with hot reload and 
 | --- | --- | --- |
 | `just check` | fmt, clippy (warnings are errors), all Rust tests, dependency direction, invariants, wasm32 purity | yes |
 | `just web-test` | The web app's tests (vitest) | yes |
+| `just check-linux` | Clippy and all Rust tests on Linux, in a container (needs Docker) | no |
 | `just deny` | Licences and advisories of Rust dependencies | yes |
 | `just web-license` | Licences of JavaScript dependencies | yes |
 | `just web-size` | The size of the UI bundle that ships inside the binary | yes |

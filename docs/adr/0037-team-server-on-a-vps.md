@@ -307,7 +307,10 @@ the last admin, who cannot be removed.
   person chooses the password; the admin never sees it. The link is a random 256-bit token, kept only as its SHA-256 in
   `<config>/team/resets.json` (0600), carried in the URL fragment, and used once.
 - **24 hours, one per person.** It opens an account that exists, so it lives shorter than an invite, and a new link ends
-  the previous one. Removing a person ends links for them, and removing or demoting an admin ends links they made.
+  the previous one. Removing a person ends links for them. Removing or demoting an admin, or resetting their password,
+  ends the reset links and the invites they made: a reset is what follows a stolen session, which could have made some.
+- **A change to people or their links is checked twice**: by the guard, and again when it holds the lock on the team's
+  files, where the session must still stand and still be an admin's. A request that waited cannot outlive its maker.
 - **Using it ends every session of that person**, then signs them in. A sign-in with the old password that was being
   checked at that moment is refused.
 - A bad link gets one answer, whether it was unknown, used, expired or for someone who left, and counts against the
