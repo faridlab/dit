@@ -146,6 +146,11 @@ pub struct Issue {
     pub claimed_by: Option<String>,
     /// RFC3339, minted alongside `claimed_by`.
     pub claimed_at: Option<String>,
+    /// The `ai_context` entry as the file holds it, key line first (ADR
+    /// 0041); `None` when there is none. Kept as text because it may be
+    /// malformed or newer than this version: `dit_parse` reads it.
+    #[serde(default)]
+    pub ai_context: Option<String>,
     /// The markdown body below the frontmatter.
     pub body: String,
 }
@@ -443,6 +448,7 @@ mod tests {
             flows: Vec::new(),
             claimed_by: None,
             claimed_at: None,
+            ai_context: None,
             body: "## Context\n\nUsers on 3G get logged out.".into(),
             needs_scenarios: Vec::new(),
             proves: Vec::new(),
