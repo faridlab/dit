@@ -1394,6 +1394,124 @@ fn serve_prints_what_waits_for_a_person_once() {
     }
 }
 
+/// Two people change one AI context, one on the team server and one at the
+/// forge: the server puts its own aside whole and goes on saving, and what a
+/// developer settles comes back whole.
+#[test]
+fn a_server_holds_an_ai_context_that_collides_and_takes_back_the_settled_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (forge, dev) = (tmp.path().join("forge.git"), tmp.path().join("dev"));
+    let plan = tmp.path().join("srv/plan");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git").current_dir(dir).args(args).output();
+        let out = out.unwrap();
+        let text = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+        (out.status.success(), text)
+    };
+    let here = |dir: &Path, args: &[&str]| {
+        let out = command(tmp.path()).current_dir(dir).args(args).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        stdout(&out)
+    };
+    let me = |dir: &Path| {
+        git(dir, &["config", "user.name", "test"]);
+        git(dir, &["config", "user.email", "test@test.local"]);
+    };
+    let brief = |dir: &Path, summary: &str, criterion: &str| {
+        let file = tmp.path().join("brief.yml");
+        let text = format!("version: 1\nsummary: {summary}\nacceptance:\n  - {criterion}\n");
+        std::fs::write(&file, &text).unwrap();
+        let file = file.to_str().unwrap();
+        here(dir, &["issue", "context", "set", "#1", "--file", file]);
+        text
+    };
+    let show = |dir: &Path| here(dir, &["issue", "context", "show", "#1"]);
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::create_dir_all(tmp.path().join("srv")).unwrap();
+    let forge_at = forge.to_str().unwrap();
+    assert!(git(&dev, &["init", "-q", "--bare", "-b", "main", forge_at]).0);
+    assert!(git(&dev, &["init", "-q", "-b", "main"]).0);
+    me(&dev);
+    here(&dev, &["init"]);
+    here(&dev, &["issue", "new", "Ship it"]);
+    brief(&dev, "Base", "one");
+    git(&dev, &["add", "."]);
+    git(&dev, &["commit", "-q", "-m", "base"]);
+    git(&dev, &["remote", "add", "origin", forge_at]);
+    assert!(git(&dev, &["push", "-q", "origin", "main"]).0);
+    let clone = ["clone", "-q", forge_at, plan.to_str().unwrap()];
+    assert!(git(tmp.path(), &clone).0);
+    me(&plan);
+    here(&plan, &["install-driver"]);
+    let servers = brief(&plan, "Drafts expire after seven days", "seven");
+    brief(&dev, "Drafts never expire", "never");
+    assert!(git(&dev, &["push", "-q", "origin", "main"]).0);
+    here(&plan, &["workspace", "add", ".", "--name", "plan"]);
+    here(&plan, &["workspace", "sync", "plan", "on", "--every", "1"]);
+
+    let port = free_port();
+    let mut server = command(tmp.path())
+        .args(["serve", "--public-url"])
+        .arg(format!("http://localhost:{port}"))
+        .arg("--root")
+        .arg(tmp.path().join("srv"))
+        .args(["--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Stop the server also when an assertion below fails.
+    let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let held = || {
+            let list = ["for-each-ref", "--format=%(refname:short)", "refs/heads"];
+            let branches = git(&forge, &list).1;
+            let held = branches.lines().find(|b| b.starts_with("dit-held/"));
+            held.map(str::to_owned)
+        };
+        until("a held branch", &|| held().is_some());
+        let branch = held().unwrap();
+        assert_eq!(show(&plan), servers, "the server keeps its own, whole");
+        here(&plan, &["issue", "new", "Saved while held"]);
+        let local = git(&plan, &["rev-parse", "HEAD"]).1;
+        until("the new save on the held branch", &|| {
+            git(&forge, &["rev-parse", &branch]).1 == local
+        });
+
+        // A developer merges it: a conflict over the whole brief.
+        assert!(git(&dev, &["fetch", "-q", "origin", &branch]).0);
+        assert!(!git(&dev, &["merge", "FETCH_HEAD"]).0, "it collides");
+        let file = git(&dev, &["diff", "--name-only", "--diff-filter=U"]).1;
+        let conflicted = std::fs::read_to_string(dev.join(&file)).unwrap();
+        for whole in ["Drafts expire after seven days", "Drafts never expire"] {
+            assert_eq!(conflicted.matches(whole).count(), 1, "{conflicted}");
+        }
+        git(&dev, &["checkout", "-q", "--theirs", "."]);
+        git(&dev, &["commit", "-qam", "settle the brief"]);
+        assert!(git(&dev, &["push", "-q", "origin", "main"]).0);
+        let settled = git(&dev, &["rev-parse", "HEAD"]).1;
+        until("the server caught up", &|| {
+            git(&plan, &["rev-parse", "HEAD"]).1 == settled && held().is_none()
+        });
+        assert_eq!(show(&plan), servers);
+        assert_eq!(here(&dev, &["issue", "context", "show", "#1"]), servers);
+        assert!(here(&plan, &["issue", "show", "#2"]).contains("Saved while held"));
+    }));
+    server.kill().unwrap();
+    server.wait().unwrap();
+    if let Err(why) = walked {
+        std::panic::resume_unwind(why);
+    }
+}
+
 /// Somebody guessing passwords shows in the journal. What was typed as the
 /// alias is named only when a person has it: people type passwords there.
 #[test]
