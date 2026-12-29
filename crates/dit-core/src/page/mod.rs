@@ -19,13 +19,16 @@ use time::OffsetDateTime;
 
 use crate::{Dit, DitError, FollowUp, IndexSnapshot, IssueBrief, IssueRelations};
 
+mod brief;
 mod code;
 mod decisions;
 mod render;
 
+pub use brief::{AiContextSection, AiContextStart, DocPointer};
 use code::CodeSection;
+pub(crate) use code::{code_pointer, root_states};
 pub use code::{CodeRootState, CodeRootView};
-use decisions::{PageRead, Pages};
+use decisions::Pages;
 pub use render::{one_line, CONTEXT_SCHEMA, CONTEXT_VERSION};
 pub(crate) use render::{section_items_json, unproven_names};
 
@@ -200,6 +203,7 @@ pub struct IssueContext {
     pub issue: ContextIssue,
     pub readiness: ContextReadiness,
     pub budget: BudgetReport,
+    pub ai_context: AiContextSection,
     pub blockers: Section<BlockerItem>,
     pub decisions: Section<DecisionItem>,
     pub conflicts: Vec<DecisionConflict>,
@@ -449,12 +453,7 @@ impl RelatedItem {
     }
 
     fn page(relation: Relation, path: String, pages: &Pages<'_>) -> RelatedItem {
-        let (unreachable, head) = match pages.get(&path) {
-            PageRead::Read(head) => (None, Some(head)),
-            PageRead::NotRead => (None, None),
-            PageRead::Missing => (Some(Unreachable::Missing), None),
-            PageRead::Unreadable => (Some(Unreachable::Unreadable), None),
-        };
+        let (unreachable, head) = pages.look(&path);
         RelatedItem {
             relation,
             number: None,
@@ -706,6 +705,10 @@ impl Dit {
         };
         let relations = self.relations(&id)?;
         let mut pages = Pages::at(self, revision);
+        // What the issue says to read first is read before the limit on pages
+        // is spent on anything else.
+        let written = brief::read(issue);
+        pages.read(&brief::pages_named(&written))?;
         let decisions::Decisions {
             items: decisions,
             conflicts,
@@ -716,6 +719,15 @@ impl Dit {
             self.related_items(&relations, &decisions, &pages, &broken);
         let (pages_not_read, pages_unreadable) = (pages.not_read(), pages.unreadable());
 
+        let roots = self.code_root_views()?;
+        let ai_context = AiContextSection::new(
+            written,
+            &pages,
+            &decisions,
+            &root_states(&roots),
+            &mut purse,
+            command(&["issue", "context", "show", id.as_str()]),
+        );
         let blockers = purse.fill(
             self.blocker_items(issue, &broken, request.now)?,
             MAX_BLOCKERS,
@@ -754,7 +766,7 @@ impl Dit {
             roots: code_roots,
             roots_omitted: code_roots_omitted,
             maps_unreadable: code_maps_unreadable,
-        } = self.code_section(&issue.title, &relations, &mut purse, command)?;
+        } = self.code_section(roots, &issue.title, &relations, &mut purse, command)?;
 
         let next = request
             .budget
@@ -776,6 +788,7 @@ impl Dit {
             issue: issue_view,
             readiness,
             budget,
+            ai_context,
             blockers,
             decisions,
             conflicts,

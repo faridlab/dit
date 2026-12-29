@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dit_model::{DocPath, IssueId, LinkSource};
 
 use super::{
-    clip, ConflictKind, DecisionConflict, DecisionItem, DecisionState, LinkedBy, NAME_CHARS,
-    TITLE_CHARS,
+    clip, ConflictKind, DecisionConflict, DecisionItem, DecisionState, LinkedBy, Unreachable,
+    NAME_CHARS, TITLE_CHARS,
 };
 use crate::{Dit, DitError, IssueRelations};
 
@@ -39,7 +39,7 @@ pub(super) struct PageHead {
     applies_to: Vec<String>,
 }
 
-pub(super) enum PageRead {
+enum PageRead {
     Read(PageHead),
     /// No such page at this revision.
     Missing,
@@ -70,7 +70,7 @@ impl<'a> Pages<'a> {
 
     /// Read the ones not read before, in this order, up to the limit. A git
     /// failure is an error: it must not pass for a page that is not there.
-    fn read(&mut self, wanted: &[String]) -> Result<(), DitError> {
+    pub fn read(&mut self, wanted: &[String]) -> Result<(), DitError> {
         let mut fresh: Vec<String> = Vec::new();
         for page in wanted {
             if self.read.contains_key(page) {
@@ -100,8 +100,19 @@ impl<'a> Pages<'a> {
     }
 
     /// What is known of a page.
-    pub fn get(&self, page: &str) -> &PageRead {
+    fn get(&self, page: &str) -> &PageRead {
         self.read.get(page).unwrap_or(&PageRead::NotRead)
+    }
+
+    /// Why a page cannot be read, and what it says of itself; neither, when
+    /// it was past the limit.
+    pub fn look(&self, page: &str) -> (Option<Unreachable>, Option<&PageHead>) {
+        match self.get(page) {
+            PageRead::Read(head) => (None, Some(head)),
+            PageRead::NotRead => (None, None),
+            PageRead::Missing => (Some(Unreachable::Missing), None),
+            PageRead::Unreadable => (Some(Unreachable::Unreadable), None),
+        }
     }
 
     /// The page, when it was read and is a decision.

@@ -12,6 +12,24 @@ pub(crate) fn handle(i: &dit_core::Issue) -> String {
     }
 }
 
+/// A field's change on one line. An AI context is many lines, so only what
+/// happened to it is said.
+pub(crate) fn change(
+    field: &str,
+    old: Option<&str>,
+    new: Option<&str>,
+    arrow: &str,
+    none: &str,
+) -> String {
+    let filled = |value: Option<&str>| value.is_some_and(|v| !v.is_empty());
+    match (field, filled(old), filled(new)) {
+        ("ai_context", false, _) => "written".to_owned(),
+        ("ai_context", _, false) => "removed".to_owned(),
+        ("ai_context", ..) => "changed".to_owned(),
+        _ => format!("{} {arrow} {}", old.unwrap_or(none), new.unwrap_or(none)),
+    }
+}
+
 pub(crate) fn print_list(hits: &[IndexedIssue]) {
     for hit in hits {
         let i = &hit.issue;

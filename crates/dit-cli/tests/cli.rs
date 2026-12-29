@@ -1394,6 +1394,124 @@ fn serve_prints_what_waits_for_a_person_once() {
     }
 }
 
+/// Two people change one AI context, one on the team server and one at the
+/// forge: the server puts its own aside whole and goes on saving, and what a
+/// developer settles comes back whole.
+#[test]
+fn a_server_holds_an_ai_context_that_collides_and_takes_back_the_settled_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (forge, dev) = (tmp.path().join("forge.git"), tmp.path().join("dev"));
+    let plan = tmp.path().join("srv/plan");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git").current_dir(dir).args(args).output();
+        let out = out.unwrap();
+        let text = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+        (out.status.success(), text)
+    };
+    let here = |dir: &Path, args: &[&str]| {
+        let out = command(tmp.path()).current_dir(dir).args(args).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        stdout(&out)
+    };
+    let me = |dir: &Path| {
+        git(dir, &["config", "user.name", "test"]);
+        git(dir, &["config", "user.email", "test@test.local"]);
+    };
+    let brief = |dir: &Path, summary: &str, criterion: &str| {
+        let file = tmp.path().join("brief.yml");
+        let text = format!("version: 1\nsummary: {summary}\nacceptance:\n  - {criterion}\n");
+        std::fs::write(&file, &text).unwrap();
+        let file = file.to_str().unwrap();
+        here(dir, &["issue", "context", "set", "#1", "--file", file]);
+        text
+    };
+    let show = |dir: &Path| here(dir, &["issue", "context", "show", "#1"]);
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "never: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    };
+
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::create_dir_all(tmp.path().join("srv")).unwrap();
+    let forge_at = forge.to_str().unwrap();
+    assert!(git(&dev, &["init", "-q", "--bare", "-b", "main", forge_at]).0);
+    assert!(git(&dev, &["init", "-q", "-b", "main"]).0);
+    me(&dev);
+    here(&dev, &["init"]);
+    here(&dev, &["issue", "new", "Ship it"]);
+    brief(&dev, "Base", "one");
+    git(&dev, &["add", "."]);
+    git(&dev, &["commit", "-q", "-m", "base"]);
+    git(&dev, &["remote", "add", "origin", forge_at]);
+    assert!(git(&dev, &["push", "-q", "origin", "main"]).0);
+    let clone = ["clone", "-q", forge_at, plan.to_str().unwrap()];
+    assert!(git(tmp.path(), &clone).0);
+    me(&plan);
+    here(&plan, &["install-driver"]);
+    let servers = brief(&plan, "Drafts expire after seven days", "seven");
+    brief(&dev, "Drafts never expire", "never");
+    assert!(git(&dev, &["push", "-q", "origin", "main"]).0);
+    here(&plan, &["workspace", "add", ".", "--name", "plan"]);
+    here(&plan, &["workspace", "sync", "plan", "on", "--every", "1"]);
+
+    let port = free_port();
+    let mut server = command(tmp.path())
+        .args(["serve", "--public-url"])
+        .arg(format!("http://localhost:{port}"))
+        .arg("--root")
+        .arg(tmp.path().join("srv"))
+        .args(["--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Stop the server also when an assertion below fails.
+    let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let held = || {
+            let list = ["for-each-ref", "--format=%(refname:short)", "refs/heads"];
+            let branches = git(&forge, &list).1;
+            let held = branches.lines().find(|b| b.starts_with("dit-held/"));
+            held.map(str::to_owned)
+        };
+        until("a held branch", &|| held().is_some());
+        let branch = held().unwrap();
+        assert_eq!(show(&plan), servers, "the server keeps its own, whole");
+        here(&plan, &["issue", "new", "Saved while held"]);
+        let local = git(&plan, &["rev-parse", "HEAD"]).1;
+        until("the new save on the held branch", &|| {
+            git(&forge, &["rev-parse", &branch]).1 == local
+        });
+
+        // A developer merges it: a conflict over the whole brief.
+        assert!(git(&dev, &["fetch", "-q", "origin", &branch]).0);
+        assert!(!git(&dev, &["merge", "FETCH_HEAD"]).0, "it collides");
+        let file = git(&dev, &["diff", "--name-only", "--diff-filter=U"]).1;
+        let conflicted = std::fs::read_to_string(dev.join(&file)).unwrap();
+        for whole in ["Drafts expire after seven days", "Drafts never expire"] {
+            assert_eq!(conflicted.matches(whole).count(), 1, "{conflicted}");
+        }
+        git(&dev, &["checkout", "-q", "--theirs", "."]);
+        git(&dev, &["commit", "-qam", "settle the brief"]);
+        assert!(git(&dev, &["push", "-q", "origin", "main"]).0);
+        let settled = git(&dev, &["rev-parse", "HEAD"]).1;
+        until("the server caught up", &|| {
+            git(&plan, &["rev-parse", "HEAD"]).1 == settled && held().is_none()
+        });
+        assert_eq!(show(&plan), servers);
+        assert_eq!(here(&dev, &["issue", "context", "show", "#1"]), servers);
+        assert!(here(&plan, &["issue", "show", "#2"]).contains("Saved while held"));
+    }));
+    server.kill().unwrap();
+    server.wait().unwrap();
+    if let Err(why) = walked {
+        std::panic::resume_unwind(why);
+    }
+}
+
 /// Somebody guessing passwords shows in the journal. What was typed as the
 /// alias is named only when a person has it: people type passwords there.
 #[test]
@@ -2403,4 +2521,269 @@ fn a_crafted_tsconfig_does_not_crash_the_code_map() {
     let out = dit(path, &["code", "explain", "useThing"]);
     assert!(out.status.success(), "{:?}\n{}", out.status, stderr(&out));
     assert!(stdout(&out).contains("src/thing.ts"), "{}", stdout(&out));
+}
+
+/// Git in a workspace: whether it succeeded, and all it said.
+fn git_in(path: &Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=DIT Test",
+            "-c",
+            "user.email=dit@test.local",
+        ])
+        .args(args)
+        .current_dir(path)
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&said).trim().to_owned(),
+    )
+}
+
+/// A real `git merge` through the installed driver: two branches changed the
+/// same AI context.
+#[test]
+fn a_merge_of_two_ai_contexts_stops_and_either_side_can_be_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    issue_with_a_comment(path);
+    let git = |args: &[&str]| {
+        let (ok, said) = git_in(path, args);
+        assert!(ok, "git {args:?}: {said}");
+        said
+    };
+    let file = path.join(git(&["grep", "-l", "-e", "^number: 1$", "--", "issues"]));
+    let plain = std::fs::read_to_string(&file).unwrap();
+    let with = |summary: &str| {
+        plain.replace(
+            "\nstatus:",
+            &format!("\nai_context:\n  version: 1\n  summary: {summary}\n  acceptance:\n    - one\nstatus:"),
+        )
+    };
+    let commit = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        git(&["commit", "-qam", "edit"]);
+    };
+    commit(&with("Base"));
+    let main = git(&["branch", "--show-current"]);
+    git(&["switch", "-qc", "other"]);
+    commit(&with("Theirs"));
+    git(&["switch", "-q", &main]);
+    commit(&with("Ours"));
+
+    let (merged, said) = git_in(path, &["merge", "other"]);
+    assert!(!merged, "a conflict is never settled silently: {said}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    for part in [
+        "<<<<<<< ours\nai_context:\n  version: 1\n  summary: Ours\n",
+        "=======\nai_context:\n  version: 1\n  summary: Theirs\n",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+
+    // Keep theirs: drop the markers and the other two sections.
+    let (before, rest) = text.split_once("<<<<<<< ours\n").unwrap();
+    let (theirs, after) = rest
+        .split_once("=======\n")
+        .unwrap()
+        .1
+        .split_once(">>>>>>> theirs\n")
+        .unwrap();
+    std::fs::write(&file, format!("{before}{theirs}{after}")).unwrap();
+    git(&["commit", "-qam", "merge"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), with("Theirs"));
+    let show = dit(path, &["issue", "show", "#1"]);
+    assert!(show.status.success(), "{}", stderr(&show));
+    assert!(stdout(&show).contains("Ship it"));
+}
+
+/// Run dit with a text on its standard input.
+fn dit_reading(cwd: &Path, args: &[&str], input: &str) -> Output {
+    use std::io::Write;
+    let mut child = command(cwd)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The command may refuse before it has read everything.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+const BRIEF: &str = "\
+version: 1
+summary: Draf faktur dipulihkan saat editor dibuka kembali.
+acceptance:
+  - Draf terakhir kembali.
+  - \"Batas waktu: tujuh hari.\"
+out_of_scope:
+  - Faktur yang sudah dikirim
+docs:
+  - docs/decisions/retensi.md
+";
+
+#[test]
+fn an_ai_context_is_set_shown_and_cleared_from_the_command_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    issue_with_a_comment(path);
+    let set = ["issue", "context", "set", "#1", "--file", "-"];
+
+    let none = dit(path, &["issue", "context", "show", "#1"]);
+    assert!(none.status.success());
+    assert_eq!(stdout(&none), "");
+    assert!(stderr(&none).contains("no AI context"));
+
+    let done = dit_reading(path, &set, BRIEF);
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert!(stdout(&done).starts_with("updated "), "{}", stdout(&done));
+    let shown = dit(path, &["issue", "context", "show", "#1"]);
+    assert_eq!(stdout(&shown), BRIEF);
+    // What it prints is what it reads.
+    let again = dit_reading(path, &set, &stdout(&shown));
+    assert!(
+        stdout(&again).starts_with("unchanged "),
+        "{}",
+        stdout(&again)
+    );
+
+    let issue = stdout(&dit(path, &["issue", "show", "#1"]));
+    assert!(
+        issue.contains(&format!("\n-- ai context --\n{BRIEF}")),
+        "{issue}"
+    );
+    assert!(issue.contains(" ai_context: written  ("), "{issue}");
+    let page = context_json(path, &[]);
+    assert_eq!(
+        page["sections"]["ai_context"]["content"]["acceptance"][1],
+        "Batas waktu: tujuh hari."
+    );
+
+    let gone = dit(path, &["issue", "context", "clear", "#1"]);
+    assert!(gone.status.success(), "{}", stderr(&gone));
+    let gone = dit(path, &["issue", "context", "clear", "#1"]);
+    assert!(stdout(&gone).starts_with("unchanged "), "{}", stdout(&gone));
+    let issue = stdout(&dit(path, &["issue", "show", "#1"]));
+    assert!(issue.contains(" ai_context: removed  ("), "{issue}");
+    assert!(!issue.contains("-- ai context --"), "{issue}");
+}
+
+#[test]
+fn a_comment_that_goes_with_a_reworded_item_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    issue_with_a_comment(path);
+    let set = ["issue", "context", "set", "#1", "--file", "-"];
+    assert!(dit_reading(path, &set, BRIEF).status.success());
+    let (_, file) = git_in(path, &["grep", "-l", "-e", "^number: 1$", "--", "issues"]);
+    let file = path.join(file);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let commented = text.replace(
+        "    - Draf terakhir kembali.\n",
+        "    # agreed with legal\n    - Draf terakhir kembali. # Budi \u{1b}[31masked\n",
+    );
+    assert_ne!(commented, text);
+    std::fs::write(&file, commented).unwrap();
+    git_in(path, &["commit", "-qam", "by hand"]);
+
+    let more = BRIEF.replace("out_of_scope:", "  - Ketiga\nout_of_scope:");
+    let kept = dit_reading(path, &set, &more);
+    assert!(stdout(&kept).starts_with("updated "), "{}", stdout(&kept));
+    assert_eq!(stderr(&kept), "");
+
+    let reworded = dit_reading(path, &set, &more.replace("terakhir", "terbaru"));
+    assert!(reworded.status.success());
+    let said = stderr(&reworded);
+    assert!(
+        said.contains("not kept") && said.contains("# Budi  [31masked"),
+        "{said:?}"
+    );
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("    # agreed with legal\n    - Draf terbaru kembali.\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_ai_context_that_breaks_a_rule_is_refused_naming_the_field() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    issue_with_a_comment(path);
+    let set = ["issue", "context", "set", "#1", "--file", "-"];
+    let eleven = format!("summary: x\nacceptance:\n{}", "  - a\n".repeat(11));
+    for (input, says) in [
+        ("sumary: x\n", "unknown key `sumary`"),
+        ("summary: x\nnot a line\n", "line 2"),
+        (eleven.as_str(), "acceptance"),
+        ("summary: x\ndocs:\n  - /etc/passwd\n", "docs item 1"),
+        ("summary: x\u{1b}]0;y\u{7}\n", "summary"),
+        ("summary: ship IT\n", "repeats the title"),
+        ("", "summary"),
+    ] {
+        let out = dit_reading(path, &set, input);
+        assert_eq!(out.status.code(), Some(1), "{input}");
+        let said = stderr(&out);
+        assert!(said.contains("not saved") && said.contains(says), "{said}");
+        assert!(!said.contains('\u{1b}'), "{said:?}");
+    }
+    let shown = dit(path, &["issue", "context", "show", "#1"]);
+    assert_eq!(stdout(&shown), "");
+}
+
+#[test]
+fn a_lane_check_names_what_is_missing_and_an_invalid_block_can_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    assert!(dit(path, &["init"]).status.success());
+    for title in ["Briefed", "Plain", "Broken"] {
+        let new = ["issue", "new", title, "--lane", "backend"];
+        assert!(dit(path, &new).status.success());
+    }
+    let set = ["issue", "context", "set", "#1", "--file", "-"];
+    let done = dit_reading(path, &set, "summary: x\ncode:\n  - web:src/**\n");
+    assert!(done.status.success(), "{}", stderr(&done));
+    let (_, file) = git_in(path, &["grep", "-l", "-e", "^number: 3$", "--", "issues"]);
+    let file = path.join(file);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let broken = text.replace(
+        "\nstatus:",
+        "\nai_context:\n  version: 1\n  x: \u{1b}c\nstatus:",
+    );
+    std::fs::write(&file, broken).unwrap();
+    git_in(path, &["commit", "-qam", "by hand"]);
+
+    let check = dit(path, &["issue", "context", "check", "--lane", "backend"]);
+    assert!(check.status.success(), "{}", stderr(&check));
+    let said = stdout(&check);
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(
+        lines[0],
+        "lane backend: 3 open issues — 1 with an AI context, 1 without, 1 that cannot be read"
+    );
+    assert!(lines[1].starts_with("#1 "), "{said}");
+    assert!(
+        lines[1].ends_with("Briefed — no acceptance · web:src/** (not_registered)"),
+        "{said}"
+    );
+    assert!(lines[2].contains(" absent ") && lines[2].ends_with("Plain"));
+    assert!(
+        lines[3].ends_with("Broken — cannot be read: summary: missing"),
+        "{said}"
+    );
+
+    let show = dit(path, &["issue", "context", "show", "#3"]);
+    assert_eq!(show.status.code(), Some(1));
+    assert_eq!(stdout(&show), "ai_context:\n  version: 1\n  x:  c\n");
+    assert!(stderr(&show).contains("summary: missing"));
+    let issue = stdout(&dit(path, &["issue", "show", "#3"]));
+    assert!(
+        issue.contains("-- ai context --\nthis one cannot be read: summary: missing\n"),
+        "{issue}"
+    );
 }

@@ -35,6 +35,7 @@ fn sample_issue(id: &str, status: &str) -> Issue {
         flows: Vec::new(),
         claimed_by: None,
         claimed_at: None,
+        ai_context: None,
         body: "Users on 3G get logged out.".into(),
         needs_scenarios: Vec::new(),
         proves: Vec::new(),
@@ -1582,4 +1583,59 @@ fn a_reader_sees_the_previous_index_until_a_rebuild_is_published() {
     writer.wipe_state().unwrap();
     writer.rollback().unwrap();
     assert_eq!(writer.issues_with_number(7).unwrap().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// The authored AI context (ADR 0041): kept as written, its pages are links
+// ---------------------------------------------------------------------------
+
+const BLOCK: &str = "ai_context:\n  version: 1\n  summary: Drafts come back\n  docs:\n    \
+    - docs/flows/auth.md\n    - docs/decisions/retention.md\n  owner: ani";
+
+#[test]
+fn an_ai_context_is_stored_as_written_and_read_back_by_every_read() {
+    let mut idx = Index::in_memory().unwrap();
+    // An invalid block too: judging it is not the index's work.
+    for block in [BLOCK, "ai_context: 7", "ai_context:\n  version: 9"] {
+        let mut issue = sample_issue(ID, "todo");
+        issue.ai_context = Some(block.into());
+        idx.upsert_issue(&issue, "p", "s").unwrap();
+        assert_eq!(idx.get_issue(&issue.id).unwrap().unwrap().issue, issue);
+        assert_eq!(idx.all_issues().unwrap()[0].issue, issue);
+    }
+}
+
+#[test]
+fn the_pages_of_an_ai_context_are_links_of_its_issue() {
+    let mut idx = Index::in_memory().unwrap();
+    // The body names one of them already, in the other spelling.
+    let mut issue = with_body(ID, "See [[docs/flows/auth]] and [[MCZTEC0]].");
+    issue.ai_context = Some(BLOCK.into());
+    idx.upsert_issue(&issue, "p", "s").unwrap();
+    assert_eq!(
+        targets(&idx.links_from_issue(&issue.id).unwrap()),
+        ["docs/flows/auth", "MCZTEC0", "docs/decisions/retention.md"]
+    );
+
+    // A block that is not one says nothing.
+    issue.ai_context = Some(BLOCK.replace("version: 1", "version: 2"));
+    idx.upsert_issue(&issue, "p", "s").unwrap();
+    assert_eq!(
+        targets(&idx.links_from_issue(&issue.id).unwrap()),
+        ["docs/flows/auth", "MCZTEC0"]
+    );
+}
+
+#[test]
+fn an_index_from_before_the_ai_context_is_rebuilt() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut old = Index::open(file.path()).unwrap();
+    old.upsert_issue(&sample_issue(ID, "todo"), "p", "s")
+        .unwrap();
+    old.conn.pragma_update(None, "user_version", 14).unwrap();
+    drop(old);
+
+    // Its rows never held the block, so keeping them would hide it.
+    let idx = Index::open(file.path()).unwrap();
+    assert!(idx.all_issues().unwrap().is_empty());
 }

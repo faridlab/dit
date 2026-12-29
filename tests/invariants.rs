@@ -325,6 +325,9 @@ const KNOWN_ISSUE_KEYS: &[&str] = &[
     "needs_scenarios",
     "proves",
     "env",
+    // ADR 0041: authored text for AI sessions. Whether a page it names exists
+    // or a decision still holds is computed when it is read, never stored.
+    "ai_context",
     "created",
     "updated",
 ];
@@ -527,6 +530,45 @@ fn i7_no_executable_fields_in_schema() {
             !keys.iter().any(|k| k == banned),
             "schema key `{banned}` is forbidden"
         );
+    }
+
+    // An issue's AI context (ADR 0041) is text and names of files: the keys
+    // DIT writes are these, and neither pointer can be an address.
+    let draft = dit_model::AiContextDraft {
+        summary: "s".into(),
+        acceptance: vec!["a".into()],
+        out_of_scope: vec!["o".into()],
+        docs: vec!["docs/d.md".into()],
+        code: vec!["web:src/**".into()],
+    };
+    let context = dit_model::AiContext::new(draft.clone()).unwrap();
+    let text = dit_parse::ai_context_text(&context);
+    assert_eq!(
+        dit_parse::Document::parse(&format!("---\n{text}---\n"))
+            .unwrap()
+            .keys(),
+        [
+            "version",
+            "summary",
+            "acceptance",
+            "out_of_scope",
+            "docs",
+            "code"
+        ]
+    );
+    for address in ["https://evil.example/x.md", "//evil.example/x.md"] {
+        for draft in [
+            dit_model::AiContextDraft {
+                docs: vec![address.into()],
+                ..draft.clone()
+            },
+            dit_model::AiContextDraft {
+                code: vec![address.into()],
+                ..draft.clone()
+            },
+        ] {
+            dit_model::AiContext::new(draft).expect_err("an address is not a pointer");
+        }
     }
 
     // The other half of I7 since ADR 0022: a `dit-morse` fence names a URL by
