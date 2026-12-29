@@ -28,6 +28,7 @@ pub mod doc_templates;
 mod docs;
 pub mod error;
 pub mod flow;
+mod followup;
 mod issues;
 pub mod login_item;
 mod maintenance;
@@ -125,6 +126,7 @@ pub use coordination::{
 pub use dit_model::{DependencyKind, LinkSource};
 pub use dit_morse::{RunOutcome, StepOutcome};
 pub use flow::FlowShapeRef;
+pub use followup::FollowUp;
 pub use issues::IssuePage;
 pub use maintenance::{run_merge_driver, IndexReport, MigrationReport, ReindexMode, SkippedFile};
 pub use numbers::{DuplicateRenumber, NumberMention, NumberMove};

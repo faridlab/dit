@@ -294,12 +294,12 @@ its third line. The only callers today are the CLI (`commands/ai.rs:55`) and two
 pub struct FollowUp { pub argv: Vec<String> }
 impl FollowUp {
     /// `dit [-W <workspace>] <rest…>`.
-    pub(crate) fn dit(workspace: Option<&str>, rest: &[&str]) -> FollowUp;
+    pub fn dit(workspace: Option<&str>, rest: &[&str]) -> FollowUp;
     /// The command as one POSIX shell line.
     pub fn shell(&self) -> String;
 }
 /// One argument as a POSIX shell word.
-pub(crate) fn shell_quote(arg: &str) -> String;
+fn shell_quote(arg: &str) -> String;
 ```
 
 `shell_quote`: when `arg` is not empty and every byte is in `A-Z a-z 0-9 _ @ % + = : , . / -`,
@@ -875,6 +875,9 @@ Rules, first match wins: `None` → `Missing`; status in `workflow.gate_statuses
 loop in `readiness` (`readiness.rs:85-94`) to call it, so there is one engine: `Cancelled` and
 `Missing` go to `broken`, `Waiting` to `unsatisfied`. `readiness` keeps its signature and its
 results.
+
+`claim_liveness` adds the TTL to an authored timestamp. The sum panicked for a date near year
+9999, and this read would have reached it from any issue file; it now uses `checked_add`.
 
 In the projection, each `blocked_by` id is looked up with `self.index.get_issue`. A missing one
 still gets a locator, a `short_ref` (derived from the id) and `state: "missing"`. An unnumbered
