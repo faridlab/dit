@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dit_core::{Dit, Registry, SyncLoop, SyncState};
+use dit_core::{Dit, DitError, Registry, SyncLoop, SyncState};
 use dit_vcs::Repo;
 
 use crate::{issue_with, sync_opts, two_machines, workspace};
@@ -118,6 +118,54 @@ fn a_loop_stamps_what_dit_wait_reads() {
     assert_eq!(stamp["state"].as_str(), Some("synced"), "{stamp}");
 }
 
+/// Both machines changed the status of one issue and `mac` pushed first, so
+/// the next sync of `pc` collides: no merge driver settles anything here.
+/// Returns the issue. Unix-only — the failing driver is `/usr/bin/false`.
+#[cfg(unix)]
+fn collide(root: &std::path::Path, mac: &mut Dit, pc: &mut Dit) -> dit_core::IssueId {
+    let id = issue_with(mac, "API endpoint", Default::default());
+    mac.sync(sync_opts()).unwrap();
+    pc.sync(sync_opts()).unwrap();
+    for dir in ["mac", "pc"] {
+        Repo::open(&root.join(dir))
+            .unwrap()
+            .configure_merge_driver("/usr/bin/false %O %A %B")
+            .unwrap();
+    }
+    for (dit, me, to) in [
+        (&mut *mac, "farid-mac", "in_progress"),
+        (&mut *pc, "farid-pc", "cancelled"),
+    ] {
+        let mut tx = dit.transaction(me).unwrap();
+        let patch = dit_core::FieldPatch {
+            status: Some(to.into()),
+            ..Default::default()
+        };
+        tx.set_fields(&id, patch).unwrap();
+        tx.commit("update").unwrap();
+    }
+    mac.sync(sync_opts()).unwrap();
+    id
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_during_a_stopped_rebase_is_refused_and_says_what_to_do() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    collide(tmp.path(), &mut mac, &mut pc);
+    assert!(!pc.sync(sync_opts()).unwrap().needs_human.is_empty());
+    let repo = Repo::open(&tmp.path().join("pc")).unwrap();
+    let before = repo.git(&["status", "--porcelain"]).unwrap();
+
+    let refused = pc.transaction("farid-pc").map(drop).unwrap_err();
+    assert!(
+        matches!(&refused, DitError::Refuse(why) if why.contains("nothing was saved")),
+        "{refused:?}"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]).unwrap(), before);
+}
+
 /// A conflict left mid-rebase is a person's to resolve: the loop reports it
 /// and does not touch the repository. Unix-only — the failing driver is
 /// `/usr/bin/false`.
@@ -126,26 +174,7 @@ fn a_loop_stamps_what_dit_wait_reads() {
 fn a_loop_leaves_a_conflict_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut mac, mut pc) = two_machines(tmp.path());
-    let id = issue_with(&mut mac, "API endpoint", Default::default());
-    mac.sync(sync_opts()).unwrap();
-    pc.sync(sync_opts()).unwrap();
-    for dir in ["mac", "pc"] {
-        Repo::open(&tmp.path().join(dir))
-            .unwrap()
-            .configure_merge_driver("/usr/bin/false %O %A %B")
-            .unwrap();
-    }
-    let status = |s: &str| dit_core::FieldPatch {
-        status: Some(s.into()),
-        ..Default::default()
-    };
-    let mut tx = mac.transaction("farid-mac").unwrap();
-    tx.set_fields(&id, status("in_progress")).unwrap();
-    tx.commit("update").unwrap();
-    mac.sync(sync_opts()).unwrap();
-    let mut tx = pc.transaction("farid-pc").unwrap();
-    tx.set_fields(&id, status("cancelled")).unwrap();
-    tx.commit("update").unwrap();
+    collide(tmp.path(), &mut mac, &mut pc);
     assert!(!pc.sync(sync_opts()).unwrap().needs_human.is_empty());
     drop(pc);
 

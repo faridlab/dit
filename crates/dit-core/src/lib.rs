@@ -418,12 +418,24 @@ impl Dit {
     }
 
     /// Begin a write. Fails with [`DitError::Busy`] when another process
-    /// holds the workspace lock. The author is named here, not read from
+    /// holds the workspace lock, and with [`DitError::Refuse`] while a rebase
+    /// is stopped in this clone (ADR 0040). The author is named here, not read from
     /// config, because a server may commit on behalf of the person who
     /// clicked — attribution must follow the action, not the machine.
     pub fn transaction(&mut self, author: &str) -> Result<Transaction<'_>, DitError> {
         let lock_path = self.store.layout().write_lock();
         let lock = acquire_lock_or_busy(&lock_path, author)?;
+        // Looked at under the lock, so a rebase the sync is in the middle of
+        // is never seen here. git would refuse the commit, or make it on a
+        // history the rebase is about to replace.
+        if self.repo.rebase_in_progress() {
+            return Err(DitError::Refuse(
+                "nothing was saved: this workspace stopped halfway through a sync, and that has \
+                 to be finished first. On a team server it clears by itself within a minute, so \
+                 try again; in your own clone, `git status` shows what to finish."
+                    .into(),
+            ));
+        }
         let prev_head = self.repo.head().ok();
         let store_tx = self.store.transaction(OffsetDateTime::now_utc(), author);
         Ok(Transaction {
