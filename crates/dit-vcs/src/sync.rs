@@ -35,8 +35,8 @@ pub struct SyncReport {
     /// Set when the sync undid its rebase and set the unpushed commits aside
     /// on a branch of the remote ([`OnConflict::Hold`]).
     pub held: Option<HeldCommits>,
-    /// Things a `Hold` sync did that somebody may look for later, as
-    /// sentences for the log.
+    /// What earlier `Hold` syncs set aside and nobody has dealt with yet, as
+    /// sentences for a person. Repeated by every sync until it is dealt with.
     pub notices: Vec<String>,
 }
 
@@ -143,7 +143,7 @@ pub fn sync_guarded<G>(
     let hold = opts.on_conflict == OnConflict::Hold;
     if hold && repo.rebase_in_progress() {
         let _held = guard()?;
-        undo_stopped_rebase(repo, opts, &mut report)?;
+        undo_rebase(repo, opts, false)?;
     }
 
     let mut attempts = 0usize;
@@ -165,8 +165,8 @@ pub fn sync_guarded<G>(
             let outcome = repo.rebase(&format!("{}/{}", opts.remote, opts.branch));
             // Whatever stopped it, nobody is at this clone to finish it, and
             // no writer may find it stopped.
-            if hold && !matches!(outcome, Ok(RebaseOutcome::Clean)) && repo.rebase_in_progress() {
-                repo.rebase_abort()?;
+            if hold && !matches!(outcome, Ok(RebaseOutcome::Clean)) {
+                undo_rebase(repo, opts, true)?;
             }
             drop(held);
             match outcome? {
@@ -202,6 +202,7 @@ pub fn sync_guarded<G>(
                 report.pushed = to_push;
                 if hold {
                     release_held(repo, opts, &mut report);
+                    report_set_aside(repo, opts, &mut report);
                 }
                 return Ok(report);
             }
@@ -218,31 +219,68 @@ pub fn sync_guarded<G>(
     }
 }
 
-/// Undo a rebase an earlier run left stopped. The caller holds the guard.
+/// Undo a stopped rebase, if there is one. The caller holds the guard.
+///
 /// Commits made on top of it — a save after somebody marked the files
-/// resolved — are not on the branch, so a local ref keeps them.
-fn undo_stopped_rebase(
-    repo: &Repo,
-    opts: &SyncOptions,
-    report: &mut SyncReport,
-) -> Result<(), VcsError> {
+/// resolved — are not on the branch, so a local ref keeps them. Copies the
+/// rebase made of this clone's own commits need no ref: the originals are on
+/// the branch. When this very sync ran the rebase (`own`), a copy the merge
+/// driver settled is known by its author, date and subject; in a rebase found
+/// stopped that could be a person's resolution, so it is kept.
+fn undo_rebase(repo: &Repo, opts: &SyncOptions, own: bool) -> Result<(), VcsError> {
     // Whoever held the guard before may have finished it.
     if !repo.rebase_in_progress() {
         return Ok(());
     }
     let stopped_at = repo.head()?;
-    if !repo.is_ancestor(&stopped_at, &format!("{}/{}", opts.remote, opts.branch)) {
-        let kept = format!("refs/dit/undone/{}", short(&stopped_at));
-        repo.git(&["update-ref", &kept, &stopped_at])?;
-        report.notices.push(format!(
-            "undid a rebase that was stopped halfway; the commits made on it are kept as `{kept}`"
-        ));
+    let onto = format!("{}/{}", opts.remote, opts.branch);
+    let local = format!("refs/heads/{}", opts.branch);
+    let nothing_new = repo
+        .changes_missing_from(&local, &stopped_at, &onto)
+        .and_then(|extra| {
+            if extra.is_empty() || !own {
+                return Ok(extra.is_empty());
+            }
+            let originals = repo.log_lines(&format!("{onto}..{local}"), WHO_AND_WHAT)?;
+            let copies = repo.log_lines(&format!("{onto}..{stopped_at}"), WHO_AND_WHAT)?;
+            Ok(copies.iter().all(|c| originals.contains(c)))
+        });
+    if !matches!(nothing_new, Ok(true)) {
+        repo.set_aside(&stopped_at)?;
     }
     repo.rebase_abort()
 }
 
+/// What a rebase copies as it is: author, date and subject.
+const WHO_AND_WHAT: &str = "%ae %at %s";
+
+/// Whether every change in `tip` is part of the remote's branch: `tip` is in
+/// its history, or each commit is there with the same patch.
+fn is_on_the_remote(repo: &Repo, opts: &SyncOptions, tip: &str) -> bool {
+    let main = format!("{}/{}", opts.remote, opts.branch);
+    repo.is_ancestor(tip, &main)
+        || repo
+            .changes_missing_from(&main, tip, &main)
+            .is_ok_and(|missing| missing.is_empty())
+}
+
+/// Name what is set aside in this clone, until somebody removes the ref or
+/// the changes reach the remote's branch.
+fn report_set_aside(repo: &Repo, opts: &SyncOptions, report: &mut SyncReport) {
+    for (name, commit) in repo.all_set_aside().unwrap_or_default() {
+        if is_on_the_remote(repo, opts, &commit) {
+            let _ = repo.drop_ref(&name);
+        } else {
+            report.notices.push(format!(
+                "Some changes made on this server are not in the workspace. They are kept on the \
+                 server as {name}, for whoever runs it to bring back or remove."
+            ));
+        }
+    }
+}
+
 /// The files the previous sync stopped on, when a rebase would stop there
-/// again: the same commit is still the oldest one the remote does not have.
+/// again: the same commit comes first.
 fn known_collision(repo: &Repo, opts: &SyncOptions) -> Result<Option<Vec<PathBuf>>, VcsError> {
     let (OnConflict::Hold, Some(last)) = (opts.on_conflict, opts.last_held.as_ref()) else {
         return Ok(None);
@@ -286,12 +324,12 @@ fn publish_held(
         paths,
         push_error: push_error.as_ref().map(why_not_pushed),
     });
+    report_set_aside(repo, opts, &mut report);
     Ok(report)
 }
 
 /// Push `head` to the held branch and record it, unless the branch has it
-/// already. The record is what the remote took, never what was only tried:
-/// [`release_held`] decides by it whether the branch is this clone's alone.
+/// already. The record is what the remote took, never what was only tried.
 fn push_held(
     repo: &Repo,
     opts: &SyncOptions,
@@ -328,37 +366,37 @@ fn why_not_pushed(error: &VcsError) -> String {
     format!("{why}\n{error}")
 }
 
-/// Everything here is on the remote's branch now: delete the held branches
-/// this clone made. Best effort — a branch that stays costs a look.
-///
-/// Never with somebody else's commits on it: the tip has to be part of the
-/// remote's branch already, or be the commit this clone itself pushed last.
-/// The deletion names that tip, so a push in between makes the remote refuse
-/// and the next sync looks again.
+/// This clone is level with the remote: delete the held branches it made,
+/// each only when every change on it is part of the remote's branch. Who
+/// pushed a commit says nothing about that — this clone may have been reset.
+/// The deletion names the tip that was looked at, so a push in between makes
+/// the remote refuse. A branch that stays is named at every sync until
+/// somebody merges or deletes it.
 fn release_held(repo: &Repo, opts: &SyncOptions, report: &mut SyncReport) {
-    let main = format!("{}/{}", opts.remote, opts.branch);
     for (id, pushed) in repo.held_marks().unwrap_or_default() {
         let branch = format!("{HELD_PREFIX}{id}");
-        let Ok(tip) = repo.remote_tip(&opts.remote, &branch) else {
-            continue;
-        };
-        if let Some(tip) = tip {
-            if tip == pushed || repo.is_ancestor(&tip, &main) {
-                if repo
-                    .delete_remote_branch_at(&opts.remote, &branch, &tip)
-                    .is_err()
-                {
-                    continue;
-                }
-            } else {
+        let done = match repo.remote_tip(&opts.remote, &branch) {
+            Ok(Some(tip)) if is_on_the_remote(repo, opts, &tip) => {
+                repo.delete_remote_branch_at(&opts.remote, &branch, &tip)
+            }
+            Ok(Some(_)) => {
                 report.notices.push(format!(
-                    "the branch `{branch}` stays on the forge: it has commits that are not in \
-                     `{}` and are not from this server",
+                    "Branch {branch} stays on the forge: it has changes that are not in {}. A \
+                     developer merges it, or deletes it when nobody needs them.",
                     opts.branch
                 ));
+                continue;
             }
+            // Deleted on the forge, by a person or when its pull request was
+            // closed. The commits are only here now.
+            Ok(None) if !is_on_the_remote(repo, opts, &pushed) => repo.set_aside(&pushed).map(drop),
+            Ok(None) => Ok(()),
+            // Not reachable: look again next time.
+            Err(_) => continue,
+        };
+        if done.is_ok() {
+            let _ = repo.unmark_held(&id);
         }
-        let _ = repo.unmark_held(&id);
     }
 }
 

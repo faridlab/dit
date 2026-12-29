@@ -1121,8 +1121,70 @@ fn a_held_branch_with_someone_elses_commits_is_never_deleted() {
         report.notices.iter().any(|n| n.contains(&held.branch)),
         "{report:?}"
     );
-    // It is the developer's branch now: said once, not at every sync.
+    // Said until somebody has dealt with it: a developer merges the rest.
+    assert_eq!(hold(&local, None).notices.len(), 1);
+    upstream.fetch("origin", "main").unwrap();
+    upstream.git(&["merge", "origin/main"]).unwrap();
+    upstream.push("origin", "main").unwrap();
     assert!(hold(&local, None).notices.is_empty());
+    assert_eq!(tip_of(&local, &held.branch), None);
+}
+
+/// An operator threw the clone's commits away while they were held: the
+/// branch on the forge is the only place left that has them.
+#[test]
+#[cfg(unix)]
+fn a_held_branch_whose_changes_never_reached_main_is_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let mine = collide(tmp.path(), &upstream, &local);
+    let held = hold(&local, None).held.expect("held");
+    local.git(&["reset", "--hard", "origin/main"]).unwrap();
+
+    let report = hold(&local, Some(&held));
+    assert_eq!(report.held, None, "{report:?}");
+    assert_eq!(tip_of(&local, &held.branch), Some(mine.clone()));
+    assert!(
+        report.notices.iter().any(|n| n.contains(&held.branch)),
+        "{report:?}"
+    );
+
+    // Even when somebody then deletes the branch, this clone keeps them.
+    upstream
+        .delete_remote_branch_at("origin", &held.branch, &mine)
+        .unwrap();
+    let report = hold(&local, None);
+    let kept = format!("refs/dit/undone/{}", &mine[..12]);
+    assert_eq!(local.resolve(&kept).unwrap(), mine);
+    assert!(
+        report.notices.iter().any(|n| n.contains(&kept)),
+        "{report:?}"
+    );
+}
+
+/// The change is in main as another commit with the same patch: nothing is
+/// lost with the branch.
+#[test]
+#[cfg(unix)]
+fn a_held_branch_whose_changes_are_all_in_main_is_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    commit_file(&local, "other.md", "a second change\n", "second");
+    let held = hold(&local, None).held.expect("held");
+    // Take the colliding change back, so everything can be picked as it is.
+    commit_file(&upstream, "issue.md", "base\n", "take it back");
+    upstream.fetch("origin", &held.branch).unwrap();
+    upstream
+        .git(&["cherry-pick", "HEAD~2..FETCH_HEAD"])
+        .unwrap();
+    upstream.push("origin", "main").unwrap();
+    local.fetch("origin", "main").unwrap();
+    local.git(&["reset", "--hard", "origin/main"]).unwrap();
+
+    let report = hold(&local, Some(&held));
+    assert!(report.notices.is_empty(), "{report:?}");
+    assert_eq!(tip_of(&local, &held.branch), None);
 }
 
 /// The other side took its change back, so the clone catches up without a
@@ -1179,6 +1241,40 @@ fn a_save_on_top_of_a_stopped_rebase_is_kept() {
         report.notices.iter().any(|n| n.contains(&kept)),
         "{report:?}"
     );
+    // The forge could not be reached at that moment, or nobody looked yet:
+    // it is said again until the ref is gone.
+    assert_eq!(hold(&local, None).notices, report.notices);
+    local.git(&["update-ref", "-d", &kept]).unwrap();
+    assert!(hold(&local, None).notices.is_empty());
+}
+
+/// Some of this clone's own commits were replayed before the stop, one of
+/// them by the merge driver: they are all still on the branch, so nothing
+/// was made on top and nobody is told to look.
+#[test]
+#[cfg(unix)]
+fn a_partly_replayed_rebase_leaves_nothing_to_look_at() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    // `easy.md` is settled by the driver, everything else is not.
+    install_script_driver(
+        &local,
+        tmp.path(),
+        "#!/bin/sh\ncase $5 in *easy.md) echo settled > \"$2\"; exit 0;; esac\nexit 1\n",
+    );
+    local.git(&["reset", "--hard", "HEAD~1"]).unwrap();
+    commit_file(&local, "plain.md", "plain\n", "replays as it is");
+    commit_file(&local, "easy.md", "mine\n", "the driver settles it");
+    commit_file(&local, "issue.md", "local version\n", "stops");
+    commit_file(&upstream, "easy.md", "theirs\n", "theirs");
+    upstream.push("origin", "main").unwrap();
+    let before = local.head().unwrap();
+
+    let report = hold(&local, None);
+    assert!(report.held.is_some(), "{report:?}");
+    assert!(report.notices.is_empty(), "{report:?}");
+    assert_eq!(local.head().unwrap(), before);
 }
 
 #[test]

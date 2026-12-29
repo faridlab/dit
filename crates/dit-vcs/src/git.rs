@@ -55,6 +55,9 @@ pub enum VcsError {
 /// Where a clone records the held branches it made (ADR 0040).
 const HELD_MARKS: &str = "refs/dit/held";
 
+/// Where a clone keeps commits that would otherwise belong to nothing.
+const SET_ASIDE: &str = "refs/dit/undone";
+
 /// A git repository on disk.
 #[derive(Debug, Clone)]
 pub struct Repo {
@@ -873,6 +876,32 @@ impl Repo {
         Ok(out.lines().next().map(str::to_owned))
     }
 
+    /// The commits of `tip` whose change `upstream` does not have, leaving out
+    /// what `limit` has: neither the commit itself is there nor one with the
+    /// same patch. A merge always counts, because what its author decided in
+    /// it has no patch to compare.
+    pub fn changes_missing_from(
+        &self,
+        upstream: &str,
+        tip: &str,
+        limit: &str,
+    ) -> Result<Vec<String>, VcsError> {
+        let picked = self.run(&["cherry", upstream, tip, limit])?;
+        let merges = self.run(&[
+            "rev-list",
+            "--merges",
+            tip,
+            &format!("^{upstream}"),
+            &format!("^{limit}"),
+        ])?;
+        Ok(picked
+            .lines()
+            .filter_map(|line| line.strip_prefix("+ "))
+            .chain(merges.lines())
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// Push one commit to another branch of the remote. Never forced: a
     /// branch that has something else on it refuses.
     pub fn push_commit_to(&self, remote: &str, commit: &str, branch: &str) -> Result<(), VcsError> {
@@ -914,28 +943,58 @@ impl Repo {
     /// Record `pushed` as the last commit this clone pushed to the held
     /// branch `id` — in a local ref, which no push of the branch sends.
     pub fn mark_held(&self, id: &str, pushed: &str) -> Result<(), VcsError> {
-        self.run(&["update-ref", &format!("{HELD_MARKS}/{id}"), pushed])
-            .map(drop)
+        self.set_ref(&format!("{HELD_MARKS}/{id}"), pushed)
     }
 
     /// Forget the held branch `id`.
     pub fn unmark_held(&self, id: &str) -> Result<(), VcsError> {
-        self.run(&["update-ref", "-d", &format!("{HELD_MARKS}/{id}")])
-            .map(drop)
+        self.drop_ref(&format!("{HELD_MARKS}/{id}"))
     }
 
     /// The held branches this clone made: each id with the last commit this
     /// clone pushed to it.
     pub fn held_marks(&self) -> Result<Vec<(String, String)>, VcsError> {
+        self.refs_under(HELD_MARKS)
+    }
+
+    /// Keep `commit` from being cleaned up, under a local ref named after it
+    /// for somebody to look at. Returns the ref.
+    pub fn set_aside(&self, commit: &str) -> Result<String, VcsError> {
+        let name = format!("{SET_ASIDE}/{}", commit.get(..12).unwrap_or(commit));
+        self.set_ref(&name, commit)?;
+        Ok(name)
+    }
+
+    /// What [`Repo::set_aside`] kept and nobody has dealt with yet: each full
+    /// ref name with its commit.
+    pub fn all_set_aside(&self) -> Result<Vec<(String, String)>, VcsError> {
+        Ok(self
+            .refs_under(SET_ASIDE)?
+            .into_iter()
+            .map(|(id, commit)| (format!("{SET_ASIDE}/{id}"), commit))
+            .collect())
+    }
+
+    pub(crate) fn drop_ref(&self, name: &str) -> Result<(), VcsError> {
+        self.run(&["update-ref", "-d", name]).map(drop)
+    }
+
+    fn set_ref(&self, name: &str, commit: &str) -> Result<(), VcsError> {
+        self.run(&["update-ref", name, commit]).map(drop)
+    }
+
+    /// The refs in a folder under `refs/dit/`: what follows the folder, and
+    /// the commit.
+    fn refs_under(&self, folder: &str) -> Result<Vec<(String, String)>, VcsError> {
         let out = self.run(&[
             "for-each-ref",
             "--format=%(refname:lstrip=3) %(objectname)",
-            HELD_MARKS,
+            folder,
         ])?;
         Ok(out
             .lines()
             .filter_map(|line| line.split_once(' '))
-            .map(|(id, pushed)| (id.to_owned(), pushed.to_owned()))
+            .map(|(id, commit)| (id.to_owned(), commit.to_owned()))
             .collect())
     }
 
