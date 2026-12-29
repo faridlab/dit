@@ -122,10 +122,10 @@ futures-util = { version = "0.3", default-features = false }
 
 # Self-update (`dit upgrade`, dit-cli only): HTTP against the GitHub releases
 # API, plus the archive and digest machinery a verified download needs. All
-# pinned — 3.2.1 was the newest ureq when this workspace's rust-version was
-# 1.82, and sha2 stays on 0.10 for the same reason. No other crate sees
-# these; the delivery layer owns the updater.
-ureq   = { version = "=3.2.1" }
+# pinned — sha2 stays on 0.10 since this workspace's rust-version was 1.82. ureq
+# is also what Morse sends with; from 3.6 its default TLS builds the C library
+# aws-lc, so 3.5 is the newest line that stays with ring.
+ureq   = { version = "=3.5.2" }
 tar    = { version = "=0.4.46" }
 flate2 = { version = "=1.1.9" }
 sha2   = { version = "=0.10.9" }
