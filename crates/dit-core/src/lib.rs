@@ -138,11 +138,12 @@ pub use maintenance::{
 };
 pub use numbers::{DuplicateRenumber, NumberMention, NumberMove};
 pub use page::{
-    one_line, Availability, BlockerFacts, BlockerItem, BodySection, BudgetReport, ClaimState,
-    ClaimView, CodeItem, CodeRootState, CodeRootView, CommentItem, ConflictKind, ContextIssue,
-    ContextReadiness, ContextRequest, DecisionConflict, DecisionItem, DecisionState, IssueContext,
-    LinkedBy, Locator, Pointer, QuestionItem, RelatedItem, Relation, Section, Unreachable,
-    CONTEXT_SCHEMA, CONTEXT_VERSION, DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MIN_BUDGET,
+    one_line, AiContextSection, AiContextStart, Availability, BlockerFacts, BlockerItem,
+    BodySection, BudgetReport, ClaimState, ClaimView, CodeItem, CodeRootState, CodeRootView,
+    CommentItem, ConflictKind, ContextIssue, ContextReadiness, ContextRequest, DecisionConflict,
+    DecisionItem, DecisionState, DocPointer, IssueContext, LinkedBy, Locator, Pointer,
+    QuestionItem, RelatedItem, Relation, Section, Unreachable, CONTEXT_SCHEMA, CONTEXT_VERSION,
+    DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MIN_BUDGET,
 };
 pub use ready::{
     NotPickable, ReadyItem, ReadyList, ReadyRequest, DEFAULT_READY_LIMIT, MAX_READY_LIMIT,

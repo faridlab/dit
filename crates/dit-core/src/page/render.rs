@@ -2,14 +2,17 @@
 //! programs, listed in `docs/plans/structured-issue-context.md`; the text is
 //! for people and may change between releases.
 
-use dit_model::{BlockerState, Readiness};
+use dit_model::{
+    AiContext, AiContextProblem, AiContextRead, BlockerState, Readiness, AI_CONTEXT_VERSION,
+};
 use serde_json::{json, Map, Value};
 
 use super::{
-    availability, clip, Availability, BlockerItem, ClaimState, ClaimView, CodeItem, CodeRootState,
-    CodeRootView, CommentItem, ConflictKind, DecisionConflict, DecisionItem, DecisionState, Entry,
-    IssueContext, LinkedBy, Locator, Pointer, QuestionItem, RelatedItem, Relation, Section,
-    Unreachable, DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MAX_NAMES, MIN_BUDGET, NAME_CHARS,
+    availability, clip, AiContextSection, AiContextStart, Availability, BlockerItem, ClaimState,
+    ClaimView, CodeItem, CodeRootState, CodeRootView, CommentItem, ConflictKind, DecisionConflict,
+    DecisionItem, DecisionState, DocPointer, Entry, IssueContext, LinkedBy, Locator, Pointer,
+    QuestionItem, RelatedItem, Relation, Section, Unreachable, DEFAULT_BUDGET, MAX_BUDGET,
+    MAX_CONTEXT_BYTES, MAX_NAMES, MIN_BUDGET, NAME_CHARS,
 };
 use crate::{DitError, FollowUp, IndexSnapshot, IndexState};
 
@@ -17,6 +20,8 @@ use crate::{DitError, FollowUp, IndexSnapshot, IndexState};
 /// know; the version rises only when one is removed or changes meaning.
 pub const CONTEXT_SCHEMA: &str = "dit.issue-context";
 pub const CONTEXT_VERSION: u32 = 1;
+/// The most problems of an AI context one answer names.
+const MAX_PROBLEMS: usize = 8;
 
 impl IssueContext {
     /// The versioned form for programs. Every key is always present; one
@@ -89,6 +94,7 @@ impl IssueContext {
                 "retry": self.budget.retry.as_ref().map(FollowUp::json),
             },
             "sections": {
+                "ai_context": self.ai_context.json(&id),
                 "blockers": list_json(&self.blockers),
                 "decisions": decisions,
                 "questions": list_json(&self.questions),
@@ -120,6 +126,7 @@ impl IssueContext {
     pub fn to_text(&self) -> Result<String, DitError> {
         let mut out = String::new();
         self.header_text(&mut out);
+        self.ai_context.text(&mut out);
         list_text(&self.blockers, &mut out, "waits on");
         list_text(&self.decisions, &mut out, "decisions that apply");
         for conflict in &self.conflicts {
@@ -276,6 +283,178 @@ impl IssueContext {
                 first_command(&body.more)
             ));
         }
+    }
+}
+
+/// What an AI context says, with where the places it names lead.
+pub(super) fn content_json(context: &AiContext, start: &AiContextStart) -> Value {
+    json!({
+        "summary": context.summary(),
+        "acceptance": context.acceptance(),
+        "out_of_scope": context.out_of_scope(),
+        "docs": start.docs.iter().map(DocPointer::json).collect::<Vec<_>>(),
+        "code": start.code.iter().map(|at| at.json_with(json!({}))).collect::<Vec<_>>(),
+    })
+}
+
+fn problem_json(problem: &AiContextProblem) -> Value {
+    json!({
+        "field": problem.field.as_str(),
+        "item": problem.item,
+        "code": problem.kind.as_str(),
+    })
+}
+
+impl AiContextSection {
+    fn json(&self, issue: &Locator) -> Map<String, Value> {
+        let (total, version, unknown_keys) = match &self.read {
+            AiContextRead::Absent => (Some(0), None, 0),
+            AiContextRead::Present { unknown_keys, .. } => {
+                (Some(1), Some(AI_CONTEXT_VERSION), unknown_keys.len())
+            }
+            AiContextRead::Invalid { .. } | AiContextRead::Unsupported { .. } => (None, None, 0),
+        };
+        let shown = usize::from(self.start.is_some());
+        let state = self.read.state();
+        let mut out = section_json(
+            availability(total, shown),
+            total.is_none().then_some(state),
+            total,
+            shown,
+            (total.map_or(0, |total| total - shown), 0),
+            &self.more,
+        );
+        let problems = self.problems();
+        out.extend([
+            ("state".to_owned(), json!(state)),
+            ("version".to_owned(), json!(version)),
+            (
+                "version_written".to_owned(),
+                match &self.read {
+                    AiContextRead::Unsupported { version } => json!(version),
+                    _ => Value::Null,
+                },
+            ),
+            ("unknown_keys".to_owned(), json!(unknown_keys)),
+            (
+                "problems".to_owned(),
+                problems
+                    .iter()
+                    .take(MAX_PROBLEMS)
+                    .map(problem_json)
+                    .collect(),
+            ),
+            (
+                "problems_omitted".to_owned(),
+                json!(problems.len().saturating_sub(MAX_PROBLEMS)),
+            ),
+            ("source".to_owned(), issue.json()),
+            ("content".to_owned(), self.content().into()),
+        ]);
+        out
+    }
+
+    fn content(&self) -> Option<Value> {
+        match (&self.read, &self.start) {
+            (AiContextRead::Present { context, .. }, Some(start)) => {
+                Some(content_json(context, start))
+            }
+            _ => None,
+        }
+    }
+
+    fn problems(&self) -> &[AiContextProblem] {
+        match &self.read {
+            AiContextRead::Invalid { problems } => problems,
+            _ => &[],
+        }
+    }
+
+    fn text(&self, out: &mut String) {
+        let (context, unknown_keys) = match &self.read {
+            AiContextRead::Absent => return out.push_str("\nai context: none written\n"),
+            AiContextRead::Invalid { problems } => {
+                let named: Vec<String> = problems
+                    .iter()
+                    .take(MAX_PROBLEMS)
+                    .map(ToString::to_string)
+                    .collect();
+                return out.push_str(&format!(
+                    "\nai context: cannot be read ({}{}){}\n",
+                    named.join("; "),
+                    and_more(problems.len() - named.len()),
+                    first_command(&self.more)
+                ));
+            }
+            AiContextRead::Unsupported { version } => {
+                out.push('\n');
+                return line(
+                    out,
+                    &format!(
+                        "ai context: written for version {version}, which this DIT does not read"
+                    ),
+                );
+            }
+            AiContextRead::Present {
+                context,
+                unknown_keys,
+            } => (context, unknown_keys.len()),
+        };
+        let Some(start) = &self.start else {
+            return out.push_str(&format!(
+                "\nai context: written, over budget{}\n",
+                first_command(&self.more)
+            ));
+        };
+        out.push_str("\nai context, written by the issue's authors:\n");
+        // The bar tells authored lines from the page's own, as in the body.
+        let mut authored = |text: &str| line(out, &format!("  | {text}"));
+        authored(&format!("summary: {}", context.summary()));
+        let start: Vec<String> = start
+            .docs
+            .iter()
+            .map(DocPointer::text)
+            .chain(start.code.iter().map(Pointer::text))
+            .collect();
+        for (label, items) in [
+            ("done when", context.acceptance()),
+            ("out of scope", context.out_of_scope()),
+            ("read first", &start),
+        ] {
+            if !items.is_empty() {
+                authored(&format!("{label}:"));
+            }
+            for item in items {
+                authored(&format!("  - {item}"));
+            }
+        }
+        if unknown_keys > 0 {
+            let fields = plural(unknown_keys, "field");
+            out.push_str(&format!("  +{fields} this DIT does not show\n"));
+        }
+    }
+}
+
+impl DocPointer {
+    fn json(&self) -> Value {
+        self.pointer.json_with(json!({
+            "title": self.title,
+            "doc_kind": self.doc_kind,
+            "decision_state": self.decision_state.map(DecisionState::as_str),
+        }))
+    }
+
+    fn text(&self) -> String {
+        let title = self.title.as_ref().map(|t| format!(" — {t}"));
+        let state = self
+            .decision_state
+            .map(|state| format!(" (decision, {})", state.as_str()));
+        format!(
+            "{}{}{}",
+            self.pointer.text(),
+            title.unwrap_or_default(),
+            state.unwrap_or_default()
+        )
     }
 }
 
@@ -551,6 +730,14 @@ impl Pointer {
             out.extend(fields);
         }
         out
+    }
+
+    /// The place, and why it cannot be reached when it cannot.
+    fn text(&self) -> String {
+        match self.unreachable {
+            Some(why) => format!("{} ({})", self.locator.text(), why.as_str()),
+            None => self.locator.text(),
+        }
     }
 }
 
@@ -919,13 +1106,7 @@ impl Entry for CodeItem {
                 health,
                 source,
             } => {
-                let places: Vec<String> = targets
-                    .iter()
-                    .map(|t| match t.unreachable {
-                        Some(why) => format!("{} ({})", t.locator.text(), why.as_str()),
-                        None => t.locator.text(),
-                    })
-                    .collect();
+                let places: Vec<String> = targets.iter().map(Pointer::text).collect();
                 let never = match never.as_slice() {
                     [] => String::new(),
                     paths => format!(" — never {}", paths.join(", ")),

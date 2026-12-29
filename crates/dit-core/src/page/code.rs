@@ -48,12 +48,12 @@ pub(super) struct CodeSection {
 impl Dit {
     pub(super) fn code_section(
         &self,
+        mut roots: Vec<CodeRootView>,
         title: &str,
         relations: &IssueRelations,
         purse: &mut Purse,
         command: impl Fn(&[&str]) -> FollowUp,
     ) -> Result<CodeSection, DitError> {
-        let mut roots = self.code_root_views()?;
         let any = |state| roots.iter().any(|r| r.state == state);
         let linked = self.pages_around(relations);
         let maps_unreadable = self
@@ -121,7 +121,7 @@ impl Dit {
     }
 
     /// Every registered root and whether it can answer, by id.
-    fn code_root_views(&self) -> Result<Vec<CodeRootView>, DitError> {
+    pub(crate) fn code_root_views(&self) -> Result<Vec<CodeRootView>, DitError> {
         let indexed = self.index.code_roots()?;
         let mut roots: Vec<CodeRootView> = self
             .config
@@ -149,8 +149,7 @@ impl Dit {
         linked: &BTreeSet<String>,
         roots: &[CodeRootView],
     ) -> Result<Vec<CodeItem>, DitError> {
-        let states: BTreeMap<&str, CodeRootState> =
-            roots.iter().map(|r| (r.id.as_str(), r.state)).collect();
+        let states = root_states(roots);
         let mut items = Vec::new();
         for entry in self.code_map_report()? {
             let Some(page) = self.page_at(&entry.path).filter(|p| linked.contains(p)) else {
@@ -184,6 +183,30 @@ impl Dit {
     }
 }
 
+/// The state of each root, by its id.
+pub(crate) fn root_states(roots: &[CodeRootView]) -> BTreeMap<&str, CodeRootState> {
+    roots.iter().map(|r| (r.id.as_str(), r.state)).collect()
+}
+
+/// A place somebody named in a code root. It is as reachable as its root:
+/// whether a file matches is not looked up.
+pub(crate) fn code_pointer(at: &MapPath, states: &BTreeMap<&str, CodeRootState>) -> Pointer {
+    Pointer {
+        unreachable: match states.get(at.root.as_str()) {
+            None => Some(Unreachable::NotRegistered),
+            Some(CodeRootState::Indexed) => None,
+            Some(CodeRootState::NotIndexed) => Some(Unreachable::NotIndexed),
+            Some(CodeRootState::Confined) => Some(Unreachable::Confined),
+        },
+        locator: Locator::Code {
+            root: at.root.clone(),
+            path: at.glob.clone(),
+            symbol: None,
+            line: None,
+        },
+    }
+}
+
 fn pinned_item(
     entry: MapEntryView,
     page: String,
@@ -194,20 +217,7 @@ fn pinned_item(
     let targets: Vec<Pointer> = named
         .filter_map(|written| MapPath::parse(written))
         .take(MAX_LOCATORS)
-        .map(|at| Pointer {
-            unreachable: match states.get(at.root.as_str()) {
-                None => Some(Unreachable::NotRegistered),
-                Some(CodeRootState::Indexed) => None,
-                Some(CodeRootState::NotIndexed) => Some(Unreachable::NotIndexed),
-                Some(CodeRootState::Confined) => Some(Unreachable::Confined),
-            },
-            locator: Locator::Code {
-                root: at.root,
-                path: at.glob,
-                symbol: None,
-                line: None,
-            },
-        })
+        .map(|at| code_pointer(&at, states))
         .collect();
     CodeItem::Pinned {
         targets_omitted: total - targets.len(),
