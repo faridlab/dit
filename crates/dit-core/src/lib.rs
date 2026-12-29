@@ -692,12 +692,9 @@ impl Dit {
                 }
                 continue;
             }
-            let Some(text) = self.repo.show_text(&format!("{head}:{new_path}")) else {
+            let Some((text, blob)) = self.repo.show_blob(&format!("{head}:{new_path}")) else {
                 continue;
             };
-            let blob = self
-                .repo
-                .git(&["rev-parse", &format!("{head}:{new_path}")])?;
             if dit_model::looks_like_issue_body(new_path, layout) {
                 if let Ok((issue, _)) = dit_parse::parse_issue(&text) {
                     self.index.upsert_issue(&issue, new_path, &blob)?;

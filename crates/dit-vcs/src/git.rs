@@ -531,6 +531,19 @@ impl Repo {
         self.run(&["show", revspec]).ok()
     }
 
+    /// [`Repo::show_text`] with the blob's id, in one process.
+    pub fn show_blob(&self, revspec: &str) -> Option<(String, String)> {
+        let out = self
+            .run_fed(&["cat-file", "--batch"], format!("{revspec}\n"))
+            .ok()?;
+        let end = out.iter().position(|byte| *byte == b'\n')?;
+        // `<blob> blob <size>`, or `<revspec> missing`; then the content.
+        let header = String::from_utf8_lossy(out.get(..end)?).into_owned();
+        let (id, _) = header.split_once(" blob ")?;
+        let text = String::from_utf8_lossy(out.get(end..)?).trim().to_owned();
+        Some((text, id.to_owned()))
+    }
+
     /// Every line of the committed text under `paths` matching an extended
     /// regular expression, binary files left out. No match is an empty list.
     pub fn grep_head(&self, pattern: &str, paths: &[String]) -> Result<Vec<GrepLine>, VcsError> {
