@@ -911,3 +911,120 @@ fn related_pointers_are_typed_and_ordered() {
     assert_eq!(mention["issue"], other.as_str());
     assert!(text(&dit, &id, 3000).contains("The design (digest)"));
 }
+
+/// Commit a `.dit/config.yaml` with these extra lines, and any files beside
+/// it, then open the workspace.
+fn configured(path: &std::path::Path, config: &str, files: &[(&str, &str)]) -> Dit {
+    drop(workspace(path));
+    let config = format!("schema_version: 1\nlayout: root\nnumbering: local\n{config}");
+    for (file, text) in [(".dit/config.yaml", config.as_str())].iter().chain(files) {
+        let file = path.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    commit_outside_dit(path, ".", None);
+    Dit::open(path).unwrap()
+}
+
+#[test]
+fn no_code_roots_is_unavailable_not_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship the export gate", "Body.");
+    let code = &json(&dit, &id, 3000)["sections"]["code"];
+    assert_eq!(code["availability"], "unavailable");
+    assert_eq!(code["reason"], "no_code_roots");
+    assert_eq!(code["total"], Value::Null);
+    assert_eq!(code["roots"], serde_json::json!([]));
+}
+
+#[test]
+fn a_linked_root_that_is_not_indexed_is_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gone = tmp.path().join("not-cloned-here");
+    let config = format!(
+        "repos:\n  - {{ name: other, remote: \"{}\" }}\ncode:\n  - {{ id: other, repo: other }}\n",
+        gone.display()
+    );
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let mut dit = configured(&ws, &config, &[]);
+    dit.refresh_code().unwrap();
+    let id = create(&mut dit, "Ship the export gate", "Body.");
+
+    let code = &json(&dit, &id, 3000)["sections"]["code"];
+    assert_eq!(code["availability"], "unavailable");
+    assert_eq!(code["reason"], "no_indexed_roots");
+    assert_eq!(
+        code["roots"],
+        serde_json::json!([{ "id": "other", "repo": "other", "state": "not_indexed" }])
+    );
+    assert_eq!(code["more"][0]["shell"], "dit code refresh");
+    let text = text(&dit, &id, 3000);
+    assert!(
+        text.contains("root other (other): not_indexed — dit code refresh"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_confined_workspace_names_the_linked_root_confined() {
+    let tmp = tempfile::tempdir().unwrap();
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    drop(workspace(&other));
+    commit_outside_dit(&other, "gate.ts", Some("export function runGate() {}\n"));
+    let config = format!(
+        "repos:\n  - {{ name: other, remote: \"{}\" }}\ncode:\n  - {{ id: other, repo: other }}\n",
+        other.display()
+    );
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let mut dit = configured(&ws, &config, &[]);
+    dit.refresh_code().unwrap();
+    let id = create(&mut dit, "Ship the gate", "Body.");
+    let open = &json(&dit, &id, 3000)["sections"]["code"];
+    assert_eq!(open["items"][0]["locators"][0]["locator"]["root"], "other");
+
+    dit.confine().unwrap();
+    let code = &json(&dit, &id, 3000)["sections"]["code"];
+    assert_eq!(code["roots"][0]["state"], "confined");
+    assert_eq!(code["items"], serde_json::json!([]));
+    // Refreshing would not help here, so it is not suggested.
+    assert_eq!(code["more"], serde_json::json!([]));
+}
+
+#[test]
+fn pinned_intent_comes_before_title_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = configured(
+        tmp.path(),
+        "code:\n  - { id: web, include: [\"service/**\"] }\n",
+        &[
+            ("service/export_gate.py", "def run_gate():\n    return 1\n"),
+            (
+                "docs/where.md",
+                "---\nkind: note\n---\n\n```dit-map\nmap: web\nentries:\n  - task: Add a gate\n    \
+                 example: \"web:service/export_gate.py\"\n    change: [ \"gone:src/**\" ]\n```\n",
+            ),
+        ],
+    );
+    dit.refresh_code().unwrap();
+    let id = create(&mut dit, "Ship the export gate", "See [[docs/where]].");
+
+    let code = &json(&dit, &id, 3000)["sections"]["code"];
+    assert_eq!(column(code, "basis"), ["pinned", "title_match"], "{code}");
+    let pinned = &code["items"][0];
+    assert_eq!(pinned["map"], "web");
+    assert_eq!(pinned["task"], "Add a gate");
+    assert_eq!(pinned["source"]["path"], "docs/where.md");
+    let locators = &pinned["locators"];
+    assert_eq!(locators[0]["locator"]["path"], "service/export_gate.py");
+    assert_eq!(locators[0]["reachable"], true);
+    assert_eq!(locators[1]["unreachable_reason"], "not_registered");
+    let matched = &code["items"][1]["locators"][0]["locator"];
+    assert_eq!(matched["symbol"], "run_gate");
+    assert_eq!(matched["line"], 1);
+    let search = code["more"][0]["shell"].as_str().unwrap();
+    assert!(search.starts_with("dit code where "), "{search}");
+}

@@ -20,9 +20,12 @@ use time::OffsetDateTime;
 
 use crate::{Dit, DitError, FollowUp, IndexSnapshot, IndexState, IssueBrief, IssueRelations};
 
+mod code;
 mod decisions;
 mod render;
 
+use code::CodeSection;
+pub use code::{CodeRootState, CodeRootView};
 use decisions::{PageRead, Pages};
 pub use render::{CONTEXT_SCHEMA, CONTEXT_VERSION};
 
@@ -50,7 +53,6 @@ const MAX_DECISIONS: usize = 20;
 const MAX_QUESTIONS: usize = 5;
 const MAX_COMMENTS: usize = 5;
 const MAX_RELATED: usize = 30;
-const MAX_TITLE_MATCHES: usize = 5;
 
 /// What to read, how much of it, and for whom.
 #[derive(Debug, Clone)]
@@ -108,6 +110,12 @@ pub enum Unreachable {
     Missing,
     /// It is there, and cannot be parsed.
     Unreadable,
+    /// Its code root is not registered in this workspace.
+    NotRegistered,
+    /// Its code root is not in the code map on this machine.
+    NotIndexed,
+    /// Its code root is a linked checkout, which a team server does not read.
+    Confined,
 }
 
 /// A locator and whether following it works.
@@ -202,6 +210,8 @@ pub struct IssueContext {
     /// Links the issue makes that name neither an issue nor a page's path.
     pub unresolved_links: usize,
     pub code: Section<CodeItem>,
+    pub code_roots: Vec<CodeRootView>,
+    pub code_roots_omitted: usize,
 }
 
 /// Who the issue is.
@@ -439,6 +449,15 @@ impl RelatedItem {
 /// A place in the code worth reading for this issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeItem {
+    /// An entry of a `dit-map` in a page linked with the issue.
+    Pinned {
+        /// The file to copy first, then where to change.
+        targets: Vec<Pointer>,
+        map: String,
+        task: String,
+        health: &'static str,
+        source: Locator,
+    },
     /// A file answering words of the title.
     TitleMatch {
         target: Pointer,
@@ -539,15 +558,6 @@ fn clip(text: &str, max: usize) -> (String, bool) {
     let mut chars = text.chars();
     let kept: String = chars.by_ref().take(max).collect();
     (kept, chars.next().is_some())
-}
-
-/// The words of a title worth searching code for.
-fn title_words(title: &str) -> String {
-    title
-        .split_whitespace()
-        .filter(|w| w.len() > 3)
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// The issue's comments, newest first; `comments` is oldest first.
@@ -668,7 +678,11 @@ impl Dit {
         );
         let body = purse.fill_body(&issue.body, vec![show.clone()]);
         let related = purse.fill(related, MAX_RELATED, vec![around, show]);
-        let code = purse.fill(self.title_matches(issue)?, MAX_TITLE_MATCHES, Vec::new());
+        let CodeSection {
+            items: code,
+            roots: code_roots,
+            roots_omitted: code_roots_omitted,
+        } = self.code_section(&issue.title, &relations, &mut purse, command)?;
 
         let next = request
             .budget
@@ -700,6 +714,8 @@ impl Dit {
             related,
             unresolved_links,
             code,
+            code_roots,
+            code_roots_omitted,
         })
     }
 
@@ -870,29 +886,6 @@ impl Dit {
             }
         }
         (found.into_values().collect(), unresolved.len())
-    }
-
-    /// The code map's best answers for the title's words.
-    fn title_matches(&self, issue: &Issue) -> Result<Vec<CodeItem>, DitError> {
-        let words = title_words(&clip(&issue.title, TITLE_CHARS).0);
-        Ok(self
-            .code_where(&words, MAX_TITLE_MATCHES)?
-            .into_iter()
-            .map(|hit| {
-                let (symbol, line) = hit.symbols.into_iter().next().unzip();
-                CodeItem::TitleMatch {
-                    target: Pointer::to(Locator::Code {
-                        root: hit.root,
-                        path: hit.path,
-                        symbol,
-                        line,
-                    }),
-                    terms: hit.terms,
-                    users: hit.users,
-                    generated: hit.generated,
-                }
-            })
-            .collect())
     }
 }
 

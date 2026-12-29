@@ -561,8 +561,9 @@ A link to a page path that does not exist is an item with `reachable: false`,
 
 `unavailable` with `reason: "no_code_roots"` when the workspace registers none, and with
 `reason: "no_indexed_roots"` when none of them is indexed. The revision does not cover this
-section. `more`: `code where <words>` when the title has search words; `code refresh` when a
-root is `not_indexed`.
+section. `more`: `code where <words>` when something was found and the title has search words;
+then `code refresh` when a root is `not_indexed`. `total` counts every match the search found
+(it looks at a bounded number of candidates a word), not only the five listed.
 
 | Field | Type | Nullable | Notes |
 | --- | --- | --- | --- |
@@ -1012,8 +1013,9 @@ with `confined` or `not_indexed` from the root's state; otherwise reachable.
 one of the pages linked with the issue. `MapPath::parse` splits each `example` and `change`
 string into root and glob.
 
-`title_match` items: as today, the title's words longer than 3 bytes joined by spaces, passed
-to `self.code_where(&words, 5)`. The first symbol of a match fills `symbol` and `line`.
+`title_match` items: the words longer than 3 bytes of the title's first 240 characters, each
+without a leading dash (they also go on the `code where` command line), joined by spaces and
+passed to `self.code_where`, of which the first 5 are listed. The first symbol of a match fills `symbol` and `line`.
 
 `code_where` sorts hits that come out of a `HashMap` and breaks ties by path only
 (`code.rs:1651-1658`). Add `.then(a.root.cmp(&b.root))` so two roots holding the same path
@@ -1437,10 +1439,11 @@ Guide, in `crates/dit-core/src/agent.rs` (tests in its `mod tests`):
   `dit -W <name> issue related <ref>` → `dit -W <name> issue show <ref>` for the comments and
   history. Say: quote `'#<n>'` in a shell; the page's own follow-ups use the full id; a
   comment is discussion until a decision page records it; a `conflict` between decisions is a
-  question for the decider (rule 6); `index.state` other than `current` means read again; a
+  question for the decider; `index.state` other than `current` means read again; a
   browser link opens the same issue after sign-in.
-- Test `the_spec_teaches_the_context_page`: the spec contains `dit ai page`, `--format json`,
-  `issue related`, `'#<n>'`.
+- Test `the_spec_teaches_the_context_page`: the spec contains `dit ai page '#<n>'`,
+  `--format json`, `issue related '#<n>'`, `index.state`, and that no record settles a
+  conflict.
 - Add an `unreleased` line to `changelogs/agent-news.md`.
 
 ### 9. `dit ai page --format json`, and the docs

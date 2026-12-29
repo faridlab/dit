@@ -6,10 +6,10 @@ use dit_model::{BlockerState, Readiness};
 use serde_json::{json, Map, Value};
 
 use super::{
-    availability, clip, Availability, BlockerItem, ClaimState, ClaimView, CodeItem, CommentItem,
-    ConflictKind, DecisionConflict, DecisionItem, DecisionState, Entry, IssueContext, LinkedBy,
-    Locator, Pointer, QuestionItem, RelatedItem, Relation, Section, Unreachable, DEFAULT_BUDGET,
-    MAX_BUDGET, MAX_CONTEXT_BYTES, MAX_NAMES, MIN_BUDGET, NAME_CHARS,
+    availability, clip, Availability, BlockerItem, ClaimState, ClaimView, CodeItem, CodeRootState,
+    CodeRootView, CommentItem, ConflictKind, DecisionConflict, DecisionItem, DecisionState, Entry,
+    IssueContext, LinkedBy, Locator, Pointer, QuestionItem, RelatedItem, Relation, Section,
+    Unreachable, DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MAX_NAMES, MIN_BUDGET, NAME_CHARS,
 };
 use crate::{DitError, FollowUp, IndexState};
 
@@ -44,6 +44,12 @@ impl IssueContext {
         decisions.insert("pages_not_read".into(), json!(self.pages_not_read));
         let mut related = list_json(&self.related);
         related.insert("unresolved_links".into(), json!(self.unresolved_links));
+        let mut code = list_json(&self.code);
+        code.insert(
+            "roots".into(),
+            self.code_roots.iter().map(CodeRootView::json).collect(),
+        );
+        code.insert("roots_omitted".into(), json!(self.code_roots_omitted));
         let page = json!({
             "schema": CONTEXT_SCHEMA,
             "version": CONTEXT_VERSION,
@@ -88,7 +94,7 @@ impl IssueContext {
                 "comments": comments,
                 "body": body,
                 "related": related,
-                "code": list_json(&self.code),
+                "code": code,
             },
         });
         within_cap(page.to_string().len())?;
@@ -137,6 +143,19 @@ impl IssueContext {
         self.body_text(&mut out);
         list_text(&self.related, &mut out, "related");
         list_text(&self.code, &mut out, "code to read");
+        for root in &self.code_roots {
+            let refresh = match root.state {
+                CodeRootState::Indexed => continue,
+                CodeRootState::Confined => None,
+                // The section's last follow-up, whenever a root needs it.
+                CodeRootState::NotIndexed => self.code.more.last(),
+            };
+            let refresh = refresh.map(|f| format!(" — {}", f.shell()));
+            line(
+                &mut out,
+                &format!("  {}{}", root.text(), refresh.unwrap_or_default()),
+            );
+        }
         if let Some(retry) = &self.budget.retry {
             out.push_str(&format!(
                 "\nbudget {}/{} tokens — more: {}\n",
@@ -462,6 +481,9 @@ impl Unreachable {
         match self {
             Unreachable::Missing => "missing",
             Unreachable::Unreadable => "unreadable",
+            Unreachable::NotRegistered => "not_registered",
+            Unreachable::NotIndexed => "not_indexed",
+            Unreachable::Confined => "confined",
         }
     }
 }
@@ -699,9 +721,51 @@ impl Entry for RelatedItem {
     }
 }
 
+impl CodeRootView {
+    fn json(&self) -> Value {
+        json!({ "id": self.id, "repo": self.repo, "state": self.state.as_str() })
+    }
+
+    fn text(&self) -> String {
+        let repo = self
+            .repo
+            .as_ref()
+            .map(|r| format!(" ({r})"))
+            .unwrap_or_default();
+        format!("root {}{repo}: {}", self.id, self.state.as_str())
+    }
+}
+
+impl CodeRootState {
+    fn as_str(self) -> &'static str {
+        match self {
+            CodeRootState::Indexed => "indexed",
+            CodeRootState::NotIndexed => "not_indexed",
+            CodeRootState::Confined => "confined",
+        }
+    }
+}
+
 impl Entry for CodeItem {
     fn json(&self) -> Value {
         match self {
+            CodeItem::Pinned {
+                targets,
+                map,
+                task,
+                health,
+                source,
+            } => json!({
+                "basis": "pinned",
+                "locators": targets.iter().map(|t| t.json_with(json!({}))).collect::<Vec<_>>(),
+                "map": map,
+                "task": task,
+                "health": health,
+                "source": source.json(),
+                "terms": null,
+                "users": null,
+                "generated": null,
+            }),
             CodeItem::TitleMatch {
                 target,
                 terms,
@@ -710,6 +774,10 @@ impl Entry for CodeItem {
             } => json!({
                 "basis": "title_match",
                 "locators": [target.json_with(json!({}))],
+                "map": null,
+                "task": null,
+                "health": null,
+                "source": null,
                 "terms": terms,
                 "users": users,
                 "generated": generated,
@@ -719,6 +787,26 @@ impl Entry for CodeItem {
 
     fn text(&self) -> String {
         match self {
+            CodeItem::Pinned {
+                targets,
+                map,
+                task,
+                health,
+                source,
+            } => {
+                let places: Vec<String> = targets
+                    .iter()
+                    .map(|t| match t.unreachable {
+                        Some(why) => format!("{} ({})", t.locator.text(), why.as_str()),
+                        None => t.locator.text(),
+                    })
+                    .collect();
+                format!(
+                    "{task}: {} — map {map}, {health}, in {}",
+                    places.join(", "),
+                    source.text()
+                )
+            }
             CodeItem::TitleMatch { target, users, .. } => {
                 let defines = match &target.locator {
                     Locator::Code {

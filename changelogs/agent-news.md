@@ -8,3 +8,4 @@
 0.21.0 `dit ai brief` — the session-start line: arrivals, decisions, and whether this binary moved past your guide
 0.21.0 `dit ai page <ref> --budget N` — the task's one budgeted read: the issue, what waits on it, the decisions that apply, the code to read; every cut named
 0.21.0 `dit renumber --duplicates --dry-run` — repairs `#numbers` held by several issues; run it, check the text it lists, then run it without `--dry-run`
+unreleased `dit ai page <ref> --format json` — the same budgeted read for a program: blockers with their state, decisions with what superseded them, open questions, comments and code, each with what was left out and the command that reads it

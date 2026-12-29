@@ -369,8 +369,9 @@ other sessions decided, moved and answered since your last read, one short line 
 ending with the commit to pass back next time (`--full` for the detail). A resumed session
 knows nothing that happened since its instructions were written; the brief is that
 catching-up in one read. Before starting a task, `dit ai page <ref>` opens it within a
-budget — the issue, what waits on it, the decisions that apply, the code to read — and
-names everything the budget cut. Then work this loop:
+budget — the issue, what it waits on, the decisions around it, open questions, the newest
+comments, the code to read — and names everything it left out with the command that reads
+it. Then work this loop:
 
 1. **Look before you pick.** `dit flow show <flow>` prints the whole orchestration: every
    issue by phase and lane, whether it is `ready`, `blocked`, `in-flight` or `done`, a `*`
@@ -465,9 +466,18 @@ on `issues`, `flow`, `morse`, `code` and `docs`.
 - **Find an issue before making one:** `dit list '~ "<words>"'` searches titles and bodies;
   `dit list 'status = todo AND lane = <lane>'` filters by field. A duplicate costs more than
   the search.
-- **Understand an issue before changing it:** `dit issue show '#<n>'` prints its relations
-  both ways; `dit issue related '#<n>' --depth 2` what is around it; `dit issue path '#<a>'
-  '#<b>'` why one waits on the other; `dit issue hubs` what the most open work waits on.
+- **Understand an issue before changing it:** `dit workspace list` names the workspaces,
+  `dit -W <name> ai brief` what moved, `dit -W <name> list '<DQL>'` finds the issue. Then
+  `dit ai page '#<n>'` is the first read of it, and `--format json` gives the same page to a
+  program. Its follow-up commands name the issue by full id, which a renumber never changes.
+  Go deeper with `dit issue related '#<n>' --depth 2` (what is around it), `dit issue show
+  '#<n>'` (every comment, and its relations both ways), `dit issue path '#<a>' '#<b>'` (why
+  one waits on the other) and `dit issue hubs` (what the most open work waits on).
+- **Judge what a context page says:** a comment is discussion until a decision page records
+  it. A `conflict` between decisions is one no record settles: ask the decider, never pick by
+  date. An `index.state` other than `current` means read again. A section marked
+  `unavailable` was not looked at, which is not the same as empty. The page's browser link
+  opens the same issue after sign-in.
 - **Report something:** `dit issue new "<title>"` prints `#<n>`; check it landed with
   `dit issue show '#<n>'`. Then shape it: `dit issue set '#<n>' labels=<a>,<b> lane=<lane>`.
 - **Do the work:** `dit ready --lane <lane>` → `dit claim '#<n>'` →
@@ -1464,6 +1474,22 @@ mod tests {
             "dit ai spec <topic>",
         ] {
             assert!(doc.contains(needle), "missing `{needle}`:\n{doc}");
+        }
+    }
+
+    /// An agent finds the context page, its program form and the reads past it
+    /// from the guide alone, and learns what the page does not settle.
+    #[test]
+    fn the_spec_teaches_the_context_page() {
+        let doc = agent_spec("9.9.9", &[], &[], &AgentContext::default());
+        for needle in [
+            "`dit ai page '#<n>'`",
+            "--format json",
+            "`dit issue related '#<n>'",
+            "index.state",
+            "no record settles",
+        ] {
+            assert!(doc.contains(needle), "missing {needle}: {doc}");
         }
     }
 

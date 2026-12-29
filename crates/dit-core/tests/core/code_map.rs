@@ -1050,3 +1050,33 @@ fn a_flutter_package_maps_with_parts_and_generated_files() {
     // Codegen suffixes are generated, beside any header or config glob.
     assert!(dit.code_explain("lib/main.g.dart").unwrap().generated);
 }
+
+/// Two roots can hold the same path with the same name in it. Their order
+/// came out of a hash map, so an answer could change between two runs.
+#[test]
+fn equal_matches_in_two_roots_keep_one_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    drop(workspace(tmp.path()));
+    std::fs::write(tmp.path().join("gate.ts"), "export function runGate() {}\n").unwrap();
+    std::fs::create_dir_all(tmp.path().join(".dit")).unwrap();
+    std::fs::write(
+        tmp.path().join(".dit/config.yaml"),
+        "schema_version: 1\nlayout: root\nnumbering: local\ncode:\n  - { id: b, include: [\"gate.ts\"] }\n  - { id: a, include: [\"gate.ts\"] }\n",
+    )
+    .unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    repo.add(".").unwrap();
+    repo.commit("two roots, one file").unwrap();
+    let mut dit = Dit::open(tmp.path()).unwrap();
+    dit.refresh_code().unwrap();
+
+    for _ in 0..20 {
+        let roots: Vec<String> = dit
+            .code_where("gate", 5)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.root)
+            .collect();
+        assert_eq!(roots, ["a", "b"]);
+    }
+}
