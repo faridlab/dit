@@ -134,7 +134,7 @@ We take **the way of thinking**, not the catalog of patterns. In Rust, some DDD 
 
 **Transaction rule = aggregate rule:** one `Transaction` may touch several aggregates, but it produces **one commit**. What we do **not** promise is cross-aggregate invariants — git is not a transactional database, and pretending otherwise will give birth to sagas and compensating actions that will never be correct. If a business rule needs two aggregates to be consistent, it is enforced by `dit validate` in CI, not at runtime.
 
-That commit holds **the paths the save wrote and nothing else** (`Repo::commit_paths`): git's index may hold what a person staged, or be older than the branch, so it is never committed as a whole: a save commits from an index of its own, and git's index then catches up with what the commit changed. The one exception is `dit migrate-layout`, which refuses a tree that is not clean. *Check:* `only_the_layout_migration_commits_the_whole_index` in `tests/conventions.rs`; the behaviour is in `dit-core/tests/core/saves.rs`.
+That commit holds **the paths the save wrote and nothing else** (`Repo::commit_paths`): git's index may hold what a person staged, or be older than the branch, so it is committed only when it equals the commit the save is built on, and otherwise the save commits an index of its own. The one exception is `dit migrate-layout`, which refuses a tree that is not clean. *Check:* `only_the_layout_migration_commits_the_whole_index` in `tests/conventions.rs`; the behaviour is in `dit-core/tests/core/saves.rs`.
 
 ### 3.2 The inversion that needs explaining: Domain Event
 

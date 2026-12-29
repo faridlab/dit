@@ -17,7 +17,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | The DQL query language | `crates/dit-query/src/` (lexer → parser → `compile.rs`) | `apps/web/src/lib/dql.ts` for the browser's helpers |
 | How a write reaches disk (`Transaction`) | `crates/dit-store/src/store.rs` | `dit-store/src/atomic.rs` (the only place that writes files), `dit-core/src/lib.rs` (`commit_and_absorb`) |
 | Anything that runs git | `crates/dit-vcs/src/git.rs` | Nothing outside `dit-vcs` may run git (I3) |
-| What a save commits, and when a file is too old to save over | `crates/dit-vcs/src/save.rs` | `dit-core/src/lib.rs` (`Transaction::commit`, `write_and_commit`), `dit-core/src/unfinished.rs` (finishing a save that was killed), `dit-core/tests/core/saves.rs` |
+| What a save commits, and when a file is too old to save over | `crates/dit-vcs/src/save.rs` | `dit-core/src/lib.rs` (`Transaction::commit`, `write_and_commit`), `dit-core/tests/core/saves.rs` |
 | The merge driver | `crates/dit-vcs/src/merge_driver.rs` | The I6 test in `tests/invariants.rs` — read it first |
 | Sync (fetch, rebase, push) | `crates/dit-vcs/src/sync.rs` | `dit-core/src/coordination.rs` (`Dit::sync`) |
 | History (`field_events`) | `crates/dit-vcs/src/history.rs` | `dit-index/src/events.rs` (the table, ordered by `seq` — I9) |

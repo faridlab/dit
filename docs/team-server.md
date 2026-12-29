@@ -417,7 +417,8 @@ It also clears by itself once the changes are in `main`.
 ### Clear the lock of a git that was killed
 
 While git changes a clone it keeps the file `.git/index.lock`. DIT removes one only when it can prove that its own git
-was killed. While it is there, nothing is saved. Never remove it while a git runs: that git's commit could then not be finished properly.
+was killed. While it is there, nothing is saved. Never remove it while a git runs: that git's commit could then not be
+finished properly.
 
 ```bash
 ps -e -o user,pid,etime,args | grep '[g]it '              # any git in this clone, by anybody? let it finish, stop here
