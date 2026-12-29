@@ -625,6 +625,32 @@ impl Invites {
     }
 }
 
+/// The right to change the team files under a configuration folder, against
+/// every other process on this machine. Ends when dropped, or with the
+/// process.
+#[derive(Debug)]
+pub struct EditLock {
+    _os: std::fs::File,
+}
+
+impl EditLock {
+    /// Wait for the lock. `None` where the file system has none, or when
+    /// another process keeps it for seconds, which none does on purpose:
+    /// nobody could sign in while that lasts, and what is left without the
+    /// lock is a race of milliseconds.
+    pub fn take(config_dir: &Path) -> Option<EditLock> {
+        let path = config_dir.join("team/edit.lock");
+        let patience = std::time::Duration::from_secs(5);
+        match atomic::os_lock(&path, patience) {
+            Ok(os) => Some(EditLock { _os: os }),
+            Err(e) => {
+                tracing::warn!("changing the team files without a lock: {e}");
+                None
+            }
+        }
+    }
+}
+
 /// One open password reset link — never its token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reset {
