@@ -1,0 +1,342 @@
+# Run a team server
+
+How to install, run, back up and repair `dit serve` on one Linux server. The reasons behind this design are in
+[ADR 0037](adr/0037-team-server-on-a-vps.md); what was really run to check this page is in
+[team-server-verification.md](team-server-verification.md).
+
+A team server is one more clone of your workspaces. People sign in through a browser; developers and AI sessions keep
+working in their own clones; the forge (GitHub, GitLab, …) stays in the middle.
+
+The [public README](https://github.com/faridlab/dit#run-a-team-server) has a shorter guide with a simpler layout:
+everything under one home folder, the binary included. Both work. Use one or the other: the paths differ.
+
+- [Before you start](#before-you-start)
+- [1. Install a pinned version](#1-install-a-pinned-version)
+- [2. HTTPS](#2-https)
+- [3. The first admin](#3-the-first-admin)
+- [4. The service](#4-the-service)
+- [5. Workspaces from the forge](#5-workspaces-from-the-forge)
+- [6. Invite people](#6-invite-people)
+- [7. AI sessions and developers](#7-ai-sessions-and-developers)
+- [Back up and restore](#back-up-and-restore)
+- [Upgrade and roll back](#upgrade-and-roll-back)
+- [When something is wrong](#when-something-is-wrong)
+
+## Before you start
+
+You need:
+
+- A Linux server with systemd, on x86_64 or arm64. The commands below are for Debian and Ubuntu.
+- A DNS name pointing at it, here `dit.example.com`. DIT must be at the root of its host, not under a path.
+- Ports 80 and 443 open to people (80 is for the certificate and the redirect), and SSH open to you. Port 7700 stays
+  closed: DIT listens on `127.0.0.1` only.
+- A repository on your forge that is already a DIT workspace (`dit init`, then push), on the branch `main`: background
+  sync uses `origin` and `main`.
+
+**Everyone who signs in can read every workspace on the server**, viewers included. Someone who may see only some of the
+work needs a separate team server, with its own user, folders, port and name.
+
+### What goes where
+
+| Path | What it is |
+| --- | --- |
+| `/usr/local/bin/dit` | The binary the service runs, owned by root. Each clone's merge driver names this path, so keep it fixed. |
+| `/usr/local/lib/dit/dit-<version>` | A copy of each version you installed, for rolling back |
+| `/var/lib/dit/workspaces` | `--root`: the clones |
+| `/var/lib/dit/config` | `XDG_CONFIG_HOME`. DIT keeps `dit/workspaces.yaml` and `dit/team/` (accounts, sessions, invites) in it. |
+| `/var/lib/dit/home` | The `dit` user's home: its SSH key, `known_hosts` and SSH settings |
+
+`HOME` must be the home folder the user has in `/etc/passwd`. DIT makes the deploy key under `HOME`, but `ssh` looks for
+it under the passwd entry; when the two differ, every clone and sync ends in "Permission denied".
+
+## 1. Install a pinned version
+
+As root:
+
+```bash
+apt-get install -y git openssh-client curl sudo
+useradd --system --home-dir /var/lib/dit/home --shell /usr/sbin/nologin dit
+install -d -o dit -g dit -m 700 /var/lib/dit /var/lib/dit/{home,home/.ssh,config,workspaces}
+
+version=0.20.2
+target="$(uname -m)-unknown-linux-musl"
+base="https://github.com/faridlab/dit/releases/download/v$version"
+cd "$(mktemp -d)"
+curl -fsSLO "$base/dit-$target.tar.gz"
+curl -fsSLO "$base/dit-$target.tar.gz.sha256"
+sha256sum -c "dit-$target.tar.gz.sha256" &&
+  tar -xzf "dit-$target.tar.gz" &&
+  install -D -m 755 dit "/usr/local/lib/dit/dit-$version" &&
+  install -m 755 dit /usr/local/bin/dit
+dit --version
+```
+
+The checksum comes from the same release page as the archive. It catches a damaged download, not a replaced release;
+write the digest in your own records if you install the same version on several servers.
+
+The `musl` build is static and runs on any distribution. The `gnu` build needs glibc 2.39 or newer (Ubuntu 24.04,
+Debian 13). Both contain the web pages, so there is nothing else to install.
+
+Every command that touches the server's files must run as the `dit` user, with the same two folders the service uses.
+Define this once per terminal; the rest of this page uses it:
+
+```bash
+as_dit() { sudo -u dit env HOME=/var/lib/dit/home XDG_CONFIG_HOME=/var/lib/dit/config "$@"; }
+cd /
+```
+
+## 2. HTTPS
+
+DIT does not terminate TLS. [Caddy](https://caddyserver.com/docs/install) does, and gets the certificate itself. Add the
+block from [`packaging/caddy/Caddyfile`](../packaging/caddy/Caddyfile) to `/etc/caddy/Caddyfile`, change the name, then:
+
+```bash
+caddy validate --config /etc/caddy/Caddyfile
+systemctl reload-or-restart caddy
+```
+
+Another proxy works too if it keeps the `Host` header, passes WebSockets through, and sets `X-Forwarded-For` to the
+client's address (failed sign-ins are counted by it).
+
+If you use a firewall, for example `ufw`: `ufw allow OpenSSH`, `ufw allow 80,443/tcp`, `ufw enable`.
+
+## 3. The first admin
+
+Do this once, by hand, **before** the service runs: both need port 7700.
+
+```bash
+as_dit /usr/local/bin/dit serve --public-url https://dit.example.com \
+  --root /var/lib/dit/workspaces --port 7700 --init
+```
+
+It prints a link that makes the first admin. The link works once, for one hour, and only while this command runs. Anyone
+who has it can become the admin, so do not paste it into a chat or a ticket. Open it, fill in the page, then press
+Ctrl-C.
+
+If the link expired, run the command again. Once anyone has an account, `--init` refuses to run.
+
+## 4. The service
+
+Install [`packaging/systemd/dit.service`](../packaging/systemd/dit.service) as `/etc/systemd/system/dit.service` and
+change the public URL in it. Do not add `--init`: the link would be written to the journal. Then:
+
+```bash
+systemd-analyze verify /etc/systemd/system/dit.service
+systemctl daemon-reload
+systemctl enable --now dit
+```
+
+Check it:
+
+```bash
+systemctl is-active dit
+ss -ltn | grep 7700                                                  # 127.0.0.1:7700, nothing else
+curl -s -o /dev/null -w '%{http_code}\n' https://dit.example.com/    # 200
+```
+
+And from another machine, `curl http://dit.example.com:7700/` must fail to connect.
+
+## 5. Workspaces from the forge
+
+**Check the forge's host key first.** DIT trusts a host it has never seen, because there is nobody at a terminal to ask.
+Put the key in place yourself, and that never happens:
+
+```bash
+ssh-keyscan -t ed25519 github.com > /tmp/forge.keys
+ssh-keygen -lf /tmp/forge.keys      # compare with the fingerprint your forge publishes
+as_dit tee -a /var/lib/dit/home/.ssh/known_hosts < /tmp/forge.keys
+```
+
+GitHub publishes its fingerprints
+[here](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
+
+**Then, in the browser, as an admin:**
+
+1. **Settings → Workspaces → Show the deploy key.** The server makes its key the first time and never replaces it.
+2. Add it to the repository as a deploy key **with write access**. Read access is not enough: what people change in the
+   browser is pushed.
+3. **Add workspace**, with a name and `git@github.com:acme/plan.git`.
+
+DIT clones it, sets up the merge driver and syncs it every 15 seconds. The list shows **In sync** when it works.
+An `https://` address works for public repositories only, and a token inside the address is refused.
+
+### More than one private repository on GitHub
+
+GitHub accepts a deploy key on
+[one repository only](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys).
+Either add the server's key to a machine user that can write to all of them, or give each further repository its own key
+and an SSH alias:
+
+```bash
+as_dit ssh-keygen -t ed25519 -N "" -C dit-server-second -f /var/lib/dit/home/.ssh/second
+as_dit tee -a /var/lib/dit/home/.ssh/config <<'EOF'
+Host github-second
+	HostName github.com
+	HostKeyAlias github.com
+	IdentityFile ~/.ssh/second
+	IdentitiesOnly yes
+EOF
+cat /var/lib/dit/home/.ssh/second.pub      # the deploy key for that repository
+```
+
+Then add the workspace as `git@github-second:acme/second.git`.
+
+### Change the server's key
+
+Make the new key beside the old one, and remove the old one from the forge last:
+
+```bash
+S=/var/lib/dit/home/.ssh
+as_dit ssh-keygen -t ed25519 -N "" -C "dit-server-$(date +%F)" -f $S/id_ed25519.new
+cat $S/id_ed25519.new.pub                  # add it to the forge, with write access
+as_dit env GIT_SSH_COMMAND="ssh -i $S/id_ed25519.new -o IdentitiesOnly=yes" \
+  git -C /var/lib/dit/workspaces/plan push --dry-run origin main
+as_dit mv $S/id_ed25519.new $S/id_ed25519
+as_dit mv $S/id_ed25519.new.pub $S/id_ed25519.pub
+```
+
+When the list still says **In sync** a minute later, remove the old key from the forge. No restart is needed.
+
+## 6. Invite people
+
+**Settings → People → Make invite link**, choose a role, and send the link yourself. It works once, for 7 days.
+
+| Role | Can |
+| --- | --- |
+| `viewer` | Read every workspace. The right start for a stakeholder. |
+| `member` | Also write: issues, docs, comments, claims, the board. The page offers this role first, so change it for a viewer. |
+| `admin` | Also manage people, invites, workspaces and settings, and see the deploy key |
+
+- **Who made a change.** DIT shows the person. In git the commit's author is the server (`dit <dit@dit.local>`), and
+  the person is in the message, as `Dit-Author: <alias>`. To show another server name on the forge, set `user.name` and
+  `user.email` with `git config` in that clone.
+- **Sessions** end when a person signs out, when an admin removes them, or after 30 days unused. A restart keeps them. A
+  changed role applies at once.
+- **A forgotten password** cannot be reset. Remove the person and invite them again; with the same alias their work stays
+  theirs. The last admin cannot be removed, so keep two admins.
+- **After repeated failed sign-ins** (5 for one alias, 50 from one address) sign-in waits up to 15 minutes.
+
+## 7. AI sessions and developers
+
+They do not sign in to the server. They work in their own clone, and the forge carries the changes both ways. Give an AI
+workstation **its own** forge identity — a machine user or its own deploy key — never the server's key or a person's.
+Then you can stop one without the others.
+
+```bash
+git clone git@github.com:acme/plan.git && cd plan
+dit install-driver                          # do this before the first sync
+dit workspace add . --name plan
+export DIT_ME=agent-1                       # the alias its changes carry; one per machine or agent
+dit -W plan ai spec                         # the guide an agent reads first
+dit -W plan ready                           # what can be started
+dit -W plan issue comment '#12' "Done"      # quote '#12': a bare # starts a comment in the shell
+dit -W plan sync                            # fetch, rebase, push
+```
+
+`dit sync --watch` keeps syncing, and `dit wait` waits for work to arrive.
+
+## Back up and restore
+
+The forge has everything that synced. Only the server has: accounts, the workspace list, its SSH keys, and changes not
+pushed yet. The backup holds password hashes and private keys: encrypt it and keep it private.
+
+```bash
+umask 077
+systemctl stop dit
+tar -C / -czf "/root/dit-$(date +%F).tar.gz" \
+  --exclude=.dit-cache \
+  --exclude=var/lib/dit/config/dit/team/sessions.json \
+  --exclude=var/lib/dit/config/dit/team/invites.json \
+  var/lib/dit usr/local/lib/dit etc/systemd/system/dit.service etc/caddy/Caddyfile
+systemctl start dit
+```
+
+What is left out, and why:
+
+- `.dit-cache` is the index. DIT builds it again from git.
+- `sessions.json` and `invites.json`: an old copy would bring back sessions that were ended and links that were used.
+  Without them, everyone signs in again and you make new invite links.
+
+**Restore on a clean server.** Stop the old one first, or remove its key from the forge: two servers must not run from
+one backup. Then, as root:
+
+```bash
+apt-get install -y git openssh-client curl sudo      # and Caddy, as in step 2
+useradd --system --home-dir /var/lib/dit/home --shell /usr/sbin/nologin dit
+tar -C / -xpzf dit-2027-01-31.tar.gz                 # replaces /etc/caddy/Caddyfile
+install -m 755 /usr/local/lib/dit/dit-0.20.2 /usr/local/bin/dit
+systemctl daemon-reload
+systemctl reload-or-restart caddy
+systemctl enable --now dit
+```
+
+Point the DNS name at the new server. People sign in with the passwords they had, and changes the old server had not
+pushed go out at the first sync. Then:
+
+- Look at **Settings → People**: someone removed after the backup is back, and must be removed again.
+- If the old server was lost or broken into, change every key in `/var/lib/dit/home/.ssh`.
+
+Try a restore before you need one.
+
+## Upgrade and roll back
+
+Read the release notes, take a backup, then download and check the new version as in step 1, up to the copy in
+`/usr/local/lib/dit`. Then:
+
+```bash
+systemctl stop dit
+install -m 755 "/usr/local/lib/dit/dit-$version" /usr/local/bin/dit
+systemctl start dit
+dit --version && systemctl is-active dit
+```
+
+To roll back, run the same three lines with the older `version`. If the newer version changed files in a workspace,
+restore the backup as well.
+
+`sudo dit upgrade 0.20.2` also works: it checks the download and keeps the `musl` or `gnu` build you have. Without a
+version it takes the latest release, and it keeps no old copy. The `dit` user cannot run it, because the binary is
+root's.
+
+## When something is wrong
+
+Start here:
+
+```bash
+systemctl status dit
+journalctl -u dit -n 50
+as_dit dit -W plan doctor
+```
+
+**Settings → Workspaces** shows each workspace's sync state; hold the pointer over **Needs attention** to see the file.
+
+| You see | It means | Do |
+| --- | --- | --- |
+| "Permission denied (publickey)" while adding a workspace | The forge does not have the key, or `HOME` is not the `dit` user's home | Add the deploy key. Compare `HOME` in the unit with `getent passwd dit`. |
+| "that repository is not a DIT workspace" | It has no `.dit/config.yaml` | Run `dit init` in it, push, add it again |
+| `offline` in the list | The last fetch or push failed: network, a removed key, a read-only key, or a changed host key. It does **not** say "Needs attention", so look for it. | `dit doctor` prints git's own message |
+| "REMOTE HOST IDENTIFICATION HAS CHANGED" | The forge has another host key, or someone is in between | Find the new fingerprint on the forge's site. Only if it matches: `as_dit ssh-keygen -R <host>`, then add the key as in step 5. |
+| Needs attention, `dirty tree` | A file in the server's clone was changed by hand | `as_dit git -C /var/lib/dit/workspaces/plan status`, then commit the file or put it back |
+| Needs attention, `needs a human` | The same lines were changed here and on the forge | [Finish the merge](#finish-a-merge) |
+| 502 in the browser | Caddy runs, DIT does not | `journalctl -u dit` |
+| "Address in use" | `--init` and the service at the same time, or another program | Stop one of them |
+| "this server only answers at its public address" | The name in the browser is not the one in `--public-url`, or the proxy changes `Host` | Make them the same |
+| "this request did not come from DIT's own page" | `--public-url` has another scheme, name or port than the browser | Make them the same |
+| Nobody can sign in; the journal says `accounts.json can be read by other users` | Its permissions were changed | `chmod 600` on the file it names, then `systemctl restart dit` |
+| No certificate | DNS does not point here, or port 80 or 443 is closed | `journalctl -u caddy` |
+| Two issues have the same `#number` | Two clones made an issue at the same time | Use the `ref`, which never changes. From 0.21.0, `dit renumber --duplicates` in one clone repairs the numbers. |
+
+### Finish a merge
+
+Until this is done, **nobody can save changes in that workspace**, and it cannot be fixed from another clone: the merge
+is stopped halfway in the server's own. Reading still works, and so do the other workspaces.
+
+```bash
+cd /var/lib/dit/workspaces/plan
+as_dit git status                            # the files "both modified"
+as_dit git diff                              # what each side says
+as_dit nano docs/plan.md                     # keep what is right, delete the <<<<<<< ||||||| ======= >>>>>>> lines
+as_dit git add docs/plan.md
+as_dit env GIT_EDITOR=true git rebase --continue
+```
+
+The list says **In sync** again within a minute. If you are not sure, copy the file somewhere else before you edit it.

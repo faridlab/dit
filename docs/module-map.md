@@ -40,6 +40,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | The token, `Host` check or CSP | `crates/dit-server/src/security.rs` | `dit-server/tests/security.rs` — test-first is mandatory here |
 | Serving many workspaces | `crates/dit-server/src/hub.rs` | `dit-server/tests/hub.rs` |
 | The macOS menu bar app | `crates/dit-tray/src/app.rs` | `server.rs` (the child `dit ui`), `update.rs`, `git.rs` |
+| How a team server is installed and run | `docs/team-server.md` | `packaging/systemd/dit.service`, `packaging/caddy/Caddyfile`; record what you ran in `docs/team-server-verification.md` |
 | Packaging and releases | `scripts/build-macos-app.sh`, `packaging/homebrew/dit.rb` | `.github/workflows/ci.yml` (`release-artifact`, `macos-app`) |
 
 ## The web app (`apps/web/src`)
