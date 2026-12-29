@@ -1204,3 +1204,158 @@ fn a_page_git_cannot_read_is_an_error_not_a_missing_page() {
     let read = dit.issue_context(&ContextRequest::new(id.as_str(), 3000));
     assert!(matches!(read, Err(DitError::Vcs(_))), "{read:?}");
 }
+
+/// The file of an issue or a comment, by a line its text holds.
+fn file_holding(path: &std::path::Path, text: &str) -> String {
+    let repo = Repo::open(path).unwrap();
+    let found = repo.git(&["grep", "-l", "-F", text, "--", "issues"]);
+    found.unwrap().trim().to_owned()
+}
+
+const BROKEN: &str = "---\nid: [unclosed\n---\n\nText.\n";
+
+/// A comment that does not parse is not a comment that does not exist.
+#[test]
+fn an_unreadable_comment_is_said_not_dropped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Drafts", "Body.");
+    let other = create(&mut dit, "Elsewhere", "Body.");
+    comment(&mut dit, &id, "farid", None, "Seven days it is.");
+    let file = file_holding(tmp.path(), "Seven days it is.");
+    commit_outside_dit(tmp.path(), &file, Some(BROKEN));
+    dit.catch_up().unwrap();
+
+    let page = json(&dit, &id, 3000);
+    let comments = &page["sections"]["comments"];
+    assert_eq!(comments["unreadable"], 1);
+    assert_eq!(comments["availability"], "partial");
+    assert_eq!(comments["total"], 0);
+    assert_eq!(comments["more"][0]["shell"], "dit reindex");
+    // An unanswered question may be in the file nobody can read.
+    assert_eq!(page["sections"]["questions"]["availability"], "partial");
+    let text = text(&dit, &id, 3000);
+    assert!(text.contains("1 comment file cannot be read"), "{text}");
+
+    let clean = json(&dit, &other, 3000);
+    assert_eq!(clean["sections"]["comments"]["unreadable"], 0);
+    assert_eq!(clean["sections"]["comments"]["availability"], "complete");
+}
+
+#[test]
+fn an_unreadable_blocker_is_not_called_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let blocker = create(&mut dit, "The broken one", "Body.");
+    let id = issue_with(
+        &mut dit,
+        "Waits",
+        FieldPatch {
+            blocked_by: Some(vec![blocker]),
+            epic: Some(blocker),
+            ..FieldPatch::default()
+        },
+    );
+    let file = file_holding(tmp.path(), "The broken one");
+    commit_outside_dit(tmp.path(), &file, Some(BROKEN));
+    dit.catch_up().unwrap();
+
+    let page = json(&dit, &id, 3000);
+    let item = &page["sections"]["blockers"]["items"][0];
+    assert_eq!(item["state"], "unreadable");
+    assert_eq!(item["reachable"], false);
+    assert_eq!(item["unreachable_reason"], "unreadable");
+    // Still broken for whoever wants to pick the issue up.
+    assert_eq!(page["readiness"]["state"], "blocked");
+    let epic = &page["sections"]["related"]["items"][0];
+    assert_eq!(epic["unreachable_reason"], "unreadable");
+    let text = text(&dit, &id, 3000);
+    assert!(!text.contains("not in the index"), "{text}");
+    assert!(text.contains("its file cannot be read"), "{text}");
+}
+
+#[test]
+fn a_pinned_entry_says_what_never_to_touch_and_what_it_left_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let change: Vec<String> = (0..10).map(|n| format!("\"web:src/{n}/**\"")).collect();
+    let map = format!(
+        "---\nkind: note\n---\n\n```dit-map\nmap: web\nentries:\n  - task: Add a gate\n    \
+         why: The generator overwrites the rest.\n    example: \"web:src/gate.ts\"\n    \
+         change: [{}]\n    never: [ \"web:src/generated/**\" ]\n```\n",
+        change.join(", ")
+    );
+    let mut dit = configured(
+        tmp.path(),
+        "code:\n  - { id: web, include: [\"src/**\"] }\n",
+        &[
+            ("src/gate.ts", "export const x = 1;\n"),
+            ("docs/where.md", &map),
+        ],
+    );
+    dit.refresh_code().unwrap();
+    let id = create(&mut dit, "Ship", "See [[docs/where]].");
+
+    let page = json(&dit, &id, 3000);
+    let pinned = &page["sections"]["code"]["items"][0];
+    assert_eq!(pinned["locators"].as_array().unwrap().len(), 8);
+    assert_eq!(pinned["locators_omitted"], 3);
+    assert_eq!(pinned["never"], serde_json::json!(["web:src/generated/**"]));
+    assert_eq!(pinned["why"], "The generator overwrites the rest.");
+    let text = text(&dit, &id, 3000);
+    for said in [
+        " and 3 more",
+        "never web:src/generated/**",
+        "The generator overwrites the rest.",
+    ] {
+        assert!(text.contains(said), "missing {said}: {text}");
+    }
+}
+
+#[test]
+fn a_map_that_does_not_parse_is_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = configured(
+        tmp.path(),
+        "code:\n  - { id: web, include: [\"src/**\"] }\n",
+        &[
+            ("src/gate.ts", "export const x = 1;\n"),
+            (
+                "docs/where.md",
+                "---\nkind: note\n---\n\n```dit-map\nmap: web\nentries:\n  - task: Add a gate\n    \
+                 example: no-root\n```\n",
+            ),
+        ],
+    );
+    dit.refresh_code().unwrap();
+    let id = create(&mut dit, "Ship", "See [[docs/where]].");
+    let code = &json(&dit, &id, 3000)["sections"]["code"];
+    assert_eq!(code["maps_unreadable"], 1);
+    assert_eq!(code["availability"], "partial");
+    assert!(text(&dit, &id, 3000)
+        .contains("1 code map in a linked page cannot be read: dit code check"));
+}
+
+#[test]
+fn code_is_partial_while_a_root_was_not_searched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gone = tmp.path().join("not-cloned-here");
+    let config = format!(
+        "repos:\n  - {{ name: other, remote: \"{}\" }}\ncode:\n  \
+         - {{ id: web, include: [\"src/**\"] }}\n  - {{ id: other, repo: other }}\n",
+        gone.display()
+    );
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let mut dit = configured(&ws, &config, &[("src/a.ts", "export const x = 1;\n")]);
+    dit.refresh_code().unwrap();
+    let id = create(&mut dit, "Unmatched words entirely", "Body.");
+
+    let code = &json(&dit, &id, 3000)["sections"]["code"];
+    assert_eq!(code["total"], 0);
+    assert_eq!(code["availability"], "partial");
+    let text = text(&dit, &id, 3000);
+    assert!(
+        text.contains("code to read: none found, but not everything could be read\n  root other"),
+        "{text}"
+    );
+}

@@ -114,11 +114,13 @@ which are loaded from the working tree when the workspace opens.
 **Sections say what they left out.** Each section reports `availability` (`complete`,
 `partial`, `omitted`, `unavailable`), a total, how many are shown, how many were dropped by
 the budget and how many by a fixed limit, and the commands that read the rest. An empty
-section is `complete` with a total of 0. A section that could not be computed is
-`unavailable` with a reason. The two are never the same output.
+section is `complete` with a total of 0. A section made from something that could not be read or
+searched in full (a comment file that does not parse, a page past the read limit, a code root
+that is not indexed) is `partial` and says how much. One that could not be computed is
+`unavailable` with a reason. No two of these are the same output.
 
 **Blockers are judged, not filtered.** Every `blocked_by` entry appears with a state:
-`missing` (not in the index), `cancelled` (in an exit status: a broken dependency), `waiting`
+`missing` (not in the index), `unreadable` (its file does not parse), `cancelled` (in an exit status: a broken dependency), `waiting`
 (not through the configured gate) or `satisfied`. One function in `dit-model` makes this
 judgment and `readiness` uses it, so the page and `dit claim` cannot disagree.
 
@@ -137,7 +139,7 @@ superseding both. A decision that a page linking to it may have replaced is `unk
 inferred from dates, file order or comments. A page name is accepted with or without `.md`.
 
 **Code hints rank authored evidence first.** Entries of a `dit-map` held by a page linked with
-the issue come first (`pinned`); title-word matches come second and are labelled
+the issue come first (`pinned`), with the paths they say never to touch and why; title-word matches come second and are labelled
 `title_match`. Every configured code root is listed with its state, so a linked root that is
 not indexed, or one a team server will not read (ADR 0037), is said instead of silently
 contributing nothing.

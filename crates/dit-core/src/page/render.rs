@@ -37,6 +37,7 @@ impl IssueContext {
         body.insert("source".into(), id.json());
         let mut comments = list_json(&self.comments);
         comments.insert("order".into(), json!("newest_first"));
+        comments.insert("unreadable".into(), json!(self.comments_unreadable));
         let mut decisions = list_json(&self.decisions);
         decisions.insert(
             "conflicts".into(),
@@ -53,6 +54,7 @@ impl IssueContext {
             self.code_roots.iter().map(CodeRootView::json).collect(),
         );
         code.insert("roots_omitted".into(), json!(self.code_roots_omitted));
+        code.insert("maps_unreadable".into(), json!(self.code_maps_unreadable));
         let page = json!({
             "schema": CONTEXT_SCHEMA,
             "version": CONTEXT_VERSION,
@@ -150,6 +152,15 @@ impl IssueContext {
         }
         list_text(&self.questions, &mut out, "open questions");
         list_text(&self.comments, &mut out, "comments, newest first");
+        if self.comments_unreadable > 0 {
+            let files = plural(self.comments_unreadable, "comment file");
+            let name_them = self.comments.more.last();
+            let name_them = name_them.map(|f| format!(": {}", f.shell()));
+            out.push_str(&format!(
+                "  {files} cannot be read{}\n",
+                name_them.unwrap_or_default()
+            ));
+        }
         self.body_text(&mut out);
         list_text(&self.related, &mut out, "related");
         list_text(&self.code, &mut out, "code to read");
@@ -165,6 +176,17 @@ impl IssueContext {
                 &mut out,
                 &format!("  {}{}", root.text(), refresh.unwrap_or_default()),
             );
+        }
+        if self.code_maps_unreadable > 0 {
+            let check = ["code", "check"].map(str::to_owned);
+            let maps = plural(self.code_maps_unreadable, "code map");
+            let check = self.code.more.iter().find(|f| f.argv.ends_with(&check));
+            out.push_str(&format!(
+                "  {maps} in a linked page cannot be read{}\n",
+                check
+                    .map(|f| format!(": {}", f.shell()))
+                    .unwrap_or_default()
+            ));
         }
         if let Some(retry) = &self.budget.retry {
             out.push_str(&format!(
@@ -301,6 +323,10 @@ fn lane_text(lane: &Option<String>) -> String {
 fn short_commit(sha: &Option<String>) -> String {
     sha.as_ref()
         .map_or_else(|| "none".to_owned(), |sha| clip(sha, 12).0)
+}
+
+fn plural(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 /// How a list cut at its limit ends.
@@ -513,12 +539,26 @@ impl Unreachable {
     }
 }
 
+impl BlockerItem {
+    /// An unreadable blocker is judged like a missing one, and is not one.
+    fn state_word(&self) -> &'static str {
+        if self.unreadable {
+            "unreadable"
+        } else {
+            blocker_word(self.state)
+        }
+    }
+}
+
 impl Entry for BlockerItem {
     fn json(&self) -> Value {
         let found = self.found.as_ref();
         let pointer = Pointer {
             locator: Locator::Issue { id: self.id },
-            unreachable: found.is_none().then_some(Unreachable::Missing),
+            unreachable: found.is_none().then_some(match self.unreadable {
+                true => Unreachable::Unreadable,
+                false => Unreachable::Missing,
+            }),
         };
         pointer.json_with(json!({
             "short_ref": self.id.short_ref().as_str(),
@@ -526,16 +566,20 @@ impl Entry for BlockerItem {
             "title": found.map(|b| &b.title),
             "status": found.map(|b| &b.status),
             "lane": found.and_then(|b| b.lane.as_ref()),
-            "state": blocker_word(self.state),
+            "state": self.state_word(),
             "claim": found.and_then(|b| b.claim.as_ref()).map(ClaimView::json),
         }))
     }
 
     fn text(&self) -> String {
-        let state = blocker_word(self.state);
+        let state = self.state_word();
         let Some(b) = &self.found else {
+            let why = match self.unreadable {
+                true => "its file cannot be read",
+                false => "not in the index",
+            };
             return format!(
-                "{state:<9}  {} — not in the index ({})",
+                "{state:<10} {} — {why} ({})",
                 self.id.short_ref(),
                 self.id.as_str()
             );
@@ -546,7 +590,7 @@ impl Entry for BlockerItem {
             .map(|c| format!(", {}", c.text()))
             .unwrap_or_default();
         format!(
-            "{state:<9}  {} {} — {}{}{claim}",
+            "{state:<10} {} {} — {}{}{claim}",
             handle(b.number, &self.id),
             b.title,
             b.status,
@@ -793,6 +837,9 @@ impl Entry for CodeItem {
         match self {
             CodeItem::Pinned {
                 targets,
+                targets_omitted,
+                never,
+                why,
                 map,
                 task,
                 health,
@@ -800,6 +847,9 @@ impl Entry for CodeItem {
             } => json!({
                 "basis": "pinned",
                 "locators": targets.iter().map(|t| t.json_with(json!({}))).collect::<Vec<_>>(),
+                "locators_omitted": targets_omitted,
+                "never": never,
+                "why": why,
                 "map": map,
                 "task": task,
                 "health": health,
@@ -816,6 +866,9 @@ impl Entry for CodeItem {
             } => json!({
                 "basis": "title_match",
                 "locators": [target.json_with(json!({}))],
+                "locators_omitted": 0,
+                "never": null,
+                "why": null,
                 "map": null,
                 "task": null,
                 "health": null,
@@ -831,6 +884,9 @@ impl Entry for CodeItem {
         match self {
             CodeItem::Pinned {
                 targets,
+                targets_omitted,
+                never,
+                why,
                 map,
                 task,
                 health,
@@ -843,9 +899,16 @@ impl Entry for CodeItem {
                         None => t.locator.text(),
                     })
                     .collect();
+                let never = match never.as_slice() {
+                    [] => String::new(),
+                    paths => format!(" — never {}", paths.join(", ")),
+                };
+                let why = why.as_ref().map(|w| format!(" — why: {w}"));
                 format!(
-                    "{task}: {} — map {map}, {health}, in {}",
+                    "{task}: {}{}{never}{} — map {map}, {health}, in {}",
                     places.join(", "),
+                    and_more(*targets_omitted),
+                    why.unwrap_or_default(),
                     source.text()
                 )
             }

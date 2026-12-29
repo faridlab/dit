@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use dit_model::{
-    claim_liveness, format_rfc3339, parse_rfc3339, BlockerState, ClaimLiveness, Comment, Gate,
-    Issue, IssueId, IssueKind, Priority, ProofMode, Readiness, StatusCategory,
+    claim_liveness, format_rfc3339, parse_rfc3339, BlockerState, ClaimLiveness, Comment,
+    DataLayout, Gate, Issue, IssueId, IssueKind, Priority, ProofMode, Readiness, StatusCategory,
 };
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -215,6 +215,9 @@ pub struct IssueContext {
     pub pages_unreadable: usize,
     pub questions: Section<QuestionItem>,
     pub comments: Section<CommentItem>,
+    /// Comment files of this issue that do not parse, so neither the comments
+    /// nor the open questions hold them.
+    pub comments_unreadable: usize,
     pub body: BodySection,
     pub related: Section<RelatedItem>,
     /// Links the issue makes that name neither an issue nor a page's path.
@@ -222,6 +225,8 @@ pub struct IssueContext {
     pub code: Section<CodeItem>,
     pub code_roots: Vec<CodeRootView>,
     pub code_roots_omitted: usize,
+    /// `dit-map` fences in linked pages that do not parse.
+    pub code_maps_unreadable: usize,
 }
 
 /// Who the issue is.
@@ -308,6 +313,8 @@ pub struct BlockerItem {
     pub state: BlockerState,
     /// `None` when the blocker is not in the index.
     pub found: Option<BlockerFacts>,
+    /// It is not in the index because its file does not parse.
+    pub unreadable: bool,
 }
 
 /// What the index knows of a blocker.
@@ -428,12 +435,15 @@ pub struct RelatedItem {
 }
 
 impl RelatedItem {
-    fn issue(relation: Relation, issue: &IssueBrief) -> RelatedItem {
+    fn issue(relation: Relation, issue: &IssueBrief, broken: &BrokenFiles) -> RelatedItem {
         RelatedItem {
             relation,
             pointer: Pointer {
                 locator: Locator::Issue { id: issue.id },
-                unreachable: issue.gone.then_some(Unreachable::Missing),
+                unreachable: issue.gone.then(|| match broken.holds_issue(&issue.id) {
+                    true => Unreachable::Unreadable,
+                    false => Unreachable::Missing,
+                }),
             },
             number: issue.number,
             title: (!issue.gone).then(|| clip(&issue.title, TITLE_CHARS).0),
@@ -470,6 +480,10 @@ pub enum CodeItem {
     Pinned {
         /// The file to copy first, then where to change.
         targets: Vec<Pointer>,
+        targets_omitted: usize,
+        /// Where not to make the change, as written: `root:glob`.
+        never: Vec<String>,
+        why: Option<String>,
         map: String,
         task: String,
         health: &'static str,
@@ -568,6 +582,37 @@ impl Purse {
             text: lines.join("\n"),
             more: if total == 0 { Vec::new() } else { more },
         }
+    }
+}
+
+/// The issue and comment files at HEAD that do not parse. The index holds
+/// nothing of them, which must not read as there being nothing.
+struct BrokenFiles {
+    paths: Vec<String>,
+    layout: DataLayout,
+}
+
+impl BrokenFiles {
+    /// Whether this issue's own file is one of them.
+    fn holds_issue(&self, id: &IssueId) -> bool {
+        let prefix = dit_store::Layout::issue_folder_prefix(id);
+        self.paths.iter().any(|path| {
+            dit_model::looks_like_issue_body(path, self.layout)
+                && path
+                    .rsplit('/')
+                    .nth(1)
+                    .is_some_and(|f| f.starts_with(&prefix))
+        })
+    }
+
+    /// How many comments of the issue whose file is `issue_path` are.
+    fn comments_of(&self, issue_path: &str) -> usize {
+        let folder = issue_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let comments = format!("{folder}/comments/");
+        self.paths
+            .iter()
+            .filter(|p| p.starts_with(&comments))
+            .count()
     }
 }
 
@@ -672,11 +717,20 @@ impl Dit {
             conflicts,
             conflicts_omitted,
         } = self.decisions_around(&id, &relations, &mut pages)?;
-        let (related, unresolved_links) = self.related_items(&relations, &decisions, &pages);
+        let broken = BrokenFiles {
+            paths: self
+                .unreadable_files()?
+                .into_iter()
+                .map(|f| f.path)
+                .collect(),
+            layout: self.layout(),
+        };
+        let (related, unresolved_links) =
+            self.related_items(&relations, &decisions, &pages, &broken);
         let (pages_not_read, pages_unreadable) = (pages.not_read(), pages.unreadable());
 
         let blockers = purse.fill(
-            self.blocker_items(issue, request.now)?,
+            self.blocker_items(issue, &broken, request.now)?,
             MAX_BLOCKERS,
             vec![show.clone(), around.clone()],
         );
@@ -689,22 +743,30 @@ impl Dit {
             None => Section::unavailable("no_revision", vec![show.clone()]),
         };
         let comments = self.comments(&id)?;
-        let questions = purse.fill(
+        let comments_unreadable = broken.comments_of(&hit.path);
+        // `reindex` names each file it skips, and why.
+        let find_broken = (comments_unreadable > 0).then(|| command(&["reindex"]));
+        let mut questions = purse.fill(
             self.question_items(issue, &comments),
             MAX_QUESTIONS,
             vec![show.clone()],
         );
-        let comments = purse.fill(
+        let mut comments = purse.fill(
             comment_items(&id, &comments),
             MAX_COMMENTS,
             vec![show.clone()],
         );
+        questions.incomplete = comments_unreadable > 0;
+        comments.incomplete = comments_unreadable > 0;
+        questions.more.extend(find_broken.clone());
+        comments.more.extend(find_broken);
         let body = purse.fill_body(&issue.body, vec![show.clone()]);
         let related = purse.fill(related, MAX_RELATED, vec![around, show]);
         let CodeSection {
             items: code,
             roots: code_roots,
             roots_omitted: code_roots_omitted,
+            maps_unreadable: code_maps_unreadable,
         } = self.code_section(&issue.title, &relations, &mut purse, command)?;
 
         let next = request
@@ -735,12 +797,14 @@ impl Dit {
             pages_unreadable,
             questions,
             comments,
+            comments_unreadable,
             body,
             related,
             unresolved_links,
             code,
             code_roots,
             code_roots_omitted,
+            code_maps_unreadable,
         })
     }
 
@@ -790,6 +854,7 @@ impl Dit {
     fn blocker_items(
         &self,
         issue: &Issue,
+        broken: &BrokenFiles,
         now: OffsetDateTime,
     ) -> Result<Vec<BlockerItem>, DitError> {
         let mut items = Vec::new();
@@ -799,6 +864,7 @@ impl Dit {
             items.push(BlockerItem {
                 id: *id,
                 state: dit_model::blocker_state(status, &self.workflow, None),
+                unreadable: found.is_none() && broken.holds_issue(id),
                 found: found.map(|b| BlockerFacts {
                     number: b.number,
                     claim: ClaimView::of(&b, now, self.claim_ttl_minutes()),
@@ -849,6 +915,7 @@ impl Dit {
         relations: &IssueRelations,
         decisions: &[DecisionItem],
         pages: &Pages<'_>,
+        broken: &BrokenFiles,
     ) -> (Vec<RelatedItem>, usize) {
         let own = relations.issue.id;
         // Keyed by what makes two entries the same, in the order shown.
@@ -866,7 +933,7 @@ impl Dit {
             (Relation::Feeds, &relations.feeds),
         ] {
             for issue in issues {
-                add(RelatedItem::issue(relation, issue));
+                add(RelatedItem::issue(relation, issue, broken));
             }
         }
         // A link to or from a blocker says nothing its own section does not.
@@ -878,7 +945,7 @@ impl Dit {
         for link in &relations.links_out {
             match (&link.issue, decisions::page_path(&link.target)) {
                 (Some(issue), _) if listed(issue) => {}
-                (Some(issue), _) => add(RelatedItem::issue(Relation::LinksTo, issue)),
+                (Some(issue), _) => add(RelatedItem::issue(Relation::LinksTo, issue, broken)),
                 (None, Some(page)) if is_decision(&page) => {}
                 (None, Some(page)) => add(RelatedItem::page(Relation::LinksTo, page, pages)),
                 (None, None) => {
@@ -900,7 +967,9 @@ impl Dit {
                     doc_kind: None,
                 }),
                 (Some(issue), None, _) if listed(issue) => {}
-                (Some(issue), None, _) => add(RelatedItem::issue(Relation::LinkedFrom, issue)),
+                (Some(issue), None, _) => {
+                    add(RelatedItem::issue(Relation::LinkedFrom, issue, broken))
+                }
                 (None, _, Some(source)) => match self.page_at(source) {
                     Some(page) if !is_decision(&page) => {
                         add(RelatedItem::page(Relation::LinkedFrom, page, pages));

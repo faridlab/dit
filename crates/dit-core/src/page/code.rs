@@ -42,6 +42,7 @@ pub(super) struct CodeSection {
     pub items: Section<CodeItem>,
     pub roots: Vec<CodeRootView>,
     pub roots_omitted: usize,
+    pub maps_unreadable: usize,
 }
 
 impl Dit {
@@ -54,14 +55,27 @@ impl Dit {
     ) -> Result<CodeSection, DitError> {
         let mut roots = self.code_root_views()?;
         let any = |state| roots.iter().any(|r| r.state == state);
-        let refresh = any(CodeRootState::NotIndexed).then(|| command(&["code", "refresh"]));
+        let linked = self.pages_around(relations);
+        let maps_unreadable = self
+            .code_map_problems()?
+            .iter()
+            .filter(|(_, path, _, _)| self.page_at(path).is_some_and(|p| linked.contains(&p)))
+            .count();
+        // What mends each gap: `check` names a map's problem.
+        let mut mend = Vec::new();
+        if maps_unreadable > 0 {
+            mend.push(command(&["code", "check"]));
+        }
+        if any(CodeRootState::NotIndexed) {
+            mend.push(command(&["code", "refresh"]));
+        }
         let items = if roots.is_empty() {
-            Section::unavailable("no_code_roots", Vec::new())
+            Section::unavailable("no_code_roots", mend)
         } else if !any(CodeRootState::Indexed) {
-            Section::unavailable("no_indexed_roots", refresh.into_iter().collect())
+            Section::unavailable("no_indexed_roots", mend)
         } else {
             let words = title_words(title);
-            let mut items = self.pinned_items(relations, &roots)?;
+            let mut items = self.pinned_items(&linked, &roots)?;
             let mut matches = self.title_matches(&words)?;
             let total = items.len() + matches.len();
             items.truncate(MAX_PINNED);
@@ -77,7 +91,9 @@ impl Dit {
                 search.extend(words.iter().map(String::as_str));
                 section.more.push(command(&search));
             }
-            section.more.extend(refresh);
+            section.more.extend(mend);
+            section.incomplete =
+                maps_unreadable > 0 || roots.iter().any(|r| r.state != CodeRootState::Indexed);
             section
         };
         let roots_omitted = roots.len().saturating_sub(MAX_NAMES);
@@ -90,7 +106,18 @@ impl Dit {
             items,
             roots,
             roots_omitted,
+            maps_unreadable,
         })
+    }
+
+    /// The pages the issue links, and those that link it.
+    fn pages_around(&self, relations: &IssueRelations) -> BTreeSet<String> {
+        let out = relations.links_out.iter().filter(|l| l.issue.is_none());
+        let named = out.filter_map(|l| super::decisions::page_path(&l.target));
+        let back = relations.links_in.iter().filter_map(|l| l.page.as_ref());
+        named
+            .chain(back.filter_map(|path| self.page_at(path)))
+            .collect()
     }
 
     /// Every registered root and whether it can answer, by id.
@@ -119,20 +146,9 @@ impl Dit {
     /// The map entries written in a page the issue links, or that links it.
     fn pinned_items(
         &self,
-        relations: &IssueRelations,
+        linked: &BTreeSet<String>,
         roots: &[CodeRootView],
     ) -> Result<Vec<CodeItem>, DitError> {
-        let mut linked: BTreeSet<String> = relations
-            .links_out
-            .iter()
-            .filter_map(|l| super::decisions::page_path(l.page.as_ref()?))
-            .collect();
-        linked.extend(
-            relations
-                .links_in
-                .iter()
-                .filter_map(|l| self.page_at(l.page.as_ref()?)),
-        );
         let states: BTreeMap<&str, CodeRootState> =
             roots.iter().map(|r| (r.id.as_str(), r.state)).collect();
         let mut items = Vec::new();
@@ -173,10 +189,9 @@ fn pinned_item(
     page: String,
     states: &BTreeMap<&str, CodeRootState>,
 ) -> CodeItem {
-    let targets = entry
-        .example
-        .iter()
-        .chain(&entry.change)
+    let named = entry.example.iter().chain(&entry.change);
+    let total = named.clone().count();
+    let targets: Vec<Pointer> = named
         .filter_map(|written| MapPath::parse(written))
         .take(MAX_LOCATORS)
         .map(|at| Pointer {
@@ -195,7 +210,10 @@ fn pinned_item(
         })
         .collect();
     CodeItem::Pinned {
+        targets_omitted: total - targets.len(),
         targets,
+        never: entry.never,
+        why: entry.why,
         map: clip(&entry.map, NAME_CHARS).0,
         task: clip(&entry.task, TITLE_CHARS).0,
         health: match entry.health {

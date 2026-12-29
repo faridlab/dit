@@ -446,18 +446,21 @@ Every entry of the issue's `blocked_by`. Limit 50. Never `unavailable`.
 
 | Field | Type | Nullable | Notes |
 | --- | --- | --- | --- |
-| `locator`, `reachable`, `unreachable_reason` | | | `issue`; unreachable only as `missing` |
+| `locator`, `reachable`, `unreachable_reason` | | | `issue`; unreachable as `missing`, or as `unreadable`: its file is there and does not parse |
 | `short_ref` | string | no | Derived from the id, so present even when the issue is missing |
 | `number` | integer | yes | |
-| `title` | string | yes | `null` when missing; at most 240 characters |
-| `status` | string | yes | `null` when missing |
+| `title` | string | yes | `null` when missing or unreadable; at most 240 characters |
+| `status` | string | yes | `null` when missing or unreadable |
 | `lane` | string | yes | |
-| `state` | enum | no | `missing`, `cancelled`, `waiting`, `satisfied` |
+| `state` | enum | no | `missing`, `unreadable`, `cancelled`, `waiting`, `satisfied` |
 | `claim` | claim | yes | |
 
-Order: `state` in the order `missing`, `cancelled`, `waiting`, `satisfied`; then `id` ascending.
+Order: `state` in the order `missing` and `unreadable` together, `cancelled`, `waiting`,
+`satisfied`; then `id` ascending.
 
-`state` comes from `dit_model::blocker_state` (section 6.1) with the configured gate.
+`state` comes from `dit_model::blocker_state` (section 6.1) with the configured gate. An unreadable
+blocker is judged like a missing one, broken for whoever wants to claim the issue, and named for
+what it is.
 
 ### 5.7 `sections.decisions`
 
@@ -504,12 +507,14 @@ Threads on this issue whose latest comment is not from the lane's own voice: the
 | `last_at` | string | no | RFC 3339 as authored |
 | `replies` | integer | no | |
 
-Order: `last_at` descending, then the root comment's `id` descending.
+Order: `last_at` descending, then the root comment's `id` descending. The section is `partial`
+when `sections.comments.unreadable` is not 0: the question may be in a file nobody can read.
 
 ### 5.9 `sections.comments`
 
-`total` is every comment on the issue. Limit 5: the most recent. `more`: `issue show <id>`,
-always present when `total > 0`, also when every excerpt was dropped.
+`total` is every comment on the issue that could be read. Limit 5: the most recent. `more`:
+`issue show <id>`, always present when `total > 0`, also when every excerpt was dropped; and
+`reindex`, which names each file it skips, when `unreadable` is not 0.
 
 | Field | Type | Nullable | Notes |
 | --- | --- | --- | --- |
@@ -520,7 +525,8 @@ always present when `total > 0`, also when every excerpt was dropped.
 | `excerpt` | string | yes | First non-empty line, at most 160 characters; `null` when the budget did not allow it |
 | `excerpt_truncated` | boolean | no | |
 
-Extra section field: `order`, always `"newest_first"`.
+Extra section fields: `order`, always `"newest_first"`; `unreadable` (integer), the comment
+files of this issue that do not parse. The section is `partial` when that is not 0.
 Order: `at` descending, then `id` descending (the reverse of `Index::comments_for`).
 
 `availability` counts comments, not excerpts: a comment shown without its excerpt is still shown.
@@ -569,14 +575,18 @@ A link to a page path that does not exist is an item with `reachable: false`,
 
 `unavailable` with `reason: "no_code_roots"` when the workspace registers none, and with
 `reason: "no_indexed_roots"` when none of them is indexed. The revision does not cover this
-section. `more`: `code where <words>` when something was found and the title has search words;
-then `code refresh` when a root is `not_indexed`. `total` counts every match the search found
+section. It is `partial` when a root is not `indexed` or `maps_unreadable` is not 0, even with
+nothing found. `more`: `code where <words>` when something was found and the title has search
+words; `code check` when `maps_unreadable` is not 0; `code refresh` when a root is `not_indexed`. `total` counts every match the search found
 (it looks at a bounded number of candidates a word), not only the five listed.
 
 | Field | Type | Nullable | Notes |
 | --- | --- | --- | --- |
 | `basis` | enum | no | `pinned` (an entry of a `dit-map` in a page linked with the issue, ADR 0025), `title_match` (a search on the title's words) |
 | `locators` | object[] | no | Each `{locator, reachable, unreachable_reason}`. `pinned`: the entry's `example` first, then its `change` paths, at most 8. `title_match`: exactly one |
+| `locators_omitted` | integer | no | How many places the entry names past those 8 |
+| `never` | string[] | yes | `pinned` only: where the entry says not to make the change, as written (`root:glob`), all of them |
+| `why` | string | yes | `pinned` only: the entry's reason, whole |
 | `map` | string | yes | `pinned` only |
 | `task` | string | yes | `pinned` only; at most 240 characters |
 | `health` | enum | yes | `pinned` only: `holds`, `unconfirmed`, `stale`, `broken` |
@@ -594,6 +604,7 @@ Extra section fields, not charged:
 | --- | --- | --- |
 | `roots` | object[] | Every registered code root, sorted by `id`, at most 16. Each: `id` (string), `repo` (string, nullable: the linked repository), `state` (`indexed`, `not_indexed`, `confined`) |
 | `roots_omitted` | integer | |
+| `maps_unreadable` | integer | `dit-map` fences in linked pages that do not parse. One bad path makes a whole map unreadable |
 
 ### 5.13 Full example
 
@@ -772,6 +783,7 @@ Pretty-printed here; the CLI prints it on one line.
       "shown": 5,
       "omitted": { "budget": 0, "limit": 2 },
       "order": "newest_first",
+      "unreadable": 0,
       "items": [
         {
           "locator": {
@@ -838,6 +850,7 @@ Pretty-printed here; the CLI prints it on one line.
       "omitted": { "budget": 0, "limit": 0 },
       "roots": [{ "id": "billing", "repo": "billing-service", "state": "not_indexed" }],
       "roots_omitted": 0,
+      "maps_unreadable": 0,
       "items": [],
       "more": [
         {
@@ -899,6 +912,11 @@ In the projection, each `blocked_by` id is looked up with `self.index.get_issue`
 still gets a locator, a `short_ref` (derived from the id) and `state: "missing"`. An unnumbered
 one has `number: null`; the text renderer prints its `short_ref` where a number would go. The
 same rule fixes the header.
+
+A blocker or a comment whose file does not parse is not in the index either. The index keeps the
+list of such files (`Dit::unreadable_files`); an issue is recognised in it by the start of its
+folder's name, a comment by the folder it is in. An issue file moved by hand to a folder not named
+after its id is therefore still reported `missing`.
 
 `readiness` for the issue itself: extract from `judge_readiness`
 (`coordination.rs:319-383`) a helper
@@ -1021,7 +1039,7 @@ the page read of 6.2; otherwise one more in `unresolved_links`, each target once
 revision is `null` no page can be read, and every page item is `reachable: false`,
 `unreachable_reason: "unreadable"`); `links_in` → `linked_from` (the owning issue for a body link, a `comment`
 locator for a comment link, a `doc` locator for a page). Drop the issue itself, links to or
-from a blocker's body, and the decision pages. An issue with `IssueBrief.gone` is `reachable: false`, `missing`.
+from a blocker's body, and the decision pages. An issue with `IssueBrief.gone` is `reachable: false`, `missing` or `unreadable` as in 6.1.
 
 ### 6.6 Code hints and code roots
 
@@ -1463,6 +1481,8 @@ indexed. `tests/doc_templates.rs` must stay green.
 - `pinned_intent_comes_before_title_matches`: a page linked from the issue holds a `dit-map`
   with one entry; the title also matches a file → `items[0].basis == "pinned"`, a later item
   `title_match` with `locators[0].locator.symbol == "run_gate"`.
+- `a_pinned_entry_says_what_never_to_touch_and_what_it_left_out`,
+  `a_map_that_does_not_parse_is_said`, `code_is_partial_while_a_root_was_not_searched`.
 - `equal_matches_in_two_roots_keep_one_order` (in `tests/core/code_map.rs`): two roots with
   the same file path and symbol → `code_where` returns them ordered by root, 20 calls in a row.
 
