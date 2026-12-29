@@ -96,11 +96,11 @@ pub fn blocker_state(
 }
 
 /// Derive readiness. `blockers` pairs each `blocked_by` entry with that
-/// issue's current status. `gate_override` is the per-call escape hatch
+/// issue's current status, `None` when it is not in the index. `gate_override` is the per-call escape hatch
 /// (`dit ready --until review`); `None` uses the workflow's configured gate.
 pub fn readiness(
     status: &str,
-    blockers: &[(IssueId, String)],
+    blockers: &[(IssueId, Option<String>)],
     workflow: &Workflow,
     gate_override: Option<&Gate>,
 ) -> Readiness {
@@ -114,7 +114,7 @@ pub fn readiness(
     let mut unsatisfied = Vec::new();
     let mut broken = Vec::new();
     for (id, blocker_status) in blockers {
-        match blocker_state(Some(blocker_status), workflow, gate_override) {
+        match blocker_state(blocker_status.as_deref(), workflow, gate_override) {
             BlockerState::Satisfied => {}
             BlockerState::Waiting => unsatisfied.push(*id),
             BlockerState::Cancelled | BlockerState::Missing => broken.push(*id),
@@ -263,12 +263,12 @@ mod tests {
         }
     }
 
-    fn blocker(suffix: char, status: &str) -> (IssueId, String) {
+    fn blocker(suffix: char, status: &str) -> (IssueId, Option<String>) {
         // Same valid 26-char ULID shape, varied in the random tail so ids differ.
         let mut raw = "01K3M5QQQQ00000000000ZZZZW".to_string();
         raw.pop();
         raw.push(suffix);
-        (IssueId::parse(&raw).unwrap(), status.to_owned())
+        (IssueId::parse(&raw).unwrap(), Some(status.to_owned()))
     }
 
     fn now() -> OffsetDateTime {

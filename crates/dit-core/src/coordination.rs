@@ -352,20 +352,11 @@ impl Dit {
                     continue;
                 }
             }
-            let blockers: Vec<(IssueId, String)> = hit
+            let blockers: Vec<(IssueId, Option<String>)> = hit
                 .issue
                 .blocked_by
                 .iter()
-                .map(|b| {
-                    // A blocker that is not in the index (deleted) is broken:
-                    // the dependency needs a human to re-point it, not a
-                    // silent unblock.
-                    let status = by_id
-                        .get(b)
-                        .map(|s| (*s).to_owned())
-                        .unwrap_or_else(|| "cancelled".to_owned());
-                    (*b, status)
-                })
+                .map(|b| (*b, by_id.get(b).map(|s| (*s).to_owned())))
                 .collect();
             let r =
                 dit_model::readiness(&hit.issue.status, &blockers, &self.workflow, gate.as_ref());
@@ -386,19 +377,15 @@ impl Dit {
         Ok(self.apply_proof(r, issue, &self.holding_proofs()?))
     }
 
-    /// The status of each issue this one waits on, looked up one by one. A
-    /// blocker missing from the index is broken, like a cancelled one.
-    fn blocker_statuses(&self, issue: &Issue) -> Result<Vec<(IssueId, String)>, DitError> {
+    /// The status of each issue this one waits on, looked up one by one;
+    /// `None` for one that is not in the index.
+    fn blocker_statuses(&self, issue: &Issue) -> Result<Vec<(IssueId, Option<String>)>, DitError> {
         issue
             .blocked_by
             .iter()
             .map(|b| {
-                let status = self
-                    .index
-                    .get_issue(b)?
-                    .map(|t| t.issue.status)
-                    .unwrap_or_else(|| "cancelled".to_owned());
-                Ok((*b, status))
+                let found = self.index.get_issue(b)?;
+                Ok((*b, found.map(|t| t.issue.status)))
             })
             .collect()
     }

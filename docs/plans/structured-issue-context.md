@@ -874,8 +874,9 @@ pub fn blocker_state(status: Option<&str>, workflow: &Workflow, gate: Option<&Ga
 Rules, first match wins: `None` → `Missing`; status in `workflow.gate_statuses(gate)` →
 `Satisfied`; status in `workflow.exit_statuses()` → `Cancelled`; else `Waiting`. Change the
 loop in `readiness` (`readiness.rs:85-94`) to call it, so there is one engine: `Cancelled` and
-`Missing` go to `broken`, `Waiting` to `unsatisfied`. `readiness` keeps its signature and its
-results.
+`Missing` go to `broken`, `Waiting` to `unsatisfied`. `readiness` takes each blocker's
+status as an `Option`: `ready` and `claim` used to pass a missing blocker as the literal status
+`cancelled`, which a workflow without a `*` transition to it counts as finished.
 
 `claim_liveness` adds the TTL to an authored timestamp. The sum panicked for a date near year
 9999, and this read would have reached it from any issue file; it now uses `checked_add`.
