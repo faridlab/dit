@@ -126,7 +126,7 @@ pub use coordination::{
 pub use dit_model::{DependencyKind, LinkSource};
 pub use dit_morse::{RunOutcome, StepOutcome};
 pub use flow::FlowShapeRef;
-pub use followup::FollowUp;
+pub use followup::{shell_quote, FollowUp};
 pub use issues::IssuePage;
 pub use maintenance::{
     run_merge_driver, IndexReport, IndexSnapshot, IndexState, MigrationReport, ReindexMode,
@@ -134,8 +134,8 @@ pub use maintenance::{
 };
 pub use numbers::{DuplicateRenumber, NumberMention, NumberMove};
 pub use page::{
-    Availability, BlockerFacts, BlockerItem, BodySection, BudgetReport, ClaimState, ClaimView,
-    CodeItem, CodeRootState, CodeRootView, CommentItem, ConflictKind, ContextIssue,
+    one_line, Availability, BlockerFacts, BlockerItem, BodySection, BudgetReport, ClaimState,
+    ClaimView, CodeItem, CodeRootState, CodeRootView, CommentItem, ConflictKind, ContextIssue,
     ContextReadiness, ContextRequest, DecisionConflict, DecisionItem, DecisionState, IssueContext,
     LinkedBy, Locator, Pointer, QuestionItem, RelatedItem, Relation, Section, Unreachable,
     CONTEXT_SCHEMA, CONTEXT_VERSION, DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MIN_BUDGET,

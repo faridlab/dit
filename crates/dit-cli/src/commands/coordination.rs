@@ -3,7 +3,8 @@
 use std::process::ExitCode;
 
 use dit_core::{
-    Arrivals, ClaimOptions, DitError, LaneSpec, WaitFor, WaitOptions, WaitOutcome, WaitTick,
+    one_line, shell_quote, Arrivals, ClaimOptions, DitError, LaneSpec, WaitFor, WaitOptions,
+    WaitOutcome, WaitTick,
 };
 
 use super::{me_for, open, resolve};
@@ -195,14 +196,16 @@ pub(crate) fn ready(lane: Option<String>, until: Option<String>) -> Result<ExitC
                 .unwrap_or_default()
         );
     }
-    for hit in &ready {
-        let issue = &hit.issue.issue;
-        println!(
+    let row = |issue: &dit_core::Issue| {
+        one_line(&format!(
             "{:<10} {:<9} {}",
             handle(issue),
             issue.lane.as_deref().unwrap_or("(unlaned)"),
             issue.title
-        );
+        ))
+    };
+    for hit in &ready {
+        println!("{}", row(&hit.issue.issue));
     }
     if !held.is_empty() {
         println!("\nheld until proven (blockers are through; the seam is not):");
@@ -214,13 +217,16 @@ pub(crate) fn ready(lane: Option<String>, until: Option<String>) -> Result<ExitC
             };
             let env = issue.env.as_deref().map_or_else(
                 || "no env set — `dit issue set <issue> env=<name>`".to_owned(),
-                |e| format!("not proven on {e} — `dit morse sync <scenario> --env {e}`"),
+                |e| {
+                    // The name is authored: quoted, or it could end the command.
+                    let quoted = shell_quote(e);
+                    format!("not proven on {e} — `dit morse sync <scenario> --env {quoted}`")
+                },
             );
+            println!("{}", row(issue));
             println!(
-                "{:<10} {:<9} {}\n           needs {scenarios}: {env}",
-                handle(issue),
-                issue.lane.as_deref().unwrap_or("(unlaned)"),
-                issue.title
+                "{}",
+                one_line(&format!("           needs {scenarios}: {env}"))
             );
         }
     }

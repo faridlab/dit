@@ -302,11 +302,18 @@ fn within_cap(len: usize) -> Result<(), DitError> {
     Ok(())
 }
 
-/// Add one line. Control characters become spaces: an authored line break
-/// must not be able to forge a line of the page.
+/// Add one line.
 fn line(out: &mut String, text: &str) {
-    out.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c }));
+    out.push_str(&one_line(text));
     out.push('\n');
+}
+
+/// Text for one line of a terminal. Control characters become spaces:
+/// authored text must not be able to forge a line or drive the terminal.
+pub fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// `#12`, or the short ref of an issue that has no number yet.

@@ -2003,3 +2003,53 @@ fn ready_until_names_what_is_held_for_proof() {
     assert!(held.contains("Waiting"), "{out}");
     assert!(held.contains("not proven on staging"), "{out}");
 }
+
+/// Titles, lanes and environments are text anyone can write. In a terminal
+/// one must not write over another line, clear the screen, or end the command
+/// it is printed in.
+#[test]
+fn authored_text_cannot_forge_a_line_of_the_ready_list() {
+    const ESC: char = '\u{1b}';
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    dit(path, &["init"]);
+    require_proof(path);
+    for (n, more) in [
+        (1, ""),
+        (
+            2,
+            "needs_scenarios: [\"reg\u{1b}ister\"]\nenv: \"staging; rm x\"\n",
+        ),
+    ] {
+        let folder = path.join(format!("issues/2026/01/issue-{n}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = format!(
+            "---\nid: 01K3M5QQQQ{n:07}000000000\nnumber: {n}\n\
+             title: \"Real{ESC}[2J\r#99        backend   Forged\"\ntype: task\nstatus: todo\n\
+             lane: \"back{ESC}end\"\n{more}created: 2026-01-01T00:00:00Z\n\
+             updated: 2026-01-01T00:00:00Z\n---\n"
+        );
+        std::fs::write(folder.join("README.md"), text).unwrap();
+    }
+    for args in [
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@x",
+            "commit",
+            "-qm",
+            "x",
+        ],
+    ] {
+        let git = Command::new("git").args(args).current_dir(path).output();
+        assert!(git.unwrap().status.success());
+    }
+
+    let out = stdout(&dit(path, &["ready"]));
+    assert_eq!(out.matches("Real").count(), 2, "{out:?}");
+    assert!(!out.contains([ESC, '\r']), "{out:?}");
+    assert!(out.contains("needs reg ister"), "{out:?}");
+    assert!(out.contains("--env 'staging; rm x'"), "{out:?}");
+}

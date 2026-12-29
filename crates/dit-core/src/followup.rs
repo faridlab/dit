@@ -35,7 +35,7 @@ impl FollowUp {
 
 /// One argument as a POSIX shell word: left alone when every byte is safe
 /// unquoted, single-quoted otherwise.
-fn shell_quote(arg: &str) -> String {
+pub fn shell_quote(arg: &str) -> String {
     let safe = |b: u8| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b);
     if !arg.is_empty() && arg.bytes().all(safe) {
         arg.to_owned()
