@@ -2164,3 +2164,80 @@ fn ready_says_on_stderr_what_it_could_not_read() {
         "dit: 1 issue file cannot be read, so this list may miss work — `dit reindex` names it\n"
     );
 }
+
+/// Git in a workspace: whether it succeeded, and all it said.
+fn git_in(path: &Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=DIT Test",
+            "-c",
+            "user.email=dit@test.local",
+        ])
+        .args(args)
+        .current_dir(path)
+        .output()
+        .unwrap();
+    let said = [out.stdout, out.stderr].concat();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&said).trim().to_owned(),
+    )
+}
+
+/// A real `git merge` through the installed driver: two branches changed the
+/// same AI context.
+#[test]
+fn a_merge_of_two_ai_contexts_stops_and_either_side_can_be_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    issue_with_a_comment(path);
+    let git = |args: &[&str]| {
+        let (ok, said) = git_in(path, args);
+        assert!(ok, "git {args:?}: {said}");
+        said
+    };
+    let file = path.join(git(&["grep", "-l", "-e", "^number: 1$", "--", "issues"]));
+    let plain = std::fs::read_to_string(&file).unwrap();
+    let with = |summary: &str| {
+        plain.replace(
+            "\nstatus:",
+            &format!("\nai_context:\n  version: 1\n  summary: {summary}\n  acceptance:\n    - one\nstatus:"),
+        )
+    };
+    let commit = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        git(&["commit", "-qam", "edit"]);
+    };
+    commit(&with("Base"));
+    let main = git(&["branch", "--show-current"]);
+    git(&["switch", "-qc", "other"]);
+    commit(&with("Theirs"));
+    git(&["switch", "-q", &main]);
+    commit(&with("Ours"));
+
+    let (merged, said) = git_in(path, &["merge", "other"]);
+    assert!(!merged, "a conflict is never settled silently: {said}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    for part in [
+        "<<<<<<< ours\nai_context:\n  version: 1\n  summary: Ours\n",
+        "=======\nai_context:\n  version: 1\n  summary: Theirs\n",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+
+    // Keep theirs: drop the markers and the other two sections.
+    let (before, rest) = text.split_once("<<<<<<< ours\n").unwrap();
+    let (theirs, after) = rest
+        .split_once("=======\n")
+        .unwrap()
+        .1
+        .split_once(">>>>>>> theirs\n")
+        .unwrap();
+    std::fs::write(&file, format!("{before}{theirs}{after}")).unwrap();
+    git(&["commit", "-qam", "merge"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), with("Theirs"));
+    let show = dit(path, &["issue", "show", "#1"]);
+    assert!(show.status.success(), "{}", stderr(&show));
+    assert!(stdout(&show).contains("Ship it"));
+}

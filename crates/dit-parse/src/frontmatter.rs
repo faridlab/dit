@@ -257,6 +257,21 @@ impl Document {
         Ok(())
     }
 
+    /// Put an unresolved conflict where a key's entry is, markers included.
+    /// What this writes does not parse until a person has settled it, which
+    /// is the point; only the merge driver has a use for it.
+    pub fn set_unresolved(&mut self, key: &str, lines: Vec<String>) {
+        for e in &mut self.entries {
+            if let Entry::Pair { key: k, raw } = e {
+                if k == key {
+                    *raw = lines;
+                    return;
+                }
+            }
+        }
+        self.insert_pair(key, lines);
+    }
+
     /// Add a new key after the last one, so trailing comments stay last.
     fn insert_pair(&mut self, key: &str, raw: Vec<String>) {
         let last = self
