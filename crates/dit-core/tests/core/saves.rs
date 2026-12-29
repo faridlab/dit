@@ -325,6 +325,25 @@ fn an_old_settings_file_is_not_saved_over_the_last_commit() {
 }
 
 #[test]
+fn a_settings_change_keeps_what_another_process_changed_in_the_same_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (mut dit, repo, _) = seeded(&root);
+    let text = "schema_version: 1\nrepos:\n  - name: api\n    remote: ../api\n";
+    write(&root, ".dit/config.yaml", text);
+    repo.add(".dit/config.yaml").unwrap();
+    repo.commit("link the api").unwrap().unwrap();
+
+    // `dit` read the settings before that commit.
+    dit.set_numbering(Numbering::OnMerge, "farid").unwrap();
+    let text = at_head(&repo, ".dit/config.yaml");
+    assert!(
+        text.contains("name: api") && text.contains("on-merge"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_delete_and_a_move_commit_only_their_own_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("w");

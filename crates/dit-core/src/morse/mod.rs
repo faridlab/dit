@@ -443,7 +443,8 @@ impl Dit {
     }
 
     /// Change `.dit/config.yaml` and commit only that file, under the
-    /// single-writer lock.
+    /// single-writer lock. The change is made to the file as it is now:
+    /// another process may have changed it since this one read it.
     pub(crate) fn write_config_commit(
         &mut self,
         message: &str,
@@ -453,7 +454,15 @@ impl Dit {
         let holder = if author.is_empty() { "dit" } else { author };
         let _lock = self.lock_for_writing(holder)?;
         let file = self.store.layout().config_yaml();
-        let mut config = self.config.clone();
+        let mut config = match std::fs::read_to_string(&file) {
+            Ok(text) => dit_parse::parse_config(&text).map_err(|e| {
+                DitError::Refuse(format!(
+                    "nothing was saved: .dit/config.yaml cannot be read ({e}) — fix it first"
+                ))
+            })?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.config.clone(),
+            Err(e) => return Err(e.into()),
+        };
         change(&mut config);
         let rel = crate::rel_to_root(self.repo.root(), &file);
         let text = dit_parse::write_config(&config);
