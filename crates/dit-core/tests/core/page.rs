@@ -384,6 +384,24 @@ fn no_answer_exceeds_the_byte_cap() {
 }
 
 #[test]
+fn authored_text_cannot_break_or_reorder_a_line_of_the_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let hostile = "one\u{2028}two\u{2029}three\u{202e}four\u{2066}five";
+    let id = create(&mut dit, hostile, "Body.");
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.comment(&id, "pm-1", None, hostile).unwrap();
+    tx.commit("comment").unwrap();
+    let page = context(&dit, id.as_str(), 3000).to_text().unwrap();
+    assert_eq!(page.matches("one two three four five").count(), 2, "{page}");
+    assert_eq!(dit_core::one_line(hostile), "one two three four five");
+    assert_eq!(
+        dit_core::one_line("a\u{200d}b\u{200c}c"),
+        "a\u{200d}b\u{200c}c"
+    );
+}
+
+#[test]
 fn the_same_revision_renders_the_same_bytes() {
     let tmp = tempfile::tempdir().unwrap();
     let mut dit = workspace(tmp.path());

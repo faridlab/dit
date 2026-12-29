@@ -34,8 +34,8 @@ mod time;
 mod workflow;
 
 pub use ai_context::{
-    AiContext, AiContextDraft, AiContextProblem, AiContextRead, AiField, AiProblemKind,
-    AI_CONTEXT_KEY, AI_CONTEXT_VERSION, AI_MAX_BYTES, AI_MAX_ITEMS, AI_MAX_POINTERS,
+    disturbs_a_line, AiContext, AiContextDraft, AiContextProblem, AiContextRead, AiField,
+    AiProblemKind, AI_CONTEXT_KEY, AI_CONTEXT_VERSION, AI_MAX_BYTES, AI_MAX_ITEMS, AI_MAX_POINTERS,
     AI_POINTER_BYTES, AI_TEXT_CHARS,
 };
 pub use attachment::{

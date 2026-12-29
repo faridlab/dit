@@ -3,7 +3,8 @@
 //! for people and may change between releases.
 
 use dit_model::{
-    AiContext, AiContextProblem, AiContextRead, BlockerState, Readiness, AI_CONTEXT_VERSION,
+    disturbs_a_line, AiContext, AiContextProblem, AiContextRead, BlockerState, Readiness,
+    AI_CONTEXT_VERSION,
 };
 use serde_json::{json, Map, Value};
 
@@ -487,11 +488,12 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
-/// Text for one line of a terminal. Control characters become spaces:
-/// authored text must not be able to forge a line or drive the terminal.
+/// Text for one line of a terminal. Control characters, line
+/// separators and the controls that reorder text become spaces: authored text
+/// must not be able to forge a line or drive the terminal.
 pub fn one_line(text: &str) -> String {
     text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if disturbs_a_line(c) { ' ' } else { c })
         .collect()
 }
 

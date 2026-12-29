@@ -556,7 +556,7 @@ fn every_string_survives_write_then_read_in_every_place() {
         "é\u{301}",
         "🙂",
         "a\u{200d}b",
-        "a\u{2028}b",
+        "a\u{200f}b",
         "a\u{a0}b",
         "<img src=x onerror=alert(1)>",
         "acceptance:",

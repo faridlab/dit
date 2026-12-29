@@ -337,11 +337,21 @@ impl Check {
     }
 }
 
+/// Whether a character can make a line look like something else than what it
+/// says: a control character, a line or paragraph separator, or one of the
+/// controls that reorder the text around them. Joiners and the marks of text
+/// running from right to left are not among them; scripts are written with
+/// those.
+pub fn disturbs_a_line(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// Why a value is not plain text on one line, when it is not.
 fn not_plain(text: &str) -> Option<AiProblemKind> {
-    if text.contains(['\n', '\r']) {
+    if text.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
         Some(AiProblemKind::NotSingleLine)
-    } else if text.contains(char::is_control) {
+    } else if text.contains(disturbs_a_line) {
         Some(AiProblemKind::ControlCharacter)
     } else {
         None
@@ -414,6 +424,19 @@ mod tests {
         assert_eq!(summary("one\ntwo"), ["summary not_single_line"]);
         assert_eq!(summary("one\u{1b}[31mred"), ["summary control_character"]);
         assert_eq!(summary("one\ttwo"), ["summary control_character"]);
+        for c in ['\u{2028}', '\u{2029}'] {
+            let text = format!("one{c}two");
+            assert_eq!(summary(&text), ["summary not_single_line"], "{c:?}");
+        }
+        for c in ('\u{202a}'..='\u{202e}').chain('\u{2066}'..='\u{2069}') {
+            let text = format!("one{c}two");
+            assert_eq!(summary(&text), ["summary control_character"], "{c:?}");
+        }
+        // What scripts and emoji are written with: joiners, and the marks of
+        // text that runs from right to left.
+        for c in ['\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{61c}'] {
+            assert!(summary(&format!("one{c}two")).is_empty(), "{c:?}");
+        }
         // Characters, not bytes: each of these is three bytes.
         assert!(summary(&"下".repeat(280)).is_empty());
         assert_eq!(summary(&"下".repeat(281)), ["summary too_long"]);

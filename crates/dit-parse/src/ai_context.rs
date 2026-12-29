@@ -6,8 +6,8 @@
 //! problems and never fails the issue holding it.
 
 use dit_model::{
-    parse_rfc3339, AiContext, AiContextDraft, AiContextProblem, AiContextRead, AiField,
-    AiProblemKind, TimeError, AI_CONTEXT_KEY, AI_CONTEXT_VERSION,
+    disturbs_a_line, parse_rfc3339, AiContext, AiContextDraft, AiContextProblem, AiContextRead,
+    AiField, AiProblemKind, TimeError, AI_CONTEXT_KEY, AI_CONTEXT_VERSION,
 };
 
 use crate::frontmatter::{
@@ -545,6 +545,6 @@ pub fn parse_ai_context_text(text: &str) -> Result<AiContextDraft, AiContextText
 fn plain(text: &str, max: usize) -> String {
     text.chars()
         .take(max)
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| if disturbs_a_line(c) { ' ' } else { c })
         .collect()
 }
