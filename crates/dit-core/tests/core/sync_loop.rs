@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use dit_core::{Dit, DitError, Registry, SyncLoop, SyncState};
 use dit_vcs::Repo;
 
-use crate::{
-    ai_workspace, commit_outside_dit, issue_with, stop_a_rebase, sync_opts, two_machines, workspace,
-};
+#[cfg(unix)]
+use crate::commit_outside_dit;
+use crate::{ai_workspace, issue_with, stop_a_rebase, sync_opts, two_machines, workspace};
 
 /// Poll the loop about as the supervisor does, until `want` matches a state
 /// it reports or `within` runs out. Returns every state seen.
@@ -560,6 +560,7 @@ fn a_commit_with_an_open_editor_keeps_its_lock_and_its_change() {
 
 /// Everything in the clone that has to do with a killed or a slow git is two
 /// minutes older than it was.
+#[cfg(unix)]
 fn minutes_pass(dir: &std::path::Path) {
     let ago = Duration::from_secs(120);
     let mut files = vec![dir.join(".git/index.lock")];

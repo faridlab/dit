@@ -252,9 +252,13 @@ impl Transaction<'_> {
             let abs = abs.canonicalize().unwrap_or(abs);
             // A source inside the workspace is recorded relative, so the
             // page travels with it; one outside stays absolute.
-            let recorded = match abs.strip_prefix(self.dit.root()) {
-                Ok(p) => p.to_string_lossy().into_owned(),
-                Err(_) => abs.to_string_lossy().into_owned(),
+            // Both canonical: on Windows that form differs from the one git
+            // gives the root in.
+            let root = self.dit.root();
+            let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+            let recorded = match abs.starts_with(&root) {
+                true => crate::rel_to_root(&root, &abs),
+                false => abs.to_string_lossy().into_owned(),
             };
             let repo = self.dit.repo_for(None).map_err(DitError::Refuse)?;
             (recorded, Some(repo.get().hash_bytes(&bytes)?))

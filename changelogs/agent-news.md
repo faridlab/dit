@@ -1,3 +1,7 @@
+0.22.0 `dit ai page <ref> --format json` — the context page as one JSON line: blockers, decisions and whether they stand, newest comments, and what was left out; exit 3 instead of an answer from an older state
+0.22.0 `dit ready --format json` — what is ready, and per issue whether `dit claim` by you would go through (`pickable`), why not, and the command
+0.22.0 an issue may hold an `ai_context` — `dit issue context show <ref>` prints it and `dit ai page` shows it first; write one only when asked to
+0.22.0 a save commits only its own files — what you staged stays staged; when DIT says a file is older here than the last commit, do what the message says instead of forcing it
 0.21.0 dit code maps Python — ask `dit code users | uses | path | hubs` before grepping a Python repository; every refresh prints the source roots it used
 0.21.0 tsconfig aliases are read from every file the root tsconfig references — a Vite webapp's `@/` imports resolve, and a refresh warns when alias-shaped imports look external
 0.21.0 bodies come from files — `dit issue comment --template <name> --body-file -` posts a filled template with no editor, and `dit templates show` prints the skeleton
