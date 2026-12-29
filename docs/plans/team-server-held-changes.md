@@ -24,8 +24,8 @@ failure classes (`dit_vcs::RemoteFailure`) were added after it.
 1. If a rebase is in progress: take the guard (the write lock), look again, `git rebase --abort`,
    release. If `HEAD` has changes that neither `main` nor `origin/main` has, a save may be among
    them, so `refs/dit/undone/<id>` keeps them first. An error here is returned; the next sync tries
-   again. After review: an `index.lock` older than a minute and git's `.merge_file_…` copies are
-   removed, and every sync names what is under `refs/dit/undone/` in `report.notices` until the ref
+   again. After review: an empty `index.lock` and git's `.merge_file_…` copies are removed when a DIT
+   that was killed in this clone can have left them (point 9 of the decision), and every sync names what is under `refs/dit/undone/` in `report.notices` until the ref
    is gone or its changes are in `origin/main`.
 2. Fetch. Count `behind` (`HEAD..origin/main`).
 3. If `behind > 0`, after the merge driver check:
@@ -75,6 +75,7 @@ failure classes (`dit_vcs::RemoteFailure`) were added after it.
 | Level with the forge again, and the held branch has a commit that is not in `main` | The branch stays on the forge and is named at every sync | `set aside` | Works |
 | Level with the forge, and `refs/dit/undone/` has changes that are not in `main` | They stay; the ref is named at every sync | `set aside` | Works |
 | The write lock is older than five minutes and not recognised as abandoned | Names the holder and the file | `cannot sync` | Refused as busy |
+| git's `index.lock` is older than a minute, and not shown to be a dead DIT's | Touches nothing, names the file | `cannot sync` | Refused |
 | A registered clone outside the server's `--root` | `Stop` mode | as on a developer's machine | As there |
 | The rebase fails without a conflict | Undoes it, returns git's error | `failed` | Works |
 | Held, `main` on the forge now contains the held branch (a merge) | Rebase: a fast-forward, or a replay of only the later commits; push; delete the held branch | `synced` | Works |

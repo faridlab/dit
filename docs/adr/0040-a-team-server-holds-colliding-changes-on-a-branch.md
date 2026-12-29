@@ -57,8 +57,8 @@ with the ordinary rebase.**
    were made on top of the stopped rebase, they are kept under a local ref `refs/dit/undone/…` first.
    **What is kept there is reported at every sync** (state `set aside`, "Needs attention") until the
    ref is removed or its changes are in the forge's `main`. A git that was killed also leaves
-   `.git/index.lock` and `.merge_file_…` copies; the loop removes them once the lock is a minute old,
-   because with them neither the undo nor any save works. A rebase that fails for another reason
+   `.git/index.lock` and `.merge_file_…` copies, and with them neither the undo nor any save works;
+   point 9 says which of them the loop may remove. A rebase that fails for another reason
    than a conflict is undone too, but it is not held: it is reported as the failure it is.
 2. **Publish what is held.** The server's unpushed commits are pushed to
    `dit-held/<first 12 characters of the oldest unpushed commit's id>` on the forge, with a plain
@@ -119,8 +119,24 @@ with the ordinary rebase.**
    - A process id proves nothing: ids are reused, and a container starts at 1 again.
    - A `write.lock` that is empty for more than ten seconds was cut off by a power failure; a holder
      writes its name at once. It is taken over too.
+   - Whoever takes over writes down, in `write.lock.dead`, when the dead holder took the lock and when
+     that was noticed.
    - What still cannot be recognised (an older DIT's file, a file system without such locks, a
      holder that hangs) is reported as "Needs attention" when a lock is older than five minutes.
+9. **git's own lock is removed only on evidence, never by its age.** An operator who runs
+   `git commit -a` in the server's clone and takes minutes over the message holds `.git/index.lock`
+   all that time. Without it git moves the branch but cannot write the index, and the next save
+   commits the old index: the operator's change is reverted, on the forge too. So a file is removed
+   only when all of this is true:
+   - a DIT that held the write lock of this clone died (`write.lock.dead`);
+   - the file was made after that DIT took the lock, and before somebody took over and before this
+     server's loop started;
+   - a minute has passed since the takeover, so no git the dead DIT started still runs;
+   - the index lock is **empty**. git fills it before it opens an editor or moves the branch. A lock
+     with content may therefore be a person's, or hold the only index that fits the branch.
+
+   In every other case the file stays. When git's lock is older than a minute the workspace shows
+   "Needs attention" and names it; the state clears when git finishes.
 
 What people see on a team server: a **viewer** and a **member** see no change, and saving works. They
 do not get what developers and AI sessions push until the branch is merged. An **admin** sees

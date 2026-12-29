@@ -15,6 +15,8 @@
 - A server that was killed in the middle of a write or a sync recovers by itself after the
   restart. Before, the workspace stayed "busy" until somebody removed `write.lock` by hand. This
   works for every DIT command, once the DIT that was killed is this version too.
+- git's own lock in the server's clone is removed only when a killed DIT left it. A `git commit`
+  with the editor open is never disturbed; after a minute the page says that git is at work.
 - Building DIT from source needs Rust 1.89.
 - `dit sync`, `dit sync --watch` and `dit ui` still leave a collision for you to finish.
 
