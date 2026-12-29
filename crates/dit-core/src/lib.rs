@@ -461,16 +461,8 @@ impl Dit {
         let lock_path = self.store.layout().write_lock();
         let lock = acquire_lock_waiting(&lock_path, holder, |h| h == SYNC_HOLDER)?;
         // Looked at under the lock, so a rebase the sync is in the middle of
-        // is never seen here. git would refuse the commit, or make it on a
-        // history the rebase is about to replace.
-        if self.repo.rebase_in_progress() {
-            return Err(DitError::Refuse(
-                "nothing was saved: this workspace stopped halfway through a sync, and that has \
-                 to be finished first. On a team server it clears by itself within a few minutes, \
-                 so try again; in your own clone, `git status` shows what to finish."
-                    .into(),
-            ));
-        }
+        // is never seen here.
+        refuse_midway(&self.repo)?;
         Ok(lock)
     }
 }
@@ -513,38 +505,31 @@ impl<'a> Transaction<'a> {
             prev_head,
             number_cursor: _,
         } = self;
-        let changeset = store_tx.finish()?;
-        if changeset.paths().next().is_none() {
-            drop(lock);
+        let root = dit.repo.root();
+        let rel_paths: Vec<String> = store_tx.paths().map(|p| rel_to_root(root, p)).collect();
+        if rel_paths.is_empty() {
             return Ok(None);
         }
-        let result = Self::commit_and_absorb(dit, changeset, prev_head.as_deref(), message);
+        refuse_old_files(&dit.repo, &rel_paths)?;
+        let changeset = store_tx.finish()?;
+        let result =
+            Self::commit_and_absorb(dit, changeset, &rel_paths, prev_head.as_deref(), message);
         drop(lock);
         result
     }
 
-    /// Stage the changeset into git, commit, and mirror the result into the
-    /// index. On any failure the paths are unstaged and the files rolled
-    /// back, so git's index and the working tree are exactly as they were —
-    /// a failed write must not leave half a change lying around for the
-    /// next writer's commit to sweep in.
+    /// Commit the changeset's paths, and mirror the result into the index. On
+    /// any failure the files are rolled back too, so git's index and the
+    /// working tree are as they were — a failed write must not leave half a
+    /// change lying around.
     fn commit_and_absorb(
         dit: &mut Dit,
         changeset: Changeset,
+        rel_paths: &[String],
         prev_head: Option<&str>,
         message: &str,
     ) -> Result<Option<String>, DitError> {
-        let root = dit.repo.root().to_owned();
-        // Collect first: the iterator borrows the changeset, and rollback
-        // (inside the loop) consumes it.
-        let rel_paths: Vec<String> = changeset.paths().map(|p| rel_to_root(&root, p)).collect();
-        for rel in &rel_paths {
-            if let Err(e) = dit.repo.add(rel) {
-                Self::undo(dit, &rel_paths, changeset);
-                return Err(e.into());
-            }
-        }
-        match dit.commit_as(&changeset.author, message) {
+        match dit.commit_as(&changeset.author, message, rel_paths) {
             Ok(Some(head)) => {
                 if let Err(e) = dit.absorb_commit(prev_head, &head) {
                     // The commit itself succeeded. Git is the source of truth
@@ -558,18 +543,10 @@ impl<'a> Transaction<'a> {
             }
             Ok(None) => Ok(None),
             Err(e) => {
-                Self::undo(dit, &rel_paths, changeset);
+                changeset.rollback();
                 Err(e.into())
             }
         }
-    }
-
-    /// Unstage what a failed commit staged, then restore the files.
-    fn undo(dit: &Dit, rel_paths: &[String], changeset: Changeset) {
-        if let Err(e) = dit.repo.unstage(rel_paths) {
-            tracing::warn!("could not unstage after a failed commit: {e}");
-        }
-        changeset.rollback();
     }
 
     /// Forget everything: staged writes never reached disk, so dropping the
@@ -583,22 +560,65 @@ impl<'a> Transaction<'a> {
 }
 
 impl Dit {
-    /// Commit what is staged as `author`, a DIT alias; empty names nobody.
-    /// The alias rides as a commit trailer so history can attribute events
-    /// to the person who acted even when a whole team shares one machine
-    /// identity (a server, CI, or a shared box).
+    /// Commit exactly `paths` as `author`, a DIT alias; empty names nobody.
     pub(crate) fn commit_as(
         &self,
         author: &str,
         message: &str,
+        paths: &[String],
     ) -> Result<Option<String>, dit_vcs::VcsError> {
+        let (message, by) = self.attributed(author, message);
+        self.repo.commit_paths(paths, &message, by.as_ref())
+    }
+
+    /// The message and the git author of a commit `author` makes. The alias
+    /// rides as a commit trailer so history can attribute events to the
+    /// person who acted even when a whole team shares one machine identity
+    /// (a server, CI, or a shared box).
+    pub(crate) fn attributed(
+        &self,
+        author: &str,
+        message: &str,
+    ) -> (String, Option<dit_vcs::CommitAuthor>) {
         if author.is_empty() {
-            return self.repo.commit(message);
+            return (message.to_owned(), None);
         }
-        self.repo.commit_by(
-            &format!("{message}\n\nDit-Author: {author}"),
-            self.team_author(author).as_ref(),
+        (
+            format!("{message}\n\nDit-Author: {author}"),
+            self.team_author(author),
         )
+    }
+
+    /// Write whole files that are neither issue nor page — the settings, the
+    /// agent guide — and commit exactly them; `files` are repo-relative paths
+    /// with their new text. The caller holds the write lock. A failure puts
+    /// every file back.
+    pub(crate) fn write_and_commit(
+        &self,
+        author: &str,
+        message: &str,
+        files: &[(String, String)],
+    ) -> Result<(), DitError> {
+        let paths: Vec<String> = files.iter().map(|(rel, _)| rel.clone()).collect();
+        refuse_old_files(&self.repo, &paths)?;
+        let mut before = Vec::new();
+        let result = files
+            .iter()
+            .try_for_each(|(rel, text)| {
+                let file = self.repo.root().join(rel);
+                before.push((file.clone(), std::fs::read(&file).ok()));
+                atomic::write(&file, text).map_err(DitError::from)
+            })
+            .and_then(|()| Ok(self.commit_as(author, message, &paths).map(drop)?));
+        if result.is_err() {
+            for (file, previous) in before {
+                let _ = match previous {
+                    Some(bytes) => atomic::write_bytes(&file, &bytes),
+                    None => atomic::remove_file(&file),
+                };
+            }
+        }
+        result
     }
 
     /// The person behind `alias` on a team server, as git's author. An alias
@@ -733,6 +753,58 @@ pub(crate) fn issue_owning(
     dit_parse::parse_issue(&text)
         .ok()
         .map(|(issue, _)| issue.id)
+}
+
+/// Refuse to write while git is in the middle of something: the save's commit
+/// would finish it, with whatever it has staged, or be made on a history that
+/// is about to be replaced.
+pub(crate) fn refuse_midway(repo: &Repo) -> Result<(), DitError> {
+    match repo.in_progress() {
+        None => Ok(()),
+        Some("rebase") => Err(DitError::Refuse(
+            "nothing was saved: this workspace stopped halfway through a sync, and that has \
+             to be finished first. On a team server it clears by itself within a few minutes, \
+             so try again; in your own clone, `git status` shows what to finish."
+                .into(),
+        )),
+        Some(what) => Err(DitError::Refuse(format!(
+            "nothing was saved: a git {what} in this workspace is not finished, and this save \
+             would have become part of it. Finish it with `git commit`, or drop it with \
+             `git {what} --abort`, then try again."
+        ))),
+    }
+}
+
+/// Refuse to save over files that are older than the last commit: the branch
+/// moved and this folder did not, so what DIT read is not what is committed,
+/// and saving an edit of it would undo that commit's change.
+pub(crate) fn refuse_old_files(repo: &Repo, paths: &[String]) -> Result<(), DitError> {
+    let old = repo.older_than_head(Some(paths))?;
+    let Some(first) = old.first() else {
+        return Ok(());
+    };
+    let path = &first.path;
+    let more = match old.len() - 1 {
+        0 => String::new(),
+        n => format!(" (and {n} more; `dit doctor` lists them)"),
+    };
+    Err(DitError::Refuse(if first.deleted {
+        format!(
+            "nothing was saved: a commit deleted `{path}`{more}, but an old copy is still in this \
+             folder, and saving it would bring it back. Delete the file here if it should stay \
+             deleted, or commit it with git to keep it, then try again. On a team server, ask \
+             whoever runs it."
+        )
+    } else {
+        format!(
+            "nothing was saved: `{path}`{more} is older here than in the last commit, and saving \
+             it would undo that commit's change. Run \
+             `git restore --source=HEAD --staged --worktree -- '{path}'` to take the committed \
+             text (this drops edits you made to it by hand and did not commit), or commit the \
+             file with git to keep the text here, then try again. On a team server, ask whoever \
+             runs it."
+        )
+    }))
 }
 
 /// A repo-relative, forward-slash path for git arguments — git on every

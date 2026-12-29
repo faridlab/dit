@@ -571,6 +571,11 @@ impl Transaction {
         &self.author
     }
 
+    /// The files the staged writes will change.
+    pub fn paths(&self) -> impl Iterator<Item = &std::path::Path> {
+        self.staged.iter().map(|s| s.path.as_path())
+    }
+
     /// How many writes are staged. Purely informational — the abort path
     /// logs it so a discarded transaction is visible in the trace.
     pub fn staged_len(&self) -> usize {

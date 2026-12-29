@@ -103,6 +103,14 @@ impl CommitAuthor {
             },
         }
     }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn email(&self) -> &str {
+        &self.email
+    }
 }
 
 /// Git trims these from both ends of a name; a name made only of them is
@@ -186,7 +194,7 @@ impl Repo {
     /// non-ASCII or control characters, and the quoted form names no file, so
     /// every command that answers with paths is asked for NUL separators and
     /// read through here, untrimmed.
-    fn run_z(&self, args: &[&str]) -> Result<Vec<String>, VcsError> {
+    pub(crate) fn run_z(&self, args: &[&str]) -> Result<Vec<String>, VcsError> {
         let out = self.run_bytes(args)?;
         Ok(String::from_utf8_lossy(&out)
             .split('\0')
@@ -290,15 +298,19 @@ impl Repo {
         if paths.is_empty() {
             return Ok(());
         }
-        let mut reset: Vec<&str> = vec!["reset", "-q", "--"];
-        reset.extend(paths.iter().map(String::as_str));
-        if self.run(&reset).is_ok() {
+        let reset = self.on_paths(Command::new("git"), &["reset", "-q"], paths)?;
+        if reset.status.success() {
             return Ok(());
         }
-        let mut rm: Vec<&str> = vec!["rm", "--cached", "-q", "--ignore-unmatch", "--"];
-        rm.extend(paths.iter().map(String::as_str));
-        self.run(&rm)?;
-        Ok(())
+        let args = ["rm", "--cached", "-q", "--ignore-unmatch"];
+        let removed = self.on_paths(Command::new("git"), &args, paths)?;
+        if removed.status.success() {
+            return Ok(());
+        }
+        Err(VcsError::Git {
+            args: args.join(" "),
+            stderr: String::from_utf8_lossy(&removed.stderr).trim().to_owned(),
+        })
     }
 
     /// Move or rename a tracked path. Repo-relative, forward-slash — the same
@@ -319,8 +331,10 @@ impl Repo {
         Ok(())
     }
 
-    /// Commit staged changes. `Ok(None)` when there was nothing to commit —
-    /// callers treat that as success, not failure.
+    /// Commit everything that is staged. Only for a tree known to be clean
+    /// before the caller changed it; a save uses [`Repo::commit_paths`].
+    /// `Ok(None)` when there was nothing to commit — callers treat that as
+    /// success, not failure.
     pub fn commit(&self, message: &str) -> Result<Option<String>, VcsError> {
         self.commit_by(message, None)
     }
@@ -332,28 +346,36 @@ impl Repo {
         message: &str,
         author: Option<&CommitAuthor>,
     ) -> Result<Option<String>, VcsError> {
-        let mut command = Command::new("git");
-        if let Some(author) = author {
-            command
-                .env("GIT_AUTHOR_NAME", &author.name)
-                .env("GIT_AUTHOR_EMAIL", &author.email);
-        }
-        let out = command
+        let out = crate::save::commit_command(author)
             .args(["commit", "-m", message])
             .current_dir(&self.root)
             .output()
             .map_err(|_| VcsError::GitMissing)?;
+        self.commit_result(message, out)
+    }
+
+    /// What a `git commit` that ended with `out` did: the new commit, or
+    /// `None` when it had nothing to commit.
+    pub(crate) fn commit_result(
+        &self,
+        message: &str,
+        out: std::process::Output,
+    ) -> Result<Option<String>, VcsError> {
         if out.status.success() {
             return Ok(Some(self.run(&["rev-parse", "HEAD"])?));
         }
         // Depending on git version and state, "nothing to commit" lands on
         // either stream — and it is not an error. A dirty tree with nothing
-        // staged gets its own phrase, meaning the same thing.
+        // staged gets its own phrases, meaning the same thing.
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let nothing_staged = ["nothing to commit", "no changes added to commit"]
-            .iter()
-            .any(|phrase| stderr.contains(phrase) || stdout.contains(phrase));
+        let nothing_staged = [
+            "nothing to commit",
+            "no changes added to commit",
+            "nothing added to commit",
+        ]
+        .iter()
+        .any(|phrase| stderr.contains(phrase) || stdout.contains(phrase));
         if nothing_staged {
             return Ok(None);
         }
@@ -1023,11 +1045,22 @@ impl Repo {
     /// A rebase is mid-flight (its state directory exists). The merge driver
     /// checks this to learn which temp file is which side.
     pub fn rebase_in_progress(&self) -> bool {
-        let Some(git_dir) = self.run(&["rev-parse", "--git-dir"]).ok() else {
-            return false;
-        };
-        self.root.join(&git_dir).join("rebase-merge").exists()
-            || self.root.join(&git_dir).join("rebase-apply").exists()
+        self.in_progress() == Some("rebase")
+    }
+
+    /// What git is in the middle of here, if anything: its next commit would
+    /// finish that, whoever makes it.
+    pub fn in_progress(&self) -> Option<&'static str> {
+        let git_dir = self.root.join(self.run(&["rev-parse", "--git-dir"]).ok()?);
+        [
+            ("rebase-merge", "rebase"),
+            ("rebase-apply", "rebase"),
+            ("MERGE_HEAD", "merge"),
+            ("CHERRY_PICK_HEAD", "cherry-pick"),
+            ("REVERT_HEAD", "revert"),
+        ]
+        .into_iter()
+        .find_map(|(mark, what)| git_dir.join(mark).exists().then_some(what))
     }
 
     /// The lock git keeps on the index while it changes it, or left there when

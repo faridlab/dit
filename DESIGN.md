@@ -2423,6 +2423,8 @@ Five invariants enforced by the type system, not by discipline:
 4. **Every write passes through `dit fmt` before touching disk** (§12.3). There is no other route to disk from outside `Transaction`.
 5. **`set_fields` takes a `FieldPatch`, not a whole `Issue`.** Writing back a whole object would overwrite fields you did not intend to touch — exactly the pattern that produces spurious conflicts in §5.3.
 
+**What the commit holds.** Exactly the paths the transaction wrote, moved or removed, on top of `HEAD` (`git commit --only`, so hooks and signing work as usual). git's index is not the base of the commit: what a person staged stays staged and is not swept in, and an index that is behind the branch (a commit in a second worktree of it, a push into the clone, a git killed after it moved the branch) cannot undo the commit that moved it. In those cases the working tree is usually behind too, and rewriting an old file would undo that file's change all the same. So before anything is written, each path is compared with `HEAD`; a file whose text here, or the index entry under it, is a version an earlier commit holds is refused with `DitError::Refuse` and the command that brings it up to date. An ordinary uncommitted edit by hand is not old, and is committed with the file it is in. DIT never repairs the working tree itself; `dit doctor` lists such files (`old-files`). While a merge, cherry-pick, revert or rebase is unfinished no write starts: its commit would finish it.
+
 ### 16.4 Concurrency: single writer, many readers
 
 ```

@@ -1474,3 +1474,80 @@ fn the_guard_is_held_until_the_rebase_is_undone() {
     assert_eq!(held.commits, 3, "the edit and two saves");
     assert_eq!(tip_of(&local, &held.branch), Some(local.head().unwrap()));
 }
+
+/// git reads `*`, `[` and a leading `:` in a path as a pattern, and on macOS
+/// it composes a name on its command line only.
+#[test]
+fn a_commit_of_paths_takes_each_name_literally() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    write(&tmp.path().join("seed.md"), "seed\n");
+    repo.add(".").unwrap();
+    repo.commit("seed").unwrap().unwrap();
+    write(&tmp.path().join("a1.md"), "not mine\n");
+    let odd = ["a[1].md", ":b.md", "cafe\u{301}.md", "with space.md"];
+    for name in odd {
+        write(&tmp.path().join(name), "one\n");
+    }
+    let paths = odd.map(str::to_owned);
+    repo.commit_paths(&paths, "odd names", None)
+        .unwrap()
+        .unwrap();
+    let mine = repo.changed_paths("HEAD~1", "HEAD").unwrap();
+    assert_eq!(mine.len(), odd.len(), "{mine:?}");
+    assert!(!mine.contains(&"a1.md".to_owned()), "{mine:?}");
+    assert!(repo.older_than_head(Some(&paths)).unwrap().is_empty());
+
+    for name in odd {
+        fs::remove_file(tmp.path().join(name)).unwrap();
+    }
+    repo.commit_paths(&paths, "gone", None).unwrap().unwrap();
+    assert_eq!(repo.changed_paths("HEAD~1", "HEAD").unwrap().len(), 4);
+    assert_eq!(repo.git(&["status", "--porcelain"]).unwrap(), "?? a1.md");
+}
+
+/// More paths than one command line holds on every system.
+#[test]
+fn a_commit_of_very_many_paths_is_one_commit_of_all_of_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    let long = "x".repeat(180);
+    let paths: Vec<String> = (0..700).map(|n| format!("{long}/{n:04}.md")).collect();
+    for path in &paths {
+        write(&tmp.path().join(path), "one\n");
+    }
+    write(&tmp.path().join("other.md"), "staged\n");
+    repo.add("other.md").unwrap();
+    repo.commit_paths(&paths, "many", None).unwrap().unwrap();
+    assert_eq!(repo.ls_tree(".").unwrap().len(), paths.len());
+    assert!(repo.older_than_head(Some(&paths)).unwrap().is_empty());
+    assert_eq!(repo.git(&["status", "--porcelain"]).unwrap(), "A  other.md");
+}
+
+/// An old version can come from either side of a merge.
+#[test]
+fn a_version_from_before_a_merge_is_old() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    let commit = |text: &str| {
+        write(&tmp.path().join("a.md"), text);
+        repo.add("a.md").unwrap();
+        repo.commit(text).unwrap().unwrap()
+    };
+    commit("base\n");
+    repo.git(&["switch", "-q", "-c", "side"]).unwrap();
+    commit("side\n");
+    repo.git(&["switch", "-q", "main"]).unwrap();
+    commit("ours\n");
+    repo.git(&["merge", "-q", "-X", "theirs", "side"]).unwrap();
+    let old = |text: &str| {
+        write(&tmp.path().join("a.md"), text);
+        !repo
+            .older_than_head(Some(&["a.md".to_owned()]))
+            .unwrap()
+            .is_empty()
+    };
+    assert!(old("base\n") && old("ours\n"));
+    assert!(!old("side\n"), "what HEAD has");
+    assert!(!old("an edit\n"));
+}

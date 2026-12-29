@@ -396,9 +396,13 @@ impl Dit {
             })?;
         dit_parse::parse_openapi(&text)
             .map_err(|e| DitError::Refuse(format!("`{path}` is not an OpenAPI document: {e}")))?;
-        let mut config = self.config.clone();
-        config.specs.push(entry);
-        self.write_config_commit(config, &format!("dit morse: register spec {id}"), author)?;
+        self.write_config_commit(
+            &format!("dit morse: register spec {id}"),
+            author,
+            |config| {
+                config.specs.push(entry);
+            },
+        )?;
         self.refresh_morse_specs()?;
         self.judge_morse_scenarios()?;
         Ok(())
@@ -428,34 +432,34 @@ impl Dit {
                 if using.len() == 1 { "s" } else { "" }
             )));
         }
-        let mut config = self.config.clone();
-        config.specs.retain(|e| e.id != id);
-        self.write_config_commit(config, &format!("dit morse: unregister spec {id}"), author)?;
+        self.write_config_commit(
+            &format!("dit morse: unregister spec {id}"),
+            author,
+            |config| config.specs.retain(|e| e.id != id),
+        )?;
         self.refresh_morse_specs()?;
         self.judge_morse_scenarios()?;
         Ok(())
     }
 
-    /// Rewrite `.dit/config.yaml` and commit only that file, under the
-    /// single-writer lock — the way `set_numbering` changes the config.
-    fn write_config_commit(
+    /// Change `.dit/config.yaml` and commit only that file, under the
+    /// single-writer lock.
+    pub(crate) fn write_config_commit(
         &mut self,
-        config: dit_model::Config,
         message: &str,
         author: &str,
+        change: impl FnOnce(&mut dit_model::Config),
     ) -> Result<(), DitError> {
-        let lock = self.lock_for_writing(author)?;
-        let result = (|| {
-            let file = self.store.layout().config_yaml();
-            dit_store::atomic::write(&file, &dit_parse::write_config(&config))?;
-            let rel = crate::rel_to_root(self.repo.root(), &file);
-            self.repo.add(&rel)?;
-            self.commit_as(author, message)?;
-            self.config = config;
-            Ok(())
-        })();
-        drop(lock);
-        result
+        let holder = if author.is_empty() { "dit" } else { author };
+        let _lock = self.lock_for_writing(holder)?;
+        let file = self.store.layout().config_yaml();
+        let mut config = self.config.clone();
+        change(&mut config);
+        let rel = crate::rel_to_root(self.repo.root(), &file);
+        let text = dit_parse::write_config(&config);
+        self.write_and_commit(author, message, &[(rel, text)])?;
+        self.config = config;
+        Ok(())
     }
 
     /// Rebuild the catalogue from every registered spec. Called at reindex,

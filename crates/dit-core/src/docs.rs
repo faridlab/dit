@@ -113,30 +113,10 @@ impl Dit {
         if prior.as_deref() == Some(rendered.as_str()) {
             return Ok(false);
         }
-        let lock = self.lock_for_writing("dit docs build")?;
-        let result = (|| {
-            dit_store::atomic::write(&path, &rendered)?;
-            let rel = rel_to_root(self.repo.root(), &path);
-            if let Err(e) = self
-                .repo
-                .add(&rel)
-                .and_then(|_| self.repo.commit("dit docs build --index").map(|_| ()))
-            {
-                // The tree goes back to exactly what it was — a failed
-                // generation must not leave a stray file for the next writer
-                // to commit by accident.
-                match &prior {
-                    Some(old) => dit_store::atomic::write(&path, old)?,
-                    None => {
-                        let _ = std::fs::remove_file(&path);
-                    }
-                }
-                return Err(e.into());
-            }
-            Ok(true)
-        })();
-        drop(lock);
-        result
+        let _lock = self.lock_for_writing("dit docs build")?;
+        let rel = rel_to_root(self.repo.root(), &path);
+        self.write_and_commit("", "dit docs build --index", &[(rel, rendered)])?;
+        Ok(true)
     }
 
     /// The generated `issues/README.md` content (ADR 0008): every issue

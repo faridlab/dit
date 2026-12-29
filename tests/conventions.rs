@@ -130,6 +130,30 @@ fn every_public_function_in_dit_core_is_documented() {
     );
 }
 
+/// A save commits the paths it wrote (DESIGN.md §16.3). Committing all of
+/// git's index would take in what somebody staged, or undo a commit the index
+/// has not caught up with; only `migrate-layout` does it, on a clean tree.
+#[test]
+fn only_the_layout_migration_commits_the_whole_index() {
+    let mut files = Vec::new();
+    collect_rs(Path::new("crates/dit-core/src"), &mut files);
+    let mut found = Vec::new();
+    for path in files {
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        let production = text.split("#[cfg(test)]").next().unwrap_or_default();
+        for line in production.lines() {
+            if line.contains("repo.commit(") || line.contains(".commit_by(") {
+                found.push(format!("{}: {}", path.display(), line.trim()));
+            }
+        }
+    }
+    assert!(
+        found.len() == 1 && found[0].contains("maintenance.rs"),
+        "commit exact paths with `commit_paths` instead:\n  {}",
+        found.join("\n  ")
+    );
+}
+
 fn is_public_fn(line: &str) -> bool {
     let l = line.trim_start();
     [
