@@ -12,8 +12,6 @@
 
 use std::path::{Path, PathBuf};
 
-use dit_store::atomic;
-
 use crate::{Dit, DitError};
 
 /// Where the canonical document lives: under `docs/`, so it is visible in the
@@ -1311,16 +1309,12 @@ impl Dit {
         let targets = targets(&root, opts);
 
         // 1. The canonical document.
+        let mut files = Vec::new();
         let doc_path = root.join(AGENT_DOC_PATH);
         let existing = std::fs::read_to_string(&doc_path).unwrap_or_default();
         let updated = render_document(&existing, &self.agent_spec_with(&targets));
         if updated != existing {
-            let parent = doc_path.parent().ok_or_else(|| {
-                DitError::Refuse("the agent document must live inside a directory".into())
-            })?;
-            std::fs::create_dir_all(parent)?;
-            atomic::write(&doc_path, &updated)?;
-            self.repo.add(AGENT_DOC_PATH)?;
+            files.push((AGENT_DOC_PATH.to_owned(), updated));
             report.document_written = true;
             report.changed = true;
         }
@@ -1334,19 +1328,18 @@ impl Dit {
                 report.legacy_replaced.push(rel.clone());
             }
             if updated != existing {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                atomic::write(&path, &updated)?;
-                self.repo.add(&rel)?;
+                files.push((rel.clone(), updated));
                 report.changed = true;
             }
             report.pointers.push(rel);
         }
 
         if report.changed {
-            self.repo
-                .commit("install the DIT agent guide and point the agent files at it")?;
+            self.write_and_commit(
+                "",
+                "install the DIT agent guide and point the agent files at it",
+                &files,
+            )?;
         }
         Ok(report)
     }

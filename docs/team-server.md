@@ -350,7 +350,7 @@ attention** for the file or git's own words; `dit doctor` prints them too. Befor
 | Needs attention, "does not accept changes" | The key can only read, or the branch is protected | Give the key write access, or let it push to the branch |
 | Needs attention, "a reason DIT does not recognise" | git failed with words DIT has no rule for. It asks for a person rather than stay quiet; the next sync that works clears it. | `dit doctor` prints git's own message |
 | Needs attention, "the forge's host key changed" | The forge has another host key, or someone is in between | Find the new fingerprint on the forge's site. Only if it matches: `as_dit ssh-keygen -R <host>`, then add the key as in step 5. |
-| Needs attention, `dirty tree` | A file in the server's clone was changed by hand | `as_dit git -C /var/lib/dit/workspaces/plan status`, then commit the file (`commit -m`, because nothing can be saved while an editor is open) or put it back |
+| Needs attention, `dirty tree` | A file in the server's clone was changed by hand, or the server was killed in the middle of a [save](#a-save-that-was-killed) | `as_dit git -C /var/lib/dit/workspaces/plan status`, then commit the file (`commit -m`, because nothing can be saved while an editor is open) or put it back |
 | Needs attention, "changes made here wait for a developer" (`held` in `dit doctor`) | People here and on the forge changed the same lines. Saving still works; nothing arrives from the forge until this is merged | A developer [merges the held branch](#merge-what-the-server-held) |
 | Needs attention, "Branch dit-held/… stays on the forge" | The branch has changes that DIT does not find in `main` | A developer merges it as below, or deletes it on the forge when everything on it is in `main` or nobody needs it |
 | Needs attention, "They are kept on the server as refs/dit/undone/…" | Changes were saved on top of an unfinished merge, or stood alone when it was undone | [Look at them, bring them back or remove them](#look-at-changes-that-were-set-aside) |
@@ -417,18 +417,39 @@ It also clears by itself once the changes are in `main`.
 ### Clear the lock of a git that was killed
 
 While git changes a clone it keeps the file `.git/index.lock`. DIT removes one only when it can prove that its own git
-was killed. Never remove it while a git runs: the next save would undo what that git commits.
+was killed. While it is there, nothing is saved. Never remove it while a git runs: that git's commit could then not be
+finished properly.
 
 ```bash
 ps -e -o user,pid,etime,args | grep '[g]it '              # any git in this clone, by anybody? let it finish, stop here
 systemctl stop dit
 rm /var/lib/dit/workspaces/plan/.git/index.lock
-as_dit git -C /var/lib/dit/workspaces/plan reset -q       # needed: the old index may not fit the last commit
+as_dit git -C /var/lib/dit/workspaces/plan reset -q       # needed: the old index may not fit the last commit, and sync stops then
 as_dit git -C /var/lib/dit/workspaces/plan status         # only changes you know? commit them or put them back
 systemctl start dit
 ```
 
 If `status` says a rebase is in progress, use the next section instead of `reset`.
+
+### A save that was killed
+
+When the server is killed in the middle of a save, the files it had written stay in the clone, uncommitted. DIT does not
+commit them by itself, and later saves of other files leave them out. If something new arrives from the forge, the
+workspace needs attention with `dirty tree`, and the message names the files.
+
+```bash
+cd /var/lib/dit/workspaces/plan
+as_dit git status                                        # which files wait
+as_dit git diff HEAD                                     # what changed in them
+as_dit git commit -a -m "finish a save that was stopped" # keep the changes; `git add` a new file first
+as_dit git restore --staged --worktree -- <file>         # or put a file back
+```
+
+### A file that is too old to save
+
+If a save is refused because a file "is older here than in the last commit", git moved the branch without the folder.
+`dit doctor` lists the files. Look at `git diff HEAD -- <file>` first: commit the file if the text in the folder is the
+one to keep, otherwise use the `git restore` command from the message.
 
 ### Remove a cache folder that came from git
 

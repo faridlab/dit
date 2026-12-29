@@ -64,6 +64,7 @@ pub fn walk_field_events(
         "--topo-order",
         "--reverse",
         "--format=%H%x00%P%x00%an%x00%aI%x00%(trailers:key=Dit-Author,valueonly)",
+        "--end-of-options",
         &range,
     ])?;
     let commits: Vec<&str> = out.lines().collect();

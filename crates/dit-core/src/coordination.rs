@@ -11,7 +11,6 @@ use dit_model::{
     claim_liveness, ClaimLiveness, ClearableField, Comment, FieldPatch, Gate, Issue, IssueId,
     Readiness, Workflow,
 };
-use dit_store::atomic;
 use dit_vcs::{SyncOptions, SyncReport, VcsError};
 use time::OffsetDateTime;
 
@@ -716,12 +715,9 @@ impl Dit {
                 seeded
             }
         };
+        let mut files = Vec::new();
         if report.lanes_written || report.coordination_written || report.schema_created {
-            let parent = schema_path.parent().ok_or_else(|| {
-                DitError::Refuse("workflow.yaml must live inside a directory".into())
-            })?;
-            std::fs::create_dir_all(parent)?;
-            atomic::write(&schema_path, &text)?;
+            files.push((rel_to_root(self.repo.root(), &schema_path), text));
         }
 
         // Agent-facing rules are no longer written here: they live in one
@@ -735,32 +731,21 @@ impl Dit {
             .templates_dir()
             .join("integration-report.md");
         if !report_template.exists() {
-            std::fs::create_dir_all(report_template.parent().ok_or_else(|| {
-                DitError::Refuse("templates dir must live inside a directory".into())
-            })?)?;
-            atomic::write(&report_template, TEMPLATE_INTEGRATION_REPORT)?;
+            files.push((
+                rel_to_root(self.repo.root(), &report_template),
+                TEMPLATE_INTEGRATION_REPORT.to_owned(),
+            ));
             report.report_template_written = true;
         }
 
+        if !files.is_empty() {
+            self.write_and_commit(
+                "",
+                "init workflow coordination: lanes and claim settings",
+                &files,
+            )?;
+        }
         self.reload_schema();
-
-        let root = self.repo.root().to_owned();
-        if report.lanes_written || report.coordination_written || report.schema_created {
-            let rel = rel_to_root(&root, &schema_path);
-            self.repo.add(&rel)?;
-        }
-        if report.report_template_written {
-            let rel = rel_to_root(&root, &report_template);
-            self.repo.add(&rel)?;
-        }
-        if report.lanes_written
-            || report.coordination_written
-            || report.schema_created
-            || report.report_template_written
-        {
-            self.repo
-                .commit("init workflow coordination: lanes and claim settings")?;
-        }
         Ok(report)
     }
 
