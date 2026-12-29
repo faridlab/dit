@@ -449,7 +449,9 @@ pub fn serialize_scalar(s: &str) -> String {
         && !s.contains(": ")
         && !s.contains(" #")
         && !s.contains(['\n', '\r', '\t'])
-        && !ambiguous_lookalike;
+        && !ambiguous_lookalike
+        // The reader's own rule: a bracket or quote it would wait on forever.
+        && validate_value("", s).is_ok();
     if safe {
         return s.to_owned();
     }
@@ -558,6 +560,27 @@ mod tests {
                 "written as {list}"
             );
         }
+    }
+
+    /// `Restore [draft` was written bare, and the reader takes the bracket for
+    /// a list that never closes: the file no longer parsed, so the issue was
+    /// gone from every command.
+    #[test]
+    fn a_value_the_reader_would_not_take_bare_is_quoted() {
+        for value in [
+            "Restore [draft",
+            "Close ] first",
+            "Save, 'then stop",
+            "Keep ['x",
+            "a:\u{a0}'b",
+        ] {
+            let written = serialize_scalar(value);
+            let doc = Document::parse(&format!("---\ntitle: {written}\n---\n"))
+                .unwrap_or_else(|e| panic!("written as {written}: {e}"));
+            assert_eq!(doc.get_str("title").unwrap().unwrap(), value);
+        }
+        // Brackets that close are read bare, so they keep their spelling.
+        assert_eq!(serialize_scalar("Fix [auth] login"), "Fix [auth] login");
     }
 
     /// Values the old writer already spelled faithfully keep their exact
