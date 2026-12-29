@@ -42,6 +42,7 @@ mod relations;
 mod releases;
 pub mod sync_loop;
 pub mod team;
+mod unfinished;
 pub mod watch;
 
 pub use code::{
@@ -61,6 +62,7 @@ use dit_store::{Changeset, Store};
 use dit_vcs::{Repo, EMPTY_TREE};
 use flow::is_doc_path;
 use time::OffsetDateTime;
+use unfinished::Unfinished;
 
 /// The sanctioned disk writer (invariant I1): every write outside a
 /// `Transaction` — scaffolding, drafts — goes through here, never a direct
@@ -468,6 +470,7 @@ impl Dit {
         // Looked at under the lock, so a rebase the sync is in the middle of
         // is never seen here.
         refuse_midway(&self.repo)?;
+        self.finish_killed_save();
         Ok(lock)
     }
 }
@@ -519,9 +522,23 @@ impl<'a> Transaction<'a> {
             return Ok(None);
         }
         refuse_unsafe_save(&dit.repo, &rel_paths)?;
-        let changeset = store_tx.finish()?;
-        let result =
-            Self::commit_and_absorb(dit, changeset, &rel_paths, prev_head.as_deref(), message);
+        dit.note_save(&Unfinished::new(
+            prev_head.as_deref(),
+            store_tx.author(),
+            message,
+            store_tx
+                .writes()
+                .map(|(p, new)| (rel_to_root(root, p), new)),
+        ));
+        let result = match store_tx.finish() {
+            Ok(changeset) => {
+                Self::commit_and_absorb(dit, changeset, &rel_paths, prev_head.as_deref(), message)
+            }
+            Err(e) => {
+                dit.forget_save();
+                Err(e.into())
+            }
+        };
         drop(lock);
         result
     }
@@ -539,6 +556,10 @@ impl<'a> Transaction<'a> {
     ) -> Result<Option<String>, DitError> {
         match dit.commit_as(prev_head, &changeset.author, message, rel_paths) {
             Ok(saved) => {
+                // Kept while git's index is behind: the next writer sees to it.
+                if saved.index_current {
+                    dit.forget_save();
+                }
                 let Some(head) = saved.commit else {
                     return Ok(None);
                 };
@@ -554,6 +575,7 @@ impl<'a> Transaction<'a> {
             }
             Err(e) => {
                 changeset.rollback();
+                dit.forget_save();
                 Err(e)
             }
         }
@@ -621,6 +643,14 @@ impl Dit {
         let base = self.repo.head().ok();
         let paths: Vec<String> = files.iter().map(|(rel, _)| rel.clone()).collect();
         refuse_unsafe_save(&self.repo, &paths)?;
+        self.note_save(&Unfinished::new(
+            base.as_deref(),
+            author,
+            message,
+            files
+                .iter()
+                .map(|(rel, text)| (rel.clone(), Some(text.as_bytes()))),
+        ));
         let mut before = Vec::new();
         let result = files
             .iter()
@@ -637,6 +667,9 @@ impl Dit {
                     None => atomic::remove_file(&file),
                 };
             }
+        }
+        if !result.as_ref().is_ok_and(|saved| !saved.index_current) {
+            self.forget_save();
         }
         result.map(drop)
     }

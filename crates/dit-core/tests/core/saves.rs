@@ -626,3 +626,134 @@ fn a_save_waits_for_nobody_who_holds_the_staging_area() {
     std::fs::remove_file(&lock).unwrap();
     save(&mut dit, NOTES, "# Notes\n\nmine\n").unwrap().unwrap();
 }
+
+/// The other process of the tests below. Does nothing in an ordinary run.
+#[test]
+fn save_until_killed() {
+    if let Some(dir) = std::env::var_os("DIT_TEST_SAVE_UNTIL_KILLED") {
+        let mut dit = Dit::open(dir.as_ref()).unwrap();
+        let mut tx = dit.transaction("farid").unwrap();
+        tx.write_doc(NOTES, "# Notes\n\nfrom the killed save\n")
+            .unwrap();
+        tx.delete_doc("docs/gone.md").unwrap();
+        let _ = tx.commit("the killed save");
+    }
+}
+
+/// Kill a save, and every git it runs, while it waits in the hook `name`.
+/// The clone also has a staged file and an edit that are nobody's but the
+/// person's.
+#[cfg(unix)]
+fn kill_a_save_in(name: &str, root: &Path, repo: &Repo) {
+    use std::os::unix::process::CommandExt;
+    use std::time::{Duration, Instant};
+    write(root, "docs/gone.md", "# Gone\n");
+    repo.add("docs/gone.md").unwrap();
+    repo.commit("a page to delete").unwrap().unwrap();
+    write(root, "code.rs", "fn main() {}\n");
+    repo.add("code.rs").unwrap();
+    write(root, PLAN, "# Plan\n\nby hand\n");
+    let reached = root.join(".git/reached");
+    hook(
+        repo,
+        name,
+        &format!("touch '{}'\nsleep 60", reached.display()),
+    );
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "saves::save_until_killed"])
+        .env("DIT_TEST_SAVE_UNTIL_KILLED", root)
+        .stdout(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !reached.exists() {
+        assert!(Instant::now() < deadline, "the hook never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let killed = std::process::Command::new("kill")
+        .args(["-9", "--", &format!("-{}", child.id())])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    child.wait().unwrap();
+    std::fs::remove_file(root.join(".git/hooks").join(name)).unwrap();
+    assert!(!root.join(".git/index.lock").exists(), "git kept its lock");
+}
+
+#[cfg(unix)]
+fn assert_finished(repo: &Repo, rev: &str) {
+    let mut files = repo.changed_paths(&format!("{rev}~1"), rev).unwrap();
+    files.sort();
+    assert_eq!(files, vec!["docs/gone.md", NOTES]);
+    let message = repo.git(&["log", "-1", "--format=%B", rev]).unwrap();
+    assert_eq!(message, "the killed save\n\nDit-Author: farid");
+    assert_eq!(at_head(repo, NOTES), "# Notes\n\nfrom the killed save");
+    assert_eq!(status(repo), format!("A  code.rs\n M {PLAN}"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_killed_before_its_commit_is_finished_by_the_next_writer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (mut dit, repo, _) = seeded(&root);
+    kill_a_save_in("pre-commit", &root, &repo);
+
+    save(&mut dit, "docs/mine.md", "# Mine\n").unwrap().unwrap();
+    assert_eq!(changed(&repo), vec!["docs/mine.md"]);
+    assert_finished(&repo, "HEAD~1");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_killed_after_its_commit_needs_only_the_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (mut dit, repo, _) = seeded(&root);
+    kill_a_save_in("post-commit", &root, &repo);
+
+    save(&mut dit, "docs/mine.md", "# Mine\n").unwrap().unwrap();
+    assert_finished(&repo, "HEAD~1");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_changed_since_the_save_was_killed_is_left_to_its_person() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (mut dit, repo, _) = seeded(&root);
+    kill_a_save_in("pre-commit", &root, &repo);
+    write(&root, NOTES, "# Notes\n\nedited since\n");
+
+    save(&mut dit, "docs/mine.md", "# Mine\n").unwrap().unwrap();
+    assert_eq!(at_head(&repo, NOTES), "# Notes\n\nold");
+    let text = std::fs::read_to_string(root.join(NOTES)).unwrap();
+    assert!(text.contains("edited since"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_save_does_not_stop_the_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_mac, mut pc) = crate::two_machines(tmp.path());
+    let root = tmp.path().join("pc");
+    save(&mut pc, NOTES, "# Notes\n\nold\n").unwrap().unwrap();
+    pc.sync(Default::default()).unwrap();
+    let mac = Repo::open(&tmp.path().join("mac")).unwrap();
+    mac.git(&["pull", "-q", "origin", "main"]).unwrap();
+    write(mac.root(), "theirs.md", "theirs\n");
+    mac.add("theirs.md").unwrap();
+    mac.commit("theirs").unwrap().unwrap();
+    mac.push("origin", "main").unwrap();
+
+    let repo = Repo::open(&root).unwrap();
+    kill_a_save_in("pre-commit", &root, &repo);
+    repo.git(&["rm", "-q", "--cached", "code.rs"]).unwrap();
+    std::fs::remove_file(root.join("code.rs")).unwrap();
+    std::fs::remove_file(root.join(PLAN)).unwrap();
+
+    let report = pc.sync(Default::default()).unwrap();
+    assert!(report.pulled == 1 && report.pushed == 2, "{report:?}");
+    assert!(at_head(&repo, NOTES).contains("from the killed save"));
+}

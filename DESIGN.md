@@ -2447,6 +2447,8 @@ Five invariants enforced by the type system, not by discipline:
 
 **Old files.** When the branch moved without this folder, the files are usually behind too, and rewriting an old file would undo that file's change all the same. So before anything is written, each path is compared with `HEAD`; a file whose text here, or the index entry under it, is a version an earlier commit holds is refused with `DitError::Refuse` and a sentence that says what to do. An ordinary uncommitted edit by hand is not old, and is committed with the file it is in. DIT never repairs the working tree itself; `dit doctor` lists such files (`old-files`) as far as the last 1,000 commits and 100 files show them. While a merge, cherry-pick, revert or rebase is unfinished, or another git holds the index for more than two seconds, no save is made.
 
+**A save that was killed.** Before the first file is written, the save notes its base, author, message and the hash of each file's new content in `.dit-cache/write.save`. Whoever takes the write lock next, a writer or a sync, finds the note only when its writer is dead, and finishes the save: the files that are as the note says are committed as they would have been. A file that was not written yet, or that somebody changed since, is left alone. If the commit had been made already, only git's index is brought up to it.
+
 ### 16.4 Concurrency: single writer, many readers
 
 ```

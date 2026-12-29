@@ -36,6 +36,17 @@ pub fn write_bytes(path: &Path, contents: &[u8]) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// `write` without waiting for the disk, for a note that only has to outlive
+/// this process: a reader still sees all of it or none.
+pub fn write_unsynced(path: &Path, contents: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = sibling_temp_path(path);
+    File::create(&tmp)?.write_all(contents.as_bytes())?;
+    fs::rename(&tmp, path)
+}
+
 /// `write` for a secret — a password store, a server key: readable and
 /// writable by the owner only (0600 on Unix) from the moment the temporary
 /// file exists, so there is no instant in which another user can read it.

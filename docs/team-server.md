@@ -429,6 +429,13 @@ systemctl start dit
 
 If `status` says a rebase is in progress, use the next section instead of `reset`.
 
+### A save that was killed
+
+Nothing to do. When the server is killed in the middle of a save, the next save or sync commits that save's files with
+its own message. If one of them cannot be committed, for example because a git hook refuses it, the journal says
+"cannot be finished", and the file stays in the folder, uncommitted; `git status` shows it and sync waits. Commit it by
+hand or put it back.
+
 ### A file that is too old to save
 
 If a save is refused because a file "is older here than in the last commit", git moved the branch without the folder.

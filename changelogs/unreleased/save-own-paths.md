@@ -4,6 +4,8 @@
   from a second worktree of the same branch, a push into the clone, a git killed at a bad moment),
   the next save silently put the old text back. Now a save commits only its own files.
 - git hooks work as before: what a hook formats or stages is part of the commit.
+- A save that was killed halfway is finished by the next save or sync. Its files no longer stop
+  the sync.
 - What you staged yourself stays staged. Before, the next save in DIT committed it with its own
   message.
 - A file that is older here than in the last commit is not saved over: DIT says so and names the
