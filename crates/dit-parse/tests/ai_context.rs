@@ -133,6 +133,45 @@ fn a_block_of_another_version_is_named_and_not_read() {
 }
 
 #[test]
+fn a_block_of_another_version_is_named_even_when_its_lines_make_no_sense_here() {
+    for block in [
+        "ai_context:\n  version: 2\n  just words",
+        "ai_context:\n  version: \"2\" # new\n  summary: |\n    a\n    b",
+        "ai_context:\n  # note\n  summary: >\n    a\n  version: 2",
+        "ai_context:\n    summary: x\n  version: 2",
+    ] {
+        let file = with_block(block);
+        let unsupported = || AiContextWriteError::Unsupported("2".into());
+        assert_eq!(
+            read(&file),
+            AiContextRead::Unsupported {
+                version: "2".into()
+            },
+            "{block}"
+        );
+        let mut doc = Document::parse(&file).unwrap();
+        assert_eq!(clear_ai_context(&mut doc, LATER), Err(unsupported()));
+        assert_eq!(
+            set_ai_context(&mut doc, &checked(english()), LATER),
+            Err(unsupported())
+        );
+        assert_eq!(doc.to_string(), file);
+    }
+    for block in [
+        "ai_context:\n  version: 1\n  just words",
+        "ai_context:\n  version:\n  just words",
+        "ai_context:\n  version: \"1\n  summary: x",
+        "ai_context:\n  version: [2]\n  just words",
+        "ai_context:\n  just words\n  future:\n    version: 2",
+    ] {
+        let AiContextRead::Invalid { problems } = read(&with_block(block)) else {
+            panic!("no version of the block is named here:\n{block}");
+        };
+        assert_eq!(problems[0].kind.as_str(), "unparseable", "{block}");
+    }
+}
+
+#[test]
 fn a_malformed_block_is_its_problems_and_the_issue_still_parses() {
     let v1 = |rest: &str| format!("ai_context:\n  version: 1\n  summary: Fine\n{rest}");
     let criteria: String = (1..=11).map(|i| format!("\n    - item {i}")).collect();

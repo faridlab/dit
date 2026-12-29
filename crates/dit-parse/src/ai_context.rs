@@ -68,8 +68,38 @@ pub fn read_ai_context(doc: &Document) -> AiContextRead {
     };
     match Block::parse(&lines) {
         Ok(block) => block.read(),
-        Err(_) => invalid(AiField::Block, AiProblemKind::Unparseable),
+        // A later version may be laid out in a way nobody here can read; what
+        // it says is then not ours to overwrite or remove.
+        Err(_) => match another_version(&lines) {
+            Some(version) => AiContextRead::Unsupported { version },
+            None => invalid(AiField::Block, AiProblemKind::Unparseable),
+        },
     }
+}
+
+/// The version on the `version:` line of a block that does not parse, when it
+/// is not the one read here. A line deeper than the block's keys is not it.
+fn another_version(lines: &[String]) -> Option<String> {
+    let depth = indentation(lines);
+    let key = format!("{}:", AiField::Version.as_str());
+    let line = lines
+        .iter()
+        .filter(|line| line.len() - line.trim_start().len() <= depth)
+        .map(|line| line.trim_start())
+        .find(|line| line.starts_with(&key))?;
+    let line = Document::parse(&format!("---\n{line}\n---\n")).ok()?;
+    let version = written_version(&line).ok()??;
+    (version != AI_CONTEXT_VERSION.to_string()).then(|| plain(&version, VERSION_CHARS))
+}
+
+/// How deep the keys of a block stand: as deep as its first line, not counting
+/// comments, which may stand at any depth.
+fn indentation<L: AsRef<str>>(lines: &[L]) -> usize {
+    lines
+        .iter()
+        .map(AsRef::as_ref)
+        .find(|line| !is_loose(line))
+        .map_or(2, |first| first.len() - first.trim_start_matches(' ').len())
 }
 
 fn invalid(field: AiField, kind: AiProblemKind) -> AiContextRead {
@@ -100,14 +130,7 @@ impl Block {
             line: line + 1,
             text: lines[line].as_ref().to_owned(),
         };
-        // A comment may stand at any indentation, so it does not set the one
-        // of the block.
-        let indent = lines
-            .iter()
-            .map(AsRef::as_ref)
-            .find(|line| !is_loose(line))
-            .map_or(2, |first| first.len() - first.trim_start_matches(' ').len());
-        let indent = " ".repeat(indent);
+        let indent = " ".repeat(indentation(lines));
         let mut text = String::from("---\n");
         for (i, line) in lines.iter().map(AsRef::as_ref).enumerate() {
             if is_loose(line) {
