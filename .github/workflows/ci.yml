@@ -31,7 +31,8 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
-        run: cargo test --workspace
+        # Every failure at once: a run on Windows is long, and only happens here.
+        run: cargo test --workspace --no-fail-fast
 
       # DESIGN.md §6.5 — the TS client is generated from the Rust DTOs.
       # Regeneration ran as part of the Tests step (ts-rs exports during
