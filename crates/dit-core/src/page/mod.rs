@@ -629,8 +629,10 @@ fn comment_items(issue: &IssueId, comments: &[Comment]) -> Vec<CommentItem> {
         .iter()
         .rev()
         .map(|c| {
-            let first = c.body.lines().map(str::trim).find(|l| !l.is_empty());
-            let (excerpt, excerpt_truncated) = clip(first.unwrap_or_default(), EXCERPT_CHARS);
+            // The start of the whole comment on one line: its first line
+            // alone is often a greeting or "Update after the call:".
+            let words: Vec<&str> = c.body.split_whitespace().collect();
+            let (excerpt, excerpt_truncated) = clip(&words.join(" "), EXCERPT_CHARS);
             CommentItem {
                 issue: *issue,
                 id: c.id,

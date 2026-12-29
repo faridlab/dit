@@ -271,7 +271,12 @@ impl IssueContext {
     fn body_text(&self, out: &mut String) {
         let body = &self.body;
         if body.shown > 0 {
-            out.push_str(&format!("\n{}\n", body.text));
+            out.push('\n');
+            // The bar tells authored lines from the page's own, so a body
+            // cannot pass for a section or a command DIT suggests.
+            for text in body.text.split('\n') {
+                line(out, &format!("  | {text}"));
+            }
         }
         let cut = body.total - body.shown;
         if cut > 0 {
@@ -279,7 +284,7 @@ impl IssueContext {
                 out.push('\n');
             }
             out.push_str(&format!(
-                "+{cut} body lines over budget{}\n",
+                "  +{cut} body lines over budget{}\n",
                 first_command(&body.more)
             ));
         }

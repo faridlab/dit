@@ -522,8 +522,8 @@ when `sections.comments.unreadable` is not 0: the question may be in a file nobo
 | `author` | string | no | |
 | `at` | string | no | RFC 3339 as authored |
 | `reply_to` | string | yes | The id of the comment it answers |
-| `excerpt` | string | yes | First non-empty line, at most 160 characters; `null` when the budget did not allow it |
-| `excerpt_truncated` | boolean | no | |
+| `excerpt` | string | yes | The start of the whole comment, every run of whitespace as one space, at most 160 characters; `null` when the budget did not allow it |
+| `excerpt_truncated` | boolean | no | The comment goes on past the excerpt |
 
 Extra section fields: `order`, always `"newest_first"`; `unreadable` (integer), the comment
 files of this issue that do not parse. The section is `partial` when that is not 0.
@@ -1014,8 +1014,9 @@ name each other are both `active`: nothing written says they disagree.
 
 `let comments = self.comments(&id)?` (oldest first).
 
-Comments: take the last 5, reverse. `excerpt`: the first line with a non-space character,
-trimmed, cut to 160 characters with `chars().take(160)`.
+Comments: take the last 5, reverse. `excerpt`: the comment's words joined by single
+spaces, cut to 160 characters with `chars().take(160)`. The first line alone hid the change in
+comments that open with "Update after the call:".
 
 Questions: extract from `inbox` (`coordination.rs:62-99`) a helper
 
@@ -1142,8 +1143,8 @@ comments, newest first (5 of 7):
   2026-12-28T09:55:00Z pm-1 01MB0KJZKY: Changed requirement: the draft now expires after seven days, not on submit.
   +2 more (0 over budget, 2 over the limit): dit -W acme issue show 01MB0KJCS4MH855CXQ2R7VN8AB
 
-## Ringkasan
-…
+  | ## Ringkasan
+  | …
   +26 body lines over budget: dit -W acme issue show 01MB0KJCS4MH855CXQ2R7VN8AB
 
 related: 2 omitted (2 over budget, 0 over the limit): dit -W acme issue related 01MB0KJCS4MH855CXQ2R7VN8AB --depth 2
@@ -1162,12 +1163,14 @@ Rules:
   when the state is not `current`.
 - The `readiness:` line is printed unless the state is `not_pickable` and there is no claim.
 - Section labels, in spending order: `waits on`, `decisions that apply`, `open questions`,
-  `comments, newest first`, the body with no label, `related`, `code to read`. A related page
+  `comments, newest first`, the body, `related`, `code to read`. A related page
   ends with its `doc_kind` in brackets, so a digest shows as one without a group of its own.
 - A `complete` section with `total` 0 prints nothing. A section entirely omitted prints one line with its
   counts and first follow-up. An unavailable section prints its reason.
 - A comment is named by the first 10 characters of its id, which is what
   `dit issue comment --reply` takes (`crates/dit-cli/src/commands/issues.rs:130-133`).
+- The body has no label. Each of its lines is printed after `  | `, control characters as
+  spaces, so it cannot pass for a section, a follow-up command or a terminal escape.
 - A conflict prints `  conflict: {paths} {each replace {over}|supersede each other} — no
   record names a winner; ask the decider`. A decision with `unread_links` ends with `(may be
   replaced by a page not read: {paths})`.
