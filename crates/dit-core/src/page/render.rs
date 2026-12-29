@@ -401,6 +401,14 @@ fn section_json(
 }
 
 fn list_json<T: Entry>(list: &Section<T>) -> Map<String, Value> {
+    section_items_json(list, Entry::json)
+}
+
+/// A section as every JSON answer spells it, each item written by `json`.
+pub(crate) fn section_items_json<T>(
+    list: &Section<T>,
+    json: impl Fn(&T) -> Value,
+) -> Map<String, Value> {
     let mut out = section_json(
         list.availability(),
         list.reason,
@@ -409,10 +417,7 @@ fn list_json<T: Entry>(list: &Section<T>) -> Map<String, Value> {
         (list.omitted_budget, list.omitted_limit),
         &list.more,
     );
-    out.insert(
-        "items".to_owned(),
-        list.items.iter().map(Entry::json).collect(),
-    );
+    out.insert("items".to_owned(), list.items.iter().map(json).collect());
     out
 }
 

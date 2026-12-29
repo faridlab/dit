@@ -2075,7 +2075,7 @@ fn ready_prints_json_on_request() {
     assert_eq!(list["actor"], "fe-1");
     assert_eq!(list["index"]["state"], "current");
     let name = list["workspace"]["name"].as_str().unwrap();
-    let item = &list["ready"][0];
+    let item = &list["ready"]["items"][0];
     assert_eq!(item["number"], 1);
 
     // The command it names claims the issue for that actor, from anywhere.
@@ -2095,6 +2095,42 @@ fn ready_prints_json_on_request() {
     assert!(claimed.status.success(), "{}", stderr(&claimed));
     let taken = stdout(&dit(path, &["--me", "be-1", "ready", "--format", "json"]));
     let taken: serde_json::Value = serde_json::from_str(&taken).unwrap();
-    assert_eq!(taken["ready"][0]["claim"]["by"], "fe-1");
-    assert_eq!(taken["ready"][0]["pickable"], false);
+    assert_eq!(taken["ready"]["items"][0]["claim"]["by"], "fe-1");
+    assert_eq!(taken["ready"]["items"][0]["pickable"], false);
+}
+
+#[test]
+fn ready_takes_a_limit_for_json_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    dit(path, &["init"]);
+    for title in ["First", "Second"] {
+        let id = short_of(&dit(path, &["--me", "farid", "issue", "new", title]));
+        dit(path, &["--me", "farid", "issue", "set", &id, "status=todo"]);
+    }
+    let json = |more: &[&str]| -> serde_json::Value {
+        let out = dit(path, &[&["ready", "--format", "json"], more].concat());
+        assert!(out.status.success(), "{}", stderr(&out));
+        serde_json::from_str(&stdout(&out)).unwrap()
+    };
+    let cut = json(&["--limit", "1"]);
+    assert_eq!(cut["ready"]["shown"], 1);
+    assert_eq!(cut["ready"]["omitted"]["limit"], 1);
+
+    // The command it names is one this program accepts, and reads the rest.
+    let more = cut["ready"]["more"][0]["argv"].as_array().unwrap();
+    let argv: Vec<&str> = more.iter().skip(1).map(|a| a.as_str().unwrap()).collect();
+    let rest: serde_json::Value = serde_json::from_str(&stdout(&dit(path, &argv))).unwrap();
+    assert_eq!(rest["ready"]["availability"], "complete");
+    assert_eq!(rest["ready"]["shown"], 2);
+
+    for limit in ["--limit=0", "--limit=501", "--limit=-1"] {
+        let out = dit(path, &["ready", "--format", "json", limit]);
+        assert!(!out.status.success(), "{limit}");
+        assert!(stderr(&out).contains("invalid value"), "{}", stderr(&out));
+    }
+    let text = dit(path, &["ready", "--limit", "5"]);
+    assert!(!text.status.success());
+    assert_eq!(stdout(&text), "");
+    assert!(stderr(&text).contains("--format json"), "{}", stderr(&text));
 }

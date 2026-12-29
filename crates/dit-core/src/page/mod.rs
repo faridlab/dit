@@ -26,8 +26,8 @@ mod render;
 use code::CodeSection;
 pub use code::{CodeRootState, CodeRootView};
 use decisions::{PageRead, Pages};
-pub(crate) use render::unproven_names;
 pub use render::{one_line, CONTEXT_SCHEMA, CONTEXT_VERSION};
+pub(crate) use render::{section_items_json, unproven_names};
 
 /// The budgets an answer accepts, in tokens (see [`token_cost`]).
 pub const MIN_BUDGET: usize = 0;

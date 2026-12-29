@@ -494,7 +494,8 @@ fn ready_request(actor: &str, until: Option<&str>) -> ReadyRequest {
 }
 
 fn ids(list: &Value) -> Vec<&str> {
-    list.as_array()
+    list["items"]
+        .as_array()
         .unwrap()
         .iter()
         .map(|i| i["locator"]["id"].as_str().unwrap())
@@ -554,15 +555,18 @@ fn the_ready_list_names_what_it_was_judged_by() {
     assert_eq!(all["pick_from"], "todo");
     assert_eq!(all["proof"], "off");
     assert_eq!(all["claim_ttl_minutes"], 15);
-    assert_eq!(all["availability"], "complete");
     assert_eq!(all["unreadable_issues"], 0);
-    assert_eq!(all["more"], serde_json::json!([]));
-    assert_eq!(all["held"], serde_json::json!([]));
+    for (list, total) in [("ready", 2), ("held", 0)] {
+        assert_eq!(all[list]["availability"], "complete", "{list}");
+        assert_eq!(all[list]["total"], total);
+        assert_eq!(all[list]["shown"], total);
+        assert_eq!(all[list]["more"], serde_json::json!([]));
+    }
     assert_eq!(
         all["gate"],
         serde_json::json!({ "effective": "terminal", "configured": "terminal", "overridden": false })
     );
-    let long = &all["ready"][1];
+    let long = &all["ready"]["items"][1];
     assert_eq!(long["title"], "é".repeat(240));
     assert_eq!(long["title_truncated"], true);
 
@@ -577,7 +581,7 @@ fn the_ready_list_names_what_it_was_judged_by() {
     // The command claims for the actor this was judged for, whatever alias
     // the shell running it has.
     assert_eq!(
-        mine["ready"][0]["claim_command"]["shell"],
+        mine["ready"]["items"][0]["claim_command"]["shell"],
         format!("dit -W 'my shop' '--me=be 1' claim {}", id.as_str())
     );
 
@@ -592,7 +596,7 @@ fn a_live_claim_by_another_actor_is_not_pickable() {
     let id = issue_with(&mut dit, "Held", claimed_by("be-1", NOON));
 
     let soon = "2026-06-01T12:05:00Z";
-    let other = &ready_json(&dit, "fe-1", None, soon)["ready"][0];
+    let other = &ready_json(&dit, "fe-1", None, soon)["ready"]["items"][0];
     assert_eq!(other["claim"]["state"], "live");
     assert_eq!(other["claim"]["by"], "be-1");
     assert_eq!(other["claim"]["expires_at"], "2026-06-01T12:15:00Z");
@@ -601,13 +605,13 @@ fn a_live_claim_by_another_actor_is_not_pickable() {
     assert_eq!(other["claim_command"], Value::Null);
 
     // The holder's own claim stands in nobody's way but the others'.
-    let own = &ready_json(&dit, "be-1", None, soon)["ready"][0];
+    let own = &ready_json(&dit, "be-1", None, soon)["ready"]["items"][0];
     assert_eq!(own["claim"]["state"], "live");
     assert_eq!(own["pickable"], true);
     assert_eq!(own["not_pickable_reason"], Value::Null);
 
     // Expired: anybody's again.
-    let expired = &ready_json(&dit, "fe-1", None, "2026-06-01T12:20:00Z")["ready"][0];
+    let expired = &ready_json(&dit, "fe-1", None, "2026-06-01T12:20:00Z")["ready"]["items"][0];
     assert_eq!(expired["claim"]["state"], "stale");
     assert_eq!(expired["pickable"], true);
     assert_eq!(expired["claim_command"]["argv"][3], id.as_str());
@@ -625,7 +629,7 @@ fn an_issue_ready_only_under_until_is_not_pickable() {
         list["gate"],
         serde_json::json!({ "effective": "review", "configured": "terminal", "overridden": true })
     );
-    let item = &list["ready"][0];
+    let item = &list["ready"]["items"][0];
     assert_eq!(item["locator"]["id"], waiter.as_str());
     assert_eq!(item["readiness"], "ready");
     assert_eq!(item["pickable"], false);
@@ -644,7 +648,7 @@ fn a_proof_held_issue_is_listed_under_the_override() {
     assert_eq!(list["proof"], "required");
     assert!(ids(&list["ready"]).is_empty());
     assert_eq!(ids(&list["held"]), [waiter.as_str()]);
-    let item = &list["held"][0];
+    let item = &list["held"]["items"][0];
     assert_eq!(item["readiness"], "unproven");
     assert_eq!(item["env"], "staging");
     assert_eq!(item["unproven_scenarios"], serde_json::json!(["register"]));
@@ -729,7 +733,7 @@ fn every_row_agrees_with_what_a_claim_does() {
 
         let list = dit.ready_list(&ready_request("fe-1", until)).unwrap();
         let mut seen = Vec::new();
-        for item in &list.ready {
+        for item in &list.ready.items {
             let claimed = dit.claim(&item.id, "fe-1", ClaimOptions::default());
             assert_eq!(item.pickable(), claimed.is_ok(), "{item:?}: {claimed:?}");
             let why = item.not_pickable.map_or("pickable", |why| why.as_str());
@@ -761,9 +765,9 @@ fn every_row_agrees_with_what_a_claim_does() {
 
         // The one difference, on purpose: a claim does not check proof, so
         // the list advises against what the claim would grant.
-        assert_eq!(list.held.len(), 1);
-        assert!(!list.held[0].pickable());
-        dit.claim(&list.held[0].id, "fe-1", ClaimOptions::default())
+        assert_eq!(list.held.items.len(), 1);
+        assert!(!list.held.items[0].pickable());
+        dit.claim(&list.held.items[0].id, "fe-1", ClaimOptions::default())
             .unwrap();
     }
 }
@@ -793,9 +797,13 @@ fn an_unreadable_issue_makes_the_ready_list_partial() {
             ..ready_request("fe-1", None)
         };
         let list = dit.ready_list(&request).unwrap().to_json();
-        assert_eq!(list["availability"], "partial");
         assert_eq!(list["unreadable_issues"], 1, "a comment is not an issue");
-        assert_eq!(list["more"][0]["shell"], "dit -W acme reindex");
+        for section in [&list["ready"], &list["held"]] {
+            assert_eq!(section["availability"], "partial");
+            assert_eq!(section["total"], section["shown"], "none cut");
+            assert_eq!(section["omitted"]["limit"], 0);
+            assert_eq!(section["more"][0]["shell"], "dit -W acme reindex");
+        }
         let expected = if lane.is_none() {
             vec![fine.as_str()]
         } else {
@@ -825,14 +833,82 @@ fn a_settled_ready_list_matches_head_or_fails() {
     );
 }
 
+/// Each list is cut on its own, after sorting, and says what it left out and
+/// how to read it. A cut list is not one with unreadable issues in it.
+#[test]
+fn the_ready_list_is_cut_at_its_limit_and_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    drop(proof_required(workspace(tmp.path()), tmp.path()));
+    // The last issue is the most urgent; the first 60 wait for a proof.
+    write_issues(tmp.path(), 600, |n| match n {
+        1..=60 => "needs_scenarios: [register]\n".to_owned(),
+        600 => "priority: p0\n".to_owned(),
+        _ => "lane: back end\n".to_owned(),
+    });
+    let dit = Dit::open(tmp.path()).unwrap();
+    let read = |lane: Option<&str>, until: Option<&str>, limit: usize| {
+        let request = ReadyRequest {
+            lane: lane.map(str::to_owned),
+            workspace: Some("acme".into()),
+            limit,
+            ..ready_request("fe-1", until)
+        };
+        dit.ready_list(&request).unwrap().to_json()
+    };
+    let shells = |section: &Value| -> Vec<String> {
+        let more = section["more"].as_array().unwrap();
+        more.iter()
+            .map(|m| m["shell"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let ask = "dit -W acme --me=fe-1 ready";
+
+    let list = read(None, Some("review"), dit_core::DEFAULT_READY_LIMIT);
+    let (ready, held) = (&list["ready"], &list["held"]);
+    assert_eq!(ids(ready).len(), 50);
+    assert_eq!(
+        ids(ready)[..2],
+        [600, 61].map(|n| numbered_id(n).to_string())
+    );
+    assert_eq!(ready["availability"], "partial");
+    assert_eq!(ready["total"], 540);
+    assert_eq!(ready["shown"], 50);
+    assert_eq!(ready["omitted"]["limit"], 490);
+    assert_eq!(list["unreadable_issues"], 0);
+    // Even the highest limit leaves some out, so narrowing is offered too.
+    let raise = format!("{ask} --until=review --limit=500 --format=json");
+    assert_eq!(shells(ready), [&raise, "dit -W acme workflow lanes"]);
+    assert_eq!(held["total"], 60);
+    assert_eq!(held["omitted"]["limit"], 10);
+    let raise = format!("{ask} --until=review --limit=60 --format=json");
+    assert_eq!(shells(held), [raise]);
+
+    // Nothing narrower is left to offer but the whole list as text.
+    let lane = &read(Some("back end"), None, 500)["ready"];
+    assert_eq!(lane["omitted"]["limit"], 39);
+    assert_eq!(shells(lane), [format!("{ask} '--lane=back end'")]);
+    assert_eq!(read(None, None, 60)["held"]["availability"], "complete");
+
+    for limit in [0, 501] {
+        let request = ReadyRequest {
+            limit,
+            ..ready_request("fe-1", None)
+        };
+        let refused = dit.ready_list(&request);
+        assert!(matches!(refused, Err(DitError::Refuse(_))), "{refused:?}");
+    }
+}
+
 #[test]
 fn an_issue_past_five_hundred_is_in_the_ready_list() {
     let tmp = tempfile::tempdir().unwrap();
     drop(workspace(tmp.path()));
-    write_issues(tmp.path(), 501, |_| String::new());
+    write_issues(tmp.path(), 501, |n| match n {
+        501 => "priority: p0\n".to_owned(),
+        _ => String::new(),
+    });
     let dit = Dit::open(tmp.path()).unwrap();
     let list = ready_json(&dit, "fe-1", None, NOON);
-    assert_eq!(ids(&list["ready"]).len(), 501);
-    assert_eq!(ids(&list["ready"])[500], numbered_id(501).as_str());
-    assert_eq!(list["ready"][500]["priority"], Value::Null);
+    assert_eq!(list["ready"]["total"], 501);
+    assert_eq!(ids(&list["ready"])[0], numbered_id(501).as_str());
 }

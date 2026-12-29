@@ -1232,7 +1232,7 @@ checked in that order. `unproven` is the one reason `dit claim` does not refuse 
 
 ```rust
 pub struct ReadyRequest { pub lane: Option<String>, pub until: Option<String>, pub actor: String,
-                          pub workspace: Option<String>, pub now: OffsetDateTime }
+                          pub workspace: Option<String>, pub limit: usize, pub now: OffsetDateTime }
 pub struct ReadyList { /* the fields of the table below */ }
 impl Dit {
     pub fn ready_list(&self, request: &ReadyRequest) -> Result<ReadyList, DitError>;
@@ -1259,11 +1259,16 @@ from 9.1.
 | `pick_from` | enum | no | `todo`, `doing`, `done` |
 | `proof` | enum | no | `off`, `required` |
 | `claim_ttl_minutes` | integer | no | |
-| `availability` | enum | no | `complete`, or `partial` when `unreadable_issues` is not 0 |
 | `unreadable_issues` | integer | no | Issue files in the workspace that do not parse, whatever `lane` is: the lane is in the file |
-| `more` | follow-up[] | no | `reindex`, which names those files; empty when there are none |
-| `ready` | item[] | no | |
-| `held` | item[] | no | Blockers through the effective gate, a needed scenario not proven |
+| `ready` | section | no | As in 5.5, its `items` as below |
+| `held` | section | no | The same. Blockers through the effective gate, a needed scenario not proven |
+
+Each list is cut on its own, after sorting, at `--limit` (default 50, 1 to 500; refused outside
+that range and together with text, which is never cut). `omitted.limit` counts what the limit left
+out; `omitted.budget` is always 0. `availability` is `partial` when the list was cut or when
+`unreadable_issues` is not 0, and those two counts tell which. `more` holds, as far as each applies:
+the same question at a limit that fits the list; past 500, `workflow lanes` to narrow by lane, or
+the text form when a lane is already named; and `reindex`, which names the unreadable files.
 
 Item:
 

@@ -486,7 +486,8 @@ on `issues`, `flow`, `morse`, `code` and `docs`.
   pending → `dit issue comment '#<n>' "<evidence>"` → `status=done`. For a program,
   `dit ready --lane <lane> --format json` says of each issue whether you can claim it now
   (`pickable`), why not, and the command that does. The claim still decides: when it is refused,
-  read the list again. `availability: partial` means some issue files could not be read.
+  read the list again. A list holds the 50 most urgent (`--limit`, up to 500): `omitted` counts
+  the rest and `more` reads it. `unreadable_issues` counts the issue files nobody could read.
 - **Depend on someone:** `dit issue set <yours> blocked_by=<theirs>` when yours cannot start
   until theirs is through the gate; `fed_by=` when theirs only feeds yours.
 - **Join an orchestration:** `dit issue set <issue> flows=<flow>`, then `dit flow show <flow>`.

@@ -8,13 +8,18 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use crate::coordination::{ClaimRefusal, Judged};
-use crate::page::{clip, unproven_names, NAME_CHARS, TITLE_CHARS};
-use crate::{ClaimOptions, ClaimView, Dit, DitError, FollowUp, IndexSnapshot, Locator};
+use crate::page::{clip, section_items_json, unproven_names, NAME_CHARS, TITLE_CHARS};
+use crate::{ClaimOptions, ClaimView, Dit, DitError, FollowUp, IndexSnapshot, Locator, Section};
 
 /// The name and version of the JSON form. A reader ignores keys it does not
 /// know; the version rises only when one is removed or changes meaning.
 pub const READY_SCHEMA: &str = "dit.ready";
 pub const READY_VERSION: u32 = 1;
+
+/// How many issues one list holds: a page a reader can take in, and the most
+/// it may ask for.
+pub const DEFAULT_READY_LIMIT: usize = 50;
+pub const MAX_READY_LIMIT: usize = 500;
 
 /// Which issues to list, by which gate, and for whom.
 #[derive(Debug, Clone)]
@@ -26,6 +31,8 @@ pub struct ReadyRequest {
     pub actor: String,
     /// The name delivery serves this workspace under (`-W <name>`).
     pub workspace: Option<String>,
+    /// The most issues in each list, 1 to [`MAX_READY_LIMIT`].
+    pub limit: usize,
     /// The reader's clock, for whether a claim is still live.
     pub now: OffsetDateTime,
 }
@@ -38,6 +45,7 @@ impl ReadyRequest {
             until: None,
             actor: actor.to_owned(),
             workspace: None,
+            limit: DEFAULT_READY_LIMIT,
             now: OffsetDateTime::now_utc(),
         }
     }
@@ -61,11 +69,9 @@ pub struct ReadyList {
     /// Issue files that do not parse, in the whole workspace: which lane they
     /// are in, or whether they are ready, nobody can tell.
     pub unreadable_issues: usize,
-    /// The command that names those files.
-    pub more: Vec<FollowUp>,
-    pub ready: Vec<ReadyItem>,
+    pub ready: Section<ReadyItem>,
     /// Blockers through the gate, a needed scenario not proven.
-    pub held: Vec<ReadyItem>,
+    pub held: Section<ReadyItem>,
 }
 
 /// One issue of a [`ReadyList`].
@@ -132,6 +138,11 @@ impl Dit {
     /// What `request.actor` can pick up, from the index as it stands. Nothing
     /// here is stored (I5): it is derived again on every read.
     pub fn ready_list(&self, request: &ReadyRequest) -> Result<ReadyList, DitError> {
+        if !(1..=MAX_READY_LIMIT).contains(&request.limit) {
+            return Err(DitError::Refuse(format!(
+                "the limit is 1 to {MAX_READY_LIMIT} issues"
+            )));
+        }
         let ((judged, unreadable_issues), index) = self.observed(|_| {
             Ok((
                 self.judge_readiness(request.lane.as_deref(), request.until.as_deref())?,
@@ -147,14 +158,7 @@ impl Dit {
                 Readiness::NotPickable | Readiness::Blocked { .. } => {}
             }
         }
-        for list in [&mut ready, &mut held] {
-            list.sort_by_key(|i| {
-                let by_priority = (i.priority.is_none(), i.priority);
-                (by_priority, i.number.is_none(), i.number, i.id)
-            });
-        }
         let rules = &self.workflow.coordination.readiness;
-        let command = |rest: &[&str]| FollowUp::dit(request.workspace.as_deref(), rest);
         Ok(ReadyList {
             workspace: request.workspace.clone(),
             index,
@@ -170,13 +174,8 @@ impl Dit {
             proof: rules.proof,
             claim_ttl_minutes: self.claim_ttl_minutes(),
             unreadable_issues,
-            // `reindex` names each file it skips, and why.
-            more: (unreadable_issues > 0)
-                .then(|| command(&["reindex"]))
-                .into_iter()
-                .collect(),
-            ready,
-            held,
+            ready: ready_section(ready, request, unreadable_issues),
+            held: ready_section(held, request, unreadable_issues),
         })
     }
 
@@ -228,16 +227,65 @@ impl Dit {
     }
 }
 
+/// The first issues of one list, most urgent first, and what reads the rest.
+fn ready_section(
+    mut items: Vec<ReadyItem>,
+    request: &ReadyRequest,
+    unreadable_issues: usize,
+) -> Section<ReadyItem> {
+    items.sort_by_key(|i| {
+        let by_priority = (i.priority.is_none(), i.priority);
+        (by_priority, i.number.is_none(), i.number, i.id)
+    });
+    let total = items.len();
+    items.truncate(request.limit);
+    let omitted = total - items.len();
+
+    let workspace = request.workspace.as_deref();
+    let mut more = Vec::new();
+    if omitted > 0 {
+        // The same question again: for the same actor, lane and gate.
+        let me = format!("--me={}", request.actor);
+        let lane = request.lane.as_ref().map(|lane| format!("--lane={lane}"));
+        let until = request.until.as_ref().map(|gate| format!("--until={gate}"));
+        let mut ask = vec![me.as_str(), "ready"];
+        ask.extend(lane.as_deref());
+        ask.extend(until.as_deref());
+        if request.limit < MAX_READY_LIMIT {
+            let limit = format!("--limit={}", total.min(MAX_READY_LIMIT));
+            let raised = [ask.as_slice(), &[&limit, "--format=json"]].concat();
+            more.push(FollowUp::dit(workspace, &raised));
+        }
+        if total > MAX_READY_LIMIT {
+            // Past the highest limit: the lanes to narrow by, or, inside one,
+            // the text form, which is never cut.
+            more.push(match request.lane {
+                None => FollowUp::dit(workspace, &["workflow", "lanes"]),
+                Some(_) => FollowUp::dit(workspace, &ask),
+            });
+        }
+    }
+    if unreadable_issues > 0 {
+        // `reindex` names each file it skips, and why.
+        more.push(FollowUp::dit(workspace, &["reindex"]));
+    }
+    Section {
+        reason: None,
+        total: Some(total),
+        items,
+        incomplete: unreadable_issues > 0,
+        omitted_budget: 0,
+        omitted_limit: omitted,
+        more,
+    }
+}
+
 impl ReadyList {
     /// The versioned form for programs. Every key is always present; one
     /// with nothing to say is `null`.
     pub fn to_json(&self) -> Value {
-        let items = |list: &[ReadyItem], readiness: &str| -> Value {
-            list.iter().map(|i| i.json(readiness)).collect()
-        };
-        let availability = match self.unreadable_issues {
-            0 => "complete",
-            _ => "partial",
+        let section = |list: &Section<ReadyItem>, readiness: &str| {
+            section_items_json(list, |item| item.json(readiness))
         };
         json!({
             "schema": READY_SCHEMA,
@@ -254,11 +302,9 @@ impl ReadyList {
             "pick_from": self.pick_from.as_str(),
             "proof": self.proof.as_str(),
             "claim_ttl_minutes": self.claim_ttl_minutes,
-            "availability": availability,
             "unreadable_issues": self.unreadable_issues,
-            "more": self.more.iter().map(FollowUp::json).collect::<Vec<_>>(),
-            "ready": items(&self.ready, "ready"),
-            "held": items(&self.held, "unproven"),
+            "ready": section(&self.ready, "ready"),
+            "held": section(&self.held, "unproven"),
         })
     }
 }

@@ -1288,7 +1288,7 @@ dit claim Q2R7VN8 [--renew|--takeover|--release] [--force]   # exclusive intent,
 dit issue related Q2R7VN8 [--depth 2]      # ADR 0033: relations both ways — epic, blocks, feeds, links in and out
 dit issue path Q2R7VN8 MCZTEC0             # the dependency chain between two issues (blocked_by, fed_by)
 dit issue hubs [--limit 10]                # issues the most open work waits on, through blocked_by
-dit ready [--lane backend] [--until review] [--format json]  # derived readiness (ADR 0015); exit 0 lists pickable issues
+dit ready [--lane backend] [--until review] [--format json [--limit 50]]  # derived readiness (ADR 0015); exit 0 lists pickable issues
 dit inbox [--lane backend]                  # threads waiting on the lane: latest author not its voice
 dit issue comment Q2R7VN8 --reply <comment-ref> "answer"     # threaded replies (§4.4)
 dit issue comment Q2R7VN8 --template integration-report      # draft an evidence report in $EDITOR

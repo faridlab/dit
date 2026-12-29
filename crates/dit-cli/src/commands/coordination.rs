@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use dit_core::{
     one_line, shell_quote, Arrivals, ClaimOptions, DitError, LaneSpec, ReadyRequest, WaitFor,
-    WaitOptions, WaitOutcome, WaitTick,
+    WaitOptions, WaitOutcome, WaitTick, DEFAULT_READY_LIMIT,
 };
 
 use super::{me_for, open, resolve, workspace_name};
@@ -179,6 +179,7 @@ pub(crate) fn ready(
     lane: Option<String>,
     until: Option<String>,
     format: OutputFormat,
+    limit: Option<u32>,
     explicit: Option<&str>,
 ) -> Result<ExitCode, DitError> {
     let mut dit = open()?;
@@ -187,10 +188,16 @@ pub(crate) fn ready(
             lane,
             until,
             workspace: workspace_name(&dit),
+            limit: limit.map_or(DEFAULT_READY_LIMIT, |n| n as usize),
             ..ReadyRequest::new(&me_for(&dit, explicit))
         };
         println!("{}", dit.ready_list_current(&request)?.to_json());
         return Ok(ExitCode::SUCCESS);
+    }
+    if limit.is_some() {
+        return Err(DitError::Refuse(
+            "--limit goes with --format json; the text list is never cut".into(),
+        ));
     }
     let ready = dit.ready(lane.as_deref(), until.as_deref())?;
     // Held back for proof (ADR 0024): blockers are through, but a
