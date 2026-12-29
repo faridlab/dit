@@ -11,7 +11,7 @@ use super::{
     IssueContext, LinkedBy, Locator, Pointer, QuestionItem, RelatedItem, Relation, Section,
     Unreachable, DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MAX_NAMES, MIN_BUDGET, NAME_CHARS,
 };
-use crate::{DitError, FollowUp, IndexState};
+use crate::{DitError, FollowUp, IndexSnapshot, IndexState};
 
 /// The name and version of the JSON form. A reader ignores keys it does not
 /// know; the version rises only when one is removed or changes meaning.
@@ -59,11 +59,7 @@ impl IssueContext {
             "schema": CONTEXT_SCHEMA,
             "version": CONTEXT_VERSION,
             "workspace": { "name": self.workspace },
-            "index": {
-                "state": self.index.state.as_str(),
-                "revision": self.index.revision,
-                "head": self.index.head,
-            },
+            "index": self.index.json(),
             "issue": {
                 "id": issue.id.as_str(),
                 "short_ref": issue.id.short_ref().as_str(),
@@ -108,22 +104,14 @@ impl IssueContext {
 
     fn readiness_json(&self) -> Value {
         let judged = &self.readiness;
-        let unproven = match &judged.state {
-            Readiness::Unproven { scenarios } => {
-                let mut names: Vec<String> =
-                    scenarios.iter().map(|s| clip(s, NAME_CHARS).0).collect();
-                names.sort();
-                names
-            }
-            _ => Vec::new(),
-        };
+        let (unproven, unproven_omitted) = unproven_names(&judged.state);
         json!({
             "state": readiness_word(&judged.state),
             "gate": clip(judged.gate.as_str(), NAME_CHARS).0,
             "pick_from": judged.pick_from.as_str(),
             "proof": judged.proof.as_str(),
-            "unproven_scenarios": unproven.iter().take(MAX_NAMES).collect::<Vec<_>>(),
-            "unproven_omitted": unproven.len().saturating_sub(MAX_NAMES),
+            "unproven_scenarios": unproven,
+            "unproven_omitted": unproven_omitted,
             "env": judged.env,
         })
     }
@@ -291,6 +279,18 @@ impl IssueContext {
     }
 }
 
+/// The scenarios a proof is missing for, sorted, and how many more there are.
+pub(crate) fn unproven_names(readiness: &Readiness) -> (Vec<String>, usize) {
+    let Readiness::Unproven { scenarios } = readiness else {
+        return (Vec::new(), 0);
+    };
+    let mut names: Vec<String> = scenarios.iter().map(|s| clip(s, NAME_CHARS).0).collect();
+    names.sort();
+    names.truncate(MAX_NAMES);
+    let omitted = scenarios.len() - names.len();
+    (names, omitted)
+}
+
 /// The published cap. The budget and the cuts keep every answer below it;
 /// this keeps the promise if a later field forgets to be cut.
 fn within_cap(len: usize) -> Result<(), DitError> {
@@ -302,11 +302,18 @@ fn within_cap(len: usize) -> Result<(), DitError> {
     Ok(())
 }
 
-/// Add one line. Control characters become spaces: an authored line break
-/// must not be able to forge a line of the page.
+/// Add one line.
 fn line(out: &mut String, text: &str) {
-    out.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c }));
+    out.push_str(&one_line(text));
     out.push('\n');
+}
+
+/// Text for one line of a terminal. Control characters become spaces:
+/// authored text must not be able to forge a line or drive the terminal.
+pub fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// `#12`, or the short ref of an issue that has no number yet.
@@ -394,6 +401,14 @@ fn section_json(
 }
 
 fn list_json<T: Entry>(list: &Section<T>) -> Map<String, Value> {
+    section_items_json(list, Entry::json)
+}
+
+/// A section as every JSON answer spells it, each item written by `json`.
+pub(crate) fn section_items_json<T>(
+    list: &Section<T>,
+    json: impl Fn(&T) -> Value,
+) -> Map<String, Value> {
     let mut out = section_json(
         list.availability(),
         list.reason,
@@ -402,10 +417,7 @@ fn list_json<T: Entry>(list: &Section<T>) -> Map<String, Value> {
         (list.omitted_budget, list.omitted_limit),
         &list.more,
     );
-    out.insert(
-        "items".to_owned(),
-        list.items.iter().map(Entry::json).collect(),
-    );
+    out.insert("items".to_owned(), list.items.iter().map(json).collect());
     out
 }
 
@@ -448,8 +460,18 @@ fn list_text<T: Entry>(list: &Section<T>, out: &mut String, label: &str) {
     }
 }
 
+impl IndexSnapshot {
+    pub(crate) fn json(&self) -> Value {
+        json!({
+            "state": self.state.as_str(),
+            "revision": self.revision,
+            "head": self.head,
+        })
+    }
+}
+
 impl FollowUp {
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         json!({ "argv": self.argv, "shell": self.shell() })
     }
 }
@@ -463,7 +485,7 @@ impl ClaimView {
         }
     }
 
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         json!({
             "by": self.by,
             "at": self.at,
@@ -482,7 +504,7 @@ impl ClaimView {
 }
 
 impl Locator {
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         match self {
             Locator::Issue { id } => json!({ "kind": "issue", "id": id.as_str() }),
             Locator::Doc { path } => json!({ "kind": "doc", "path": path }),

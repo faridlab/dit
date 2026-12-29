@@ -1964,3 +1964,203 @@ fn a_generated_follow_up_runs_in_a_shell() {
         stdout(&out)
     );
 }
+
+/// Ask for proof in the workspace's workflow (ADR 0024).
+fn require_proof(path: &Path) {
+    let schema = path.join(".dit/schema/workflow.yaml");
+    dit(path, &["workflow", "init"]);
+    let text = std::fs::read_to_string(&schema).unwrap();
+    let asked = text.replace("  readiness:\n", "  readiness:\n    proof: required\n");
+    assert_ne!(asked, text, "{text}");
+    std::fs::write(schema, asked).unwrap();
+}
+
+#[test]
+fn ready_until_names_what_is_held_for_proof() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    dit(path, &["init"]);
+    require_proof(path);
+    let blocker = short_of(&dit(path, &["--me", "farid", "issue", "new", "In review"]));
+    let waiter = short_of(&dit(path, &["--me", "farid", "issue", "new", "Waiting"]));
+    let blocked_by = format!("blocked_by={blocker}");
+    for (issue, fields) in [
+        (&blocker, &["status=review"][..]),
+        (
+            &waiter,
+            &[&blocked_by, "needs_scenarios=register", "env=staging"],
+        ),
+    ] {
+        let mut args = vec!["--me", "farid", "issue", "set", issue];
+        args.extend(fields);
+        let out = dit(path, &args);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+
+    let out = stdout(&dit(path, &["ready", "--until", "review"]));
+    let (ready, held) = out.split_once("held until proven").unwrap_or((&out, ""));
+    assert!(ready.contains("nothing ready"), "{out}");
+    assert!(held.contains("Waiting"), "{out}");
+    assert!(held.contains("not proven on staging"), "{out}");
+}
+
+/// Titles, lanes and environments are text anyone can write. In a terminal
+/// one must not write over another line, clear the screen, or end the command
+/// it is printed in.
+#[test]
+fn authored_text_cannot_forge_a_line_of_the_ready_list() {
+    const ESC: char = '\u{1b}';
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    dit(path, &["init"]);
+    require_proof(path);
+    for (n, more) in [
+        (1, ""),
+        (
+            2,
+            "needs_scenarios: [\"reg\u{1b}ister\"]\nenv: \"staging; rm x\"\n",
+        ),
+    ] {
+        let folder = path.join(format!("issues/2026/01/issue-{n}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = format!(
+            "---\nid: 01K3M5QQQQ{n:07}000000000\nnumber: {n}\n\
+             title: \"Real{ESC}[2J\r#99        backend   Forged\"\ntype: task\nstatus: todo\n\
+             lane: \"back{ESC}end\"\n{more}created: 2026-01-01T00:00:00Z\n\
+             updated: 2026-01-01T00:00:00Z\n---\n"
+        );
+        std::fs::write(folder.join("README.md"), text).unwrap();
+    }
+    for args in [
+        &["add", "."][..],
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@x",
+            "commit",
+            "-qm",
+            "x",
+        ],
+    ] {
+        let git = Command::new("git").args(args).current_dir(path).output();
+        assert!(git.unwrap().status.success());
+    }
+
+    let out = stdout(&dit(path, &["ready"]));
+    assert_eq!(out.matches("Real").count(), 2, "{out:?}");
+    assert!(!out.contains([ESC, '\r']), "{out:?}");
+    assert!(out.contains("needs reg ister"), "{out:?}");
+    assert!(out.contains("--env 'staging; rm x'"), "{out:?}");
+}
+
+#[test]
+fn ready_prints_json_on_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    issue_with_a_comment(path);
+    dit(
+        path,
+        &["--me", "farid", "issue", "set", "#1", "status=todo"],
+    );
+    let text = stdout(&dit(path, &["ready"]));
+    assert_eq!(text, "#1         (unlaned) Ship it\n");
+    assert_eq!(stdout(&dit(path, &["ready", "--format", "text"])), text);
+
+    let args = ["--me", "fe-1", "ready", "--format", "json"];
+    let out = stdout(&dit(path, &args));
+    assert_eq!(out.lines().count(), 1, "one line for a program: {out}");
+    let list: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(list["schema"], "dit.ready");
+    assert_eq!(list["actor"], "fe-1");
+    assert_eq!(list["index"]["state"], "current");
+    let name = list["workspace"]["name"].as_str().unwrap();
+    let item = &list["ready"]["items"][0];
+    assert_eq!(item["number"], 1);
+
+    // The command it names claims the issue for that actor, from anywhere.
+    let argv: Vec<&str> = item["claim_command"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert_eq!(argv[..3], ["dit", "-W", name]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let claimed = command(elsewhere.path())
+        .args(&argv[1..])
+        .env("XDG_CONFIG_HOME", config_home(path))
+        .output()
+        .unwrap();
+    assert!(claimed.status.success(), "{}", stderr(&claimed));
+    let taken = stdout(&dit(path, &["--me", "be-1", "ready", "--format", "json"]));
+    let taken: serde_json::Value = serde_json::from_str(&taken).unwrap();
+    assert_eq!(taken["ready"]["items"][0]["claim"]["by"], "fe-1");
+    assert_eq!(taken["ready"]["items"][0]["pickable"], false);
+}
+
+#[test]
+fn ready_takes_a_limit_for_json_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    dit(path, &["init"]);
+    for title in ["First", "Second"] {
+        let id = short_of(&dit(path, &["--me", "farid", "issue", "new", title]));
+        dit(path, &["--me", "farid", "issue", "set", &id, "status=todo"]);
+    }
+    let json = |more: &[&str]| -> serde_json::Value {
+        let out = dit(path, &[&["ready", "--format", "json"], more].concat());
+        assert!(out.status.success(), "{}", stderr(&out));
+        serde_json::from_str(&stdout(&out)).unwrap()
+    };
+    let cut = json(&["--limit", "1"]);
+    assert_eq!(cut["ready"]["shown"], 1);
+    assert_eq!(cut["ready"]["omitted"]["limit"], 1);
+
+    // The command it names is one this program accepts, and reads the rest.
+    let more = cut["ready"]["more"][0]["argv"].as_array().unwrap();
+    let argv: Vec<&str> = more.iter().skip(1).map(|a| a.as_str().unwrap()).collect();
+    let rest: serde_json::Value = serde_json::from_str(&stdout(&dit(path, &argv))).unwrap();
+    assert_eq!(rest["ready"]["availability"], "complete");
+    assert_eq!(rest["ready"]["shown"], 2);
+
+    for limit in ["--limit=0", "--limit=501", "--limit=-1"] {
+        let out = dit(path, &["ready", "--format", "json", limit]);
+        assert!(!out.status.success(), "{limit}");
+        assert!(stderr(&out).contains("invalid value"), "{}", stderr(&out));
+    }
+    let text = dit(path, &["ready", "--limit", "5"]);
+    assert!(!text.status.success());
+    assert_eq!(stdout(&text), "");
+    assert!(stderr(&text).contains("--format json"), "{}", stderr(&text));
+}
+
+/// "nothing ready" is not the truth when an issue file could not be read.
+#[test]
+fn ready_says_on_stderr_what_it_could_not_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    dit(path, &["init"]);
+    assert_eq!(stderr(&dit(path, &["ready"])), "");
+    let folder = path.join("issues/2026/01/issue-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("README.md"), "---\nid: [unclosed\n---\n").unwrap();
+    for args in [
+        "add .",
+        "-c user.name=T -c user.email=t@x commit -qm broken",
+    ] {
+        let git = Command::new("git")
+            .args(args.split(' '))
+            .current_dir(path)
+            .output();
+        assert!(git.unwrap().status.success());
+    }
+
+    let out = dit(path, &["ready"]);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), "nothing ready\n");
+    assert_eq!(
+        stderr(&out),
+        "dit: 1 issue file cannot be read, so this list may miss work — `dit reindex` names it\n"
+    );
+}

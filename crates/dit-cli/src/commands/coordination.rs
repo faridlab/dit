@@ -3,11 +3,12 @@
 use std::process::ExitCode;
 
 use dit_core::{
-    Arrivals, ClaimOptions, DitError, LaneSpec, WaitFor, WaitOptions, WaitOutcome, WaitTick,
+    one_line, shell_quote, Arrivals, ClaimOptions, DitError, LaneSpec, ReadyRequest, WaitFor,
+    WaitOptions, WaitOutcome, WaitTick, DEFAULT_READY_LIMIT,
 };
 
-use super::{me_for, open, resolve};
-use crate::cli::WorkflowCmd;
+use super::{me_for, open, resolve, workspace_name};
+use crate::cli::{OutputFormat, WorkflowCmd};
 
 pub(crate) fn sync(remote: String, branch: String) -> Result<ExitCode, DitError> {
     let mut dit = open()?;
@@ -174,19 +175,53 @@ pub(crate) fn claim(
     }
 }
 
-pub(crate) fn ready(lane: Option<String>, until: Option<String>) -> Result<ExitCode, DitError> {
-    let dit = open()?;
+pub(crate) fn ready(
+    lane: Option<String>,
+    until: Option<String>,
+    format: OutputFormat,
+    limit: Option<u32>,
+    explicit: Option<&str>,
+) -> Result<ExitCode, DitError> {
+    let mut dit = open()?;
+    if let OutputFormat::Json = format {
+        let request = ReadyRequest {
+            lane,
+            until,
+            workspace: workspace_name(&dit),
+            limit: limit.map_or(DEFAULT_READY_LIMIT, |n| n as usize),
+            ..ReadyRequest::new(&me_for(&dit, explicit))
+        };
+        println!("{}", dit.ready_list_current(&request)?.to_json());
+        return Ok(ExitCode::SUCCESS);
+    }
+    if limit.is_some() {
+        return Err(DitError::Refuse(
+            "--limit goes with --format json; the text list is never cut".into(),
+        ));
+    }
     let ready = dit.ready(lane.as_deref(), until.as_deref())?;
     // Held back for proof (ADR 0024): blockers are through, but a
     // scenario the issue needs does not hold for its env. Named,
     // because "nothing ready" hides what the lane is waiting on.
-    let held = dit.unproven(lane.as_deref())?;
+    let held = dit.unproven(lane.as_deref(), until.as_deref())?;
     let handle = |issue: &dit_core::Issue| {
         issue
             .number
             .map(|n| format!("#{n}"))
             .unwrap_or_else(|| issue.id.short_ref().as_str().to_owned())
     };
+    // Beside the list, not in it: scripts read standard output.
+    let unreadable = dit.unreadable_issues()?;
+    if unreadable > 0 {
+        let (files, them) = match unreadable {
+            1 => ("file", "it"),
+            _ => ("files", "them"),
+        };
+        eprintln!(
+            "dit: {unreadable} issue {files} cannot be read, so this list may miss work — \
+             `dit reindex` names {them}"
+        );
+    }
     if ready.is_empty() {
         println!(
             "nothing ready{}",
@@ -195,14 +230,16 @@ pub(crate) fn ready(lane: Option<String>, until: Option<String>) -> Result<ExitC
                 .unwrap_or_default()
         );
     }
-    for hit in &ready {
-        let issue = &hit.issue.issue;
-        println!(
+    let row = |issue: &dit_core::Issue| {
+        one_line(&format!(
             "{:<10} {:<9} {}",
             handle(issue),
             issue.lane.as_deref().unwrap_or("(unlaned)"),
             issue.title
-        );
+        ))
+    };
+    for hit in &ready {
+        println!("{}", row(&hit.issue.issue));
     }
     if !held.is_empty() {
         println!("\nheld until proven (blockers are through; the seam is not):");
@@ -214,13 +251,16 @@ pub(crate) fn ready(lane: Option<String>, until: Option<String>) -> Result<ExitC
             };
             let env = issue.env.as_deref().map_or_else(
                 || "no env set — `dit issue set <issue> env=<name>`".to_owned(),
-                |e| format!("not proven on {e} — `dit morse sync <scenario> --env {e}`"),
+                |e| {
+                    // The name is authored: quoted, or it could end the command.
+                    let quoted = shell_quote(e);
+                    format!("not proven on {e} — `dit morse sync <scenario> --env {quoted}`")
+                },
             );
+            println!("{}", row(issue));
             println!(
-                "{:<10} {:<9} {}\n           needs {scenarios}: {env}",
-                handle(issue),
-                issue.lane.as_deref().unwrap_or("(unlaned)"),
-                issue.title
+                "{}",
+                one_line(&format!("           needs {scenarios}: {env}"))
             );
         }
     }

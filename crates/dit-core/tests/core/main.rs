@@ -112,6 +112,40 @@ fn commit_outside_dit(path: &Path, file: &str, text: Option<&str>) {
     repo.commit("outside dit").unwrap().unwrap();
 }
 
+/// The id [`write_issues`] gives issue `n`.
+fn numbered_id(n: u32) -> dit_core::IssueId {
+    dit_core::IssueId::parse(&format!("01K3M5QQQQ{n:07}000000000")).unwrap()
+}
+
+/// Commit issues 1 to `count`, all in `todo`, as files another tool wrote:
+/// thousands of transactions would take minutes. `more` adds frontmatter.
+fn write_issues(path: &Path, count: u32, more: impl Fn(u32) -> String) {
+    for n in 1..=count {
+        let folder = path.join(format!("issues/2026/01/issue-{n}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("README.md"),
+            format!(
+                "---\nid: {}\nnumber: {n}\ntitle: Issue {n}\ntype: task\nstatus: todo\n{}\
+                 created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n---\n",
+                numbered_id(n).as_str(),
+                more(n)
+            ),
+        )
+        .unwrap();
+    }
+    commit_outside_dit(path, "issues", None);
+}
+
+/// The file of an issue or a comment, by a line its text holds.
+fn file_holding(path: &std::path::Path, text: &str) -> String {
+    let repo = Repo::open(path).unwrap();
+    let found = repo.git(&["grep", "-l", "-F", text, "--", "issues"]);
+    found.unwrap().trim().to_owned()
+}
+
+const BROKEN: &str = "---\nid: [unclosed\n---\n\nText.\n";
+
 /// Leave the repository in a rebase git stopped on a conflict, in a plain
 /// file no part of DIT reads. `Repo::git(&["rebase", "--abort"])` ends it.
 fn stop_a_rebase(path: &Path) {

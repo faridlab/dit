@@ -1288,7 +1288,7 @@ dit claim Q2R7VN8 [--renew|--takeover|--release] [--force]   # exclusive intent,
 dit issue related Q2R7VN8 [--depth 2]      # ADR 0033: relations both ways — epic, blocks, feeds, links in and out
 dit issue path Q2R7VN8 MCZTEC0             # the dependency chain between two issues (blocked_by, fed_by)
 dit issue hubs [--limit 10]                # issues the most open work waits on, through blocked_by
-dit ready [--lane backend] [--until review]  # derived readiness (ADR 0015); exit 0 lists pickable issues
+dit ready [--lane backend] [--until review] [--format json [--limit 50]]  # derived readiness (ADR 0015); exit 0 lists pickable issues
 dit inbox [--lane backend]                  # threads waiting on the lane: latest author not its voice
 dit issue comment Q2R7VN8 --reply <comment-ref> "answer"     # threaded replies (§4.4)
 dit issue comment Q2R7VN8 --template integration-report      # draft an evidence report in $EDITOR
@@ -2362,7 +2362,11 @@ impl Dit {
     // instead (ADR 0034): a marked block in the personal `CLAUDE.local.md`, never committed.
     pub fn point_code_repo(&self, code: &Path, name: &str) -> Result<CodeRepoPointer>;
     // Readiness with proof applied (ADR 0024): held back until the seam is proven.
-    pub fn unproven(&self, lane: Option<&str>) -> Result<Vec<ReadyIssue>>;
+    pub fn unproven(&self, lane: Option<&str>, until: Option<&str>) -> Result<Vec<ReadyIssue>>;
+    // Both lists for one actor, with whether a plain claim would go through and which commit
+    // they describe (ADR 0039). Advice: `claim` stays the only arbiter.
+    pub fn ready_list(&self, request: &ReadyRequest) -> Result<ReadyList>;
+    pub fn ready_list_current(&mut self, request: &ReadyRequest) -> Result<ReadyList>;
     pub fn write_agent_docs(&self, opts: &AgentDocOptions) -> Result<AgentDocReport>;
 }
 

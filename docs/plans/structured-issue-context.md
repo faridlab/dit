@@ -1224,14 +1224,15 @@ Two facts the JSON has to report honestly, because the guard and the list differ
 - The claim guard does not look at proof. An issue held for proof can be claimed.
 
 So: `pickable = (readiness under the effective gate is ready) && claim_refusal(default options)
-is None`. `not_pickable_reason` is `unproven`, `blocked_at_configured_gate`, `claimed_by_other`
-or `null`, checked in that order. An issue the caller already holds live is `pickable: true`.
+is None`. `not_pickable_reason` is `unproven`, `terminal_status` (a workflow may pick from a
+status it also counts as finished), `blocked_at_configured_gate`, `claimed_by_other` or `null`,
+checked in that order. `unproven` is the one reason `dit claim` does not refuse for. An issue the caller already holds live is `pickable: true`.
 
 ### 9.3 The projection
 
 ```rust
 pub struct ReadyRequest { pub lane: Option<String>, pub until: Option<String>, pub actor: String,
-                          pub workspace: Option<String>, pub now: OffsetDateTime }
+                          pub workspace: Option<String>, pub limit: usize, pub now: OffsetDateTime }
 pub struct ReadyList { /* the fields of the table below */ }
 impl Dit {
     pub fn ready_list(&self, request: &ReadyRequest) -> Result<ReadyList, DitError>;
@@ -1258,8 +1259,16 @@ from 9.1.
 | `pick_from` | enum | no | `todo`, `doing`, `done` |
 | `proof` | enum | no | `off`, `required` |
 | `claim_ttl_minutes` | integer | no | |
-| `ready` | item[] | no | |
-| `held` | item[] | no | Blockers through the effective gate, a needed scenario not proven |
+| `unreadable_issues` | integer | no | Issue files in the workspace that do not parse, whatever `lane` is: the lane is in the file |
+| `ready` | section | no | As in 5.5, its `items` as below |
+| `held` | section | no | The same. Blockers through the effective gate, a needed scenario not proven |
+
+Each list is cut on its own, after sorting, at `--limit` (default 50, 1 to 500; refused outside
+that range and together with text, which is never cut). `omitted.limit` counts what the limit left
+out; `omitted.budget` is always 0. `availability` is `partial` when the list was cut or when
+`unreadable_issues` is not 0, and those two counts tell which. `more` holds, as far as each applies:
+the same question at a limit that fits the list; past 500, `workflow lanes` to narrow by lane, or
+the text form when a lane is already named; and `reindex`, which names the unreadable files.
 
 Item:
 
@@ -1269,16 +1278,18 @@ Item:
 | `short_ref` | string | no | |
 | `number` | integer | yes | |
 | `title` | string | no | At most 240 characters |
+| `title_truncated` | boolean | no | |
 | `status` | string | no | |
 | `priority` | enum | yes | |
 | `lane` | string | yes | |
 | `readiness` | enum | no | `ready` or `unproven` |
-| `unproven_scenarios` | string[] | no | |
+| `unproven_scenarios` | string[] | no | Sorted, at most 16 |
+| `unproven_omitted` | integer | no | How many more there are |
 | `env` | string | yes | |
 | `claim` | claim | yes | As in 5.5 |
 | `pickable` | boolean | no | |
-| `not_pickable_reason` | enum | yes | `unproven`, `blocked_at_configured_gate`, `claimed_by_other` |
-| `claim_command` | follow-up | yes | `claim <id>`; `null` unless `pickable` |
+| `not_pickable_reason` | enum | yes | `unproven`, `terminal_status`, `blocked_at_configured_gate`, `claimed_by_other` |
+| `claim_command` | follow-up | yes | `--me=<actor> claim <id>`, so it claims for the actor it was judged for; `null` unless `pickable` |
 
 Order of both arrays: `priority` ascending with `null` last; then `number` ascending with
 `null` last; then `id` ascending.

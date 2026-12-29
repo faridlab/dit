@@ -204,6 +204,15 @@ pub(crate) enum Command {
         /// Override the gate for this call: this status "or later".
         #[arg(long)]
         until: Option<String>,
+        /// `text` for people; `json` is one line in a versioned shape
+        /// (`dit.ready`) for programs, with whether you can claim each one.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// With `--format json`: the most issues in each list, 1 to 500
+        /// [default: 50]. Whatever is left out is counted, with the command
+        /// that reads it. Text is never cut.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=500))]
+        limit: Option<u32>,
     },
     /// The lane's inbox (ADR 0015): threads on its issues whose latest
     /// comment is not from the lane's own voice — the questions still
