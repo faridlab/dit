@@ -13,7 +13,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use dit_model::{
-    format_rfc3339, Comment, DocPath, FieldPatch, Issue, IssueDraft, IssueId, Release,
+    format_rfc3339, AiContext, Comment, DocPath, FieldPatch, Issue, IssueDraft, IssueId, Release,
     ReleasePatch, ISSUE_BODY_FILE, LEGACY_ISSUE_BODY_FILE, RELEASE_FILE,
 };
 use dit_parse::Document;
@@ -36,6 +36,8 @@ pub enum StoreError {
     BadVersion(String),
     #[error(transparent)]
     Frontmatter(#[from] dit_parse::FrontmatterError),
+    #[error(transparent)]
+    AiContext(#[from] dit_parse::AiContextWriteError),
     #[error(transparent)]
     Fmt(#[from] dit_parse::fmt::FmtError),
     #[error("`{0}` does not exist in this workspace")]
@@ -525,6 +527,35 @@ impl Transaction {
         doc.set_body(body);
         self.push_staged(path, StagedWrite::Write(doc.to_string()));
         Ok(())
+    }
+
+    /// Write the issue's AI context, leaving every other byte of the file
+    /// alone. `Ok(false)` when the file already says this; nothing is staged.
+    pub fn set_ai_context(
+        &mut self,
+        id: &IssueId,
+        context: &AiContext,
+    ) -> Result<bool, StoreError> {
+        self.edit_ai_context(id, |doc, now| dit_parse::set_ai_context(doc, context, now))
+    }
+
+    /// Remove it. `Ok(false)` when the issue has none.
+    pub fn clear_ai_context(&mut self, id: &IssueId) -> Result<bool, StoreError> {
+        self.edit_ai_context(id, dit_parse::clear_ai_context)
+    }
+
+    fn edit_ai_context(
+        &mut self,
+        id: &IssueId,
+        edit: impl FnOnce(&mut Document, &str) -> Result<bool, dit_parse::AiContextWriteError>,
+    ) -> Result<bool, StoreError> {
+        let path = self.issue_body(id)?;
+        let mut doc = Document::parse(&self.current_bytes(&path)?)?;
+        let changed = edit(&mut doc, &format_rfc3339(self.now))?;
+        if changed {
+            self.push_staged(path, StagedWrite::Write(doc.to_string()));
+        }
+        Ok(changed)
     }
 
     /// Patch a release plan (status, target date) surgically. The file must

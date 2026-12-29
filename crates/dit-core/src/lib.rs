@@ -18,6 +18,7 @@
 // workspace opens, and the write pipeline every context shares.
 mod activity;
 mod agent;
+mod ai_context;
 mod arrivals;
 mod attachment;
 pub mod board;
@@ -93,12 +94,14 @@ pub use dit_model::{
     is_media_type, morse_file_path_problem, InlineRequest, MultipartPart, PartContent, RawContent,
     RequestBody,
 };
+pub use dit_model::{AiContext, AiContextDraft, AiContextProblem, AiContextRead, AiField};
 pub use dit_model::{AttachmentError, ImageKind, MAX_ATTACHMENT_BYTES};
 pub use dit_model::{
     Capture, Expect, ExpectRule, JsonCheck, MorseScenario, MorseStep, MorseValue, OperationRef,
     Selector, SpecField, SpecOperation, SpecParam, SpecServer, StepTarget,
 };
 pub use dit_model::{FlowGroup, FlowPhase, FlowShape, PHASE_LABEL_PREFIX};
+pub use dit_parse::{ai_context_text, parse_ai_context_text, AiContextTextError};
 pub use dit_parse::{ImportReport, ImportedScenario};
 pub use dit_vcs::{SyncOptions, SyncReport};
 pub use doc_templates::{DocTemplate, DOC_TEMPLATE_DIR};
