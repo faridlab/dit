@@ -266,6 +266,19 @@ fn an_admin_can_take_an_invite_back() {
 }
 
 #[test]
+fn the_invites_one_admin_made_end_together_and_stay_ended() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = OffsetDateTime::now_utc();
+    let mut invites = Invites::load(tmp.path()).unwrap();
+    let (gone, _) = invites.create(Role::Admin, "gone", now).unwrap();
+    let (kept, _) = invites.create(Role::Member, "farid", now).unwrap();
+    invites.end_where(|i| i.by == "gone").unwrap();
+    let invites = Invites::load(tmp.path()).unwrap();
+    assert_eq!(invites.peek(&gone, now), None);
+    assert_eq!(invites.peek(&kept, now), Some(Role::Member));
+}
+
+#[test]
 fn peeking_at_an_invite_does_not_use_it() {
     let tmp = tempfile::tempdir().unwrap();
     let now = OffsetDateTime::now_utc();

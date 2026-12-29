@@ -595,6 +595,17 @@ impl Invites {
         self.save()
     }
 
+    /// End the invites `gone` picks — made by an admin who no longer is one,
+    /// or from a session that may not have been theirs.
+    pub fn end_where(&mut self, gone: impl Fn(&Invite) -> bool) -> Result<(), DitError> {
+        let before = self.open.len();
+        self.open.retain(|_, i| !gone(i));
+        if self.open.len() != before {
+            self.save()?;
+        }
+        Ok(())
+    }
+
     fn save(&self) -> Result<(), DitError> {
         let invites: Vec<Value> = self
             .open

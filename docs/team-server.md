@@ -219,6 +219,9 @@ When the list still says **In sync** a minute later, remove the old key from the
   the link yourself. They choose the new password; you never see it. The link works once, for 24 hours, and a new link
   ends the one before. Using it signs them out everywhere else. Until then the old password still works, so if someone
   else may know it, remove the person instead and invite them again: with the same alias their work stays theirs.
+- **Links end with the admin who made them** (from 0.21.0). Removing an admin, taking the role away, or resetting an
+  admin's password ends the invites and reset links they made that nobody has used yet. Make new ones for the people
+  still waiting. Look at **Settings → People** afterwards for accounts you do not know.
 - **A link opened where DIT is already open** shows its form there, and leaves the address bar at once. Joining or setting
   a password signs that browser in as the person the link was for; **Back to DIT** leaves the link unused.
 - **The last admin forgot theirs.** Nobody on the page can help, so make the link on the server, while DIT runs:

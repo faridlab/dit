@@ -123,6 +123,13 @@ impl TeamGate {
         Ok((format!("{}/#/reset/{token}", self.origin), expires))
     }
 
+    /// End the invites and the reset links `alias` made for others. The
+    /// caller holds `editing`.
+    fn end_made_by(&self, alias: &str) -> Result<(), dit_core::DitError> {
+        Invites::load(&self.config_dir)?.end_where(|i| i.by == alias)?;
+        Resets::load(&self.config_dir)?.end_where(|r| r.by == alias)
+    }
+
     /// Use up the setup token if `offered` is it and it has not expired.
     fn take_setup_token(&self, offered: &str) -> bool {
         let mut setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
@@ -735,6 +742,9 @@ pub async fn reset_password(
         // nobody signed in, never a new one beside sessions that go on.
         worker.sessions().end_all_for(&account.alias)?;
         resets.take(&body.token, time_now())?;
+        // A reset is what follows a stolen session: the links that session
+        // could have made go too.
+        worker.end_made_by(&account.alias)?;
         team.set_password(&account.alias, &body.password)?;
         worker.forget_failures(&account.alias);
         tracing::info!("`{}` set a new password from a reset link", account.alias);
@@ -876,8 +886,8 @@ pub async fn set_role(gate: Option<Arc<TeamGate>>, alias: String, body: RoleDto)
         if role.can_admin() {
             return Ok(());
         }
-        // No longer an admin: no key to somebody else's account either.
-        Resets::load(&gate.config_dir)?.end_where(|r| r.by == alias)
+        // No longer an admin: no way back in, and no key to an account.
+        gate.end_made_by(&alias)
     });
     match changed {
         Ok(()) => Json(json!({ "alias": alias, "role": role.as_str() })).into_response(),
@@ -895,9 +905,9 @@ pub async fn remove_person(gate: Option<Arc<TeamGate>>, alias: String) -> Respon
     let removed = Team::load(&gate.config_dir).and_then(|mut t| {
         t.remove(&alias)?;
         let _ = gate.sessions().end_all_for(&alias);
-        // Links for them, which must not open the next account with this
-        // alias, and links they made for others.
-        Resets::load(&gate.config_dir)?.end_where(|r| r.alias == alias || r.by == alias)
+        gate.end_made_by(&alias)?;
+        // A link for them must not open the next account with this alias.
+        Resets::load(&gate.config_dir)?.end_where(|r| r.alias == alias)
     });
     match removed {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

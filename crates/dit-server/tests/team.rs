@@ -1427,6 +1427,106 @@ async fn only_an_admin_makes_a_reset_link_and_losing_the_role_ends_it() {
     sign_in(&f.app, "farid", "correct horse battery").await;
 }
 
+/// An invite for `role`, made by `admin`: its token.
+async fn invite_link(f: &Fixture, admin: &str, role: &str) -> String {
+    let (status, made) = write(
+        &f.app,
+        "POST",
+        "/api/invites",
+        admin,
+        json!({ "role": role }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let url = made["url"].as_str().unwrap();
+    url.strip_prefix(&format!("{PUBLIC}/#/join/"))
+        .unwrap_or_else(|| panic!("{url}"))
+        .to_owned()
+}
+
+async fn use_invite(app: &axum::Router, token: &str, alias: &str) -> StatusCode {
+    let (status, _, _) = call(
+        app,
+        "POST",
+        "/api/auth/join",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(json!({
+                "token": token, "alias": alias, "name": alias,
+                "email": format!("{alias}@example.com"), "password": "a password for them",
+            })),
+            ..Call::default()
+        },
+    )
+    .await;
+    status
+}
+
+/// An admin on the way out keeps no way back in: the invites they made end
+/// with the role, and nobody else's do.
+#[tokio::test]
+async fn an_admin_who_is_removed_or_loses_the_role_leaves_no_working_invite() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let kept = invite_link(&f, &farid, "member").await;
+
+    for (alias, method, body) in [
+        ("gone", "DELETE", json!({})),
+        ("lower", "PATCH", json!({ "role": "member" })),
+    ] {
+        add_person(&f, alias, alias, "them@example.com", Role::Admin);
+        let id = sign_in(&f.app, alias, "a password for them").await;
+        let theirs = invite_link(&f, &id, "admin").await;
+        let (status, _) = write(
+            &f.app,
+            method,
+            &format!("/api/people/{alias}"),
+            &farid,
+            body,
+        )
+        .await;
+        assert!(status.is_success(), "{status}");
+        assert_eq!(
+            use_invite(&f.app, &theirs, "back-again").await,
+            StatusCode::FORBIDDEN,
+            "{method} left an invite working"
+        );
+    }
+    assert_eq!(use_invite(&f.app, &kept, "newcomer").await, StatusCode::OK);
+}
+
+/// A reset is what a person does after somebody else used their session, so
+/// it also ends the links that session could have made.
+#[tokio::test]
+async fn a_password_reset_ends_the_links_and_invites_the_account_made() {
+    let f = fixture();
+    add_person(&f, "boss", "Boss", "boss@example.com", Role::Admin);
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let boss = sign_in(&f.app, "boss", "a password for them").await;
+    let invite = invite_link(&f, &farid, "admin").await;
+    let link = reset_link(&f, &farid, "dina").await;
+    let others_invite = invite_link(&f, &boss, "viewer").await;
+    let others_link = reset_link(&f, &boss, "vera").await;
+
+    let own = reset_link(&f, &boss, "farid").await;
+    let (status, _, body) = use_reset(&f.app, &own, "farid's second password").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(
+        use_invite(&f.app, &invite, "intruder").await,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _, _) = use_reset(&f.app, &link, "taking over dina").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // What somebody else made goes on working.
+    assert_eq!(
+        use_invite(&f.app, &others_invite, "newcomer").await,
+        StatusCode::OK
+    );
+    let (status, _, _) = use_reset(&f.app, &others_link, "vera's new password").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 /// git's own message names the forge, the repository and files on the
 /// server. An admin needs it to repair the sync; nobody else gets it.
 #[tokio::test]
