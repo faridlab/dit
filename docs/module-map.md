@@ -29,6 +29,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | The board, flows, readiness, lanes, claims | `crates/dit-core/src/board.rs`, `flow.rs`, `coordination.rs` | `dit-model/src/readiness.rs`, `flowshape.rs` |
 | Doc pages, document templates, attachments | `crates/dit-core/src/docs.rs`, `doc_templates.rs`, `attachment.rs` | `dit-model/src/doc.rs` (`DocPath`), `dit-core/templates/docs/` |
 | The workspaces on a machine | `crates/dit-core/src/registry.rs` | `dit-server/src/hub.rs` (one server, many workspaces) |
+| When DIT refuses its own cache folder (DESIGN.md §17.4) | `crates/dit-core/src/cache.rs` | `dit-vcs/src/git.rs` (`tracked_at`), `dit-vcs/src/sync.rs` (before the rebase), `dit-core/tests/core/cache.rs` |
 | `dit doctor` | `crates/dit-core/src/maintenance.rs` (`Dit::doctor`) | `dit-core/src/diagnostics.rs` |
 | The context page (`dit ai page`, ADR 0039) | `crates/dit-core/src/page/` — `mod.rs` (the projection and its budget), `render.rs` (text and JSON), `brief.rs` (the AI context), `decisions.rs`, `code.rs` | `dit-core/src/followup.rs` (the commands it names), `dit-core/tests/core/page.rs`, `dit-cli/src/commands/ai.rs` |
 | An issue's AI context (ADR 0041) | `crates/dit-model/src/ai_context.rs` (its rules), `crates/dit-parse/src/ai_context.rs` (reading and writing the block and its text form) | `dit-core/src/ai_context.rs`, `dit-core/src/page/brief.rs`, `dit-cli/src/commands/issue_context.rs`, the I5 and I7 tests |

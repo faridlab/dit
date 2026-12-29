@@ -356,6 +356,8 @@ attention** for the file or git's own words; `dit doctor` prints them too. Befor
 | Needs attention, "They are kept on the server as refs/dit/undone/…" | Changes were saved on top of an unfinished merge, or stood alone when it was undone | [Look at them, bring them back or remove them](#look-at-changes-that-were-set-aside) |
 | Needs attention, "has kept this workspace locked for more than five minutes" | A DIT program hangs, or DIT 0.21.0 or older was killed while it wrote | `systemctl restart dit`. If it says so again and `ps -u dit -o pid,etime,args` lists nothing but `dit serve`, stop the service, remove the file it names, and start it |
 | Needs attention, "git is at work in this workspace, or was stopped in the middle" | Somebody runs git in the server's clone, for example a `git commit` with the editor open, or a git was killed | Finish that git. If there is none, [clear its lock](#clear-the-lock-of-a-git-that-was-killed) |
+| Needs attention, "has DIT's own folder `.dit-cache` committed" | Somebody committed the folder DIT keeps its index in. The server takes nothing from the forge until it is gone; reading and saving still work | In a clone: `git pull`, `git rm -rf .dit-cache`, commit, push. The server then catches up by itself |
+| Needs attention, "git tracks `.dit-cache` in this repository", and the workspace does not open | The same folder is already in the server's clone, from a `git pull` by hand or from before this version | [Remove it from the server's clone](#remove-a-cache-folder-that-came-from-git) |
 | "nothing was saved: this workspace stopped halfway through a sync" | The server was stopped in the middle of a sync | Wait two minutes: it clears by itself. If it stays, or the list says "syncing stopped", [undo it by hand](#undo-an-unfinished-sync-by-hand) |
 | 502 in the browser | Caddy runs, DIT does not | `journalctl -u dit` |
 | "Address in use" | `--init` and the service at the same time, or another program | Stop one of them |
@@ -427,6 +429,21 @@ systemctl start dit
 ```
 
 If `status` says a rebase is in progress, use the next section instead of `reset`.
+
+### Remove a cache folder that came from git
+
+DIT does not open a `.dit-cache` that git tracks: whoever committed it could have put anything in it. The other
+workspaces are not affected, and the server does not need a restart.
+
+```bash
+cd /var/lib/dit/workspaces/plan
+as_dit git rm -rf .dit-cache                             # the name as DIT's message spells it
+as_dit git commit -m "remove DIT's cache folder from git"
+```
+
+DIT makes a fresh index, and the next sync pushes the commit. If somebody already removed the folder on the forge,
+`as_dit git pull --rebase` is enough. Do not use `git rm --cached`: it leaves the files on the disk, and DIT would then
+take them for its own. Look at who committed the folder; it does not happen by accident while `.gitignore` lists it.
 
 ### Undo an unfinished sync by hand
 
