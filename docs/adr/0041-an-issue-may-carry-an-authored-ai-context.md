@@ -110,8 +110,9 @@ is the only form; there is no fence.
 | `docs` | list of page paths | no | at most 8, each at most 200 bytes |
 | `code` | list of `<root>:<glob>` | no | at most 8, each at most 200 bytes |
 
-All text together is at most 4000 bytes, so a block always fits the default budget of the
-context page. Text is plain: no Markdown, no line breaks, no control characters. A page path
+All text together is at most 4000 bytes, so a block fits the default budget of the context
+page (held by a test with a full block in three-byte characters and eight titled pages; only a
+text made mostly of quotes and backslashes, which JSON doubles, could pass it). Text is plain: no Markdown, no line breaks, no control characters. A page path
 is what a wiki link names (`docs/decisions/draft-retention.md`). A code pointer is a
 code root's name and a glob inside it. Neither can be a URL, a command or a path outside the
 workspace (I7).
@@ -122,7 +123,7 @@ workspace (I7).
 |---|---|---|---|
 | No key, or an empty key | `absent` | Nothing; the body is the description | Yes |
 | A block that follows the schema | `present` | The block | Yes |
-| A block that breaks a rule, or a value that is not a mapping | `invalid` | The problems, never the content as a brief | Remove only; set again after that, or after fixing the file |
+| A block that breaks a rule, or a value that is not a mapping | `invalid` | The problems, never the content as a brief | Yes when its lines are `key: value` entries. Otherwise remove it first, or fix the file |
 | `version` other than `1` | `unsupported_version` | The version it names | No. Upgrade DIT, or edit the file |
 
 An invalid block never makes the issue unreadable: the issue parses and its other fields work.

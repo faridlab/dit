@@ -362,6 +362,13 @@ lane: frontend                  # optional — ADR 0015; a lane id from schema/w
 flows: [hr-launch, audit-2027]  # optional — ADR 0019; orchestrations this issue belongs to
 claimed_by: fe-1                # optional — written by `dit claim` only, never at creation
 claimed_at: 2026-08-16T11:38:00Z # RFC3339; claim liveness is derived from this + the TTL
+ai_context:                     # optional — ADR 0041; written by `dit issue context set`
+  version: 1
+  summary: A session on a slow connection survives 30 seconds without traffic.
+  acceptance:
+    - A request that outlives its access token is retried once with a fresh one.
+  docs:
+    - docs/flows/auth-session.md
 ---
 
 ## Context
@@ -394,6 +401,12 @@ sits in; it is a label rather than a field because `labels` merges as a set
 union, so two branches that disagree produce two visible labels instead of one
 edit silently winning. Ordinary label surfaces — the filter, context chips,
 search — hide the reserved prefixes; the Flow screen is where they are shown.
+
+**The AI context.** `ai_context` (ADR 0041) is an optional block an author
+writes for AI sessions: the outcome, the criteria, what is out of scope, and
+the pages and code to read first. It is authored text, never derived, and no
+readiness, claim or listing reads it. A block DIT cannot read is shown as its
+problems and leaves the issue readable; keys it does not know are kept.
 
 **What is deliberately NOT in this file** (Principle 3): the list of related commits, PR links, activity log, status change history, comment counts. All of it is computed from git during indexing. If it were stored, every code commit would touch the issue file → constant conflicts and noisy diffs. The same rule covers coordination judgments (ADR 0015): claim age/liveness and readiness are derived at read time — only the actor's *assertion* (`lane`, `claimed_by`, `claimed_at`) is authored.
 
@@ -878,7 +891,9 @@ For each field in the frontmatter:
       Farid adds "p1" → the result has both labels. This is correct.
 
   MAP (nested, e.g. structured blocks)
-    → recursive per-key merge, applying the same rules at every level
+    → taken whole from the side that changed it; when both did, CONFLICT, with the
+      whole entry of each side between git's markers. Merging inside it would
+      combine two statements into one nobody made (ADR 0041).
 
   LIST_ORDERED (order is meaningful, e.g. source_commits)
     → diff3 on the serialized form; do NOT treat as a SET
@@ -2327,6 +2342,9 @@ impl Dit {
     // describes; `_current` catches up first and fails rather than answer from an older one:
     pub fn issue_context(&self, request: &ContextRequest) -> Result<IssueContext>;
     pub fn issue_context_current(&mut self, request: &ContextRequest) -> Result<IssueContext>;
+    // The AI context an author wrote (ADR 0041), and a report on a lane's:
+    pub fn ai_context(&self, id: &IssueId) -> Result<AiContextRead>;
+    pub fn ai_context_check(&self, lane: &str) -> Result<AiContextReport>;
 
     pub fn subscribe(&self) -> Receiver<DitEvent>;   // from the file watcher & our own writes
     // realized as dit_core::watch::spawn(Arc<Mutex<Dit>>) -> Receiver<()> (ADR 0017):
@@ -2404,6 +2422,8 @@ pub struct Transaction<'a> { /* ... */ }
 impl<'a> Transaction<'a> {
     pub fn create_issue(&mut self, draft: IssueDraft) -> Result<IssueId>;
     pub fn set_fields(&mut self, id: &IssueId, patch: FieldPatch) -> Result<()>;
+    pub fn set_ai_context(&mut self, id: &IssueId, draft: AiContextDraft) -> Result<bool>;   // ADR 0041; false: nothing to change
+    pub fn clear_ai_context(&mut self, id: &IssueId) -> Result<bool>;
     pub fn comment(&mut self, id: &IssueId, body: &str, reply_to: Option<&IssueId>) -> Result<CommentId>;
     pub fn write_doc(&mut self, slug: &DocSlug, content: &Markdown) -> Result<()>;
 
@@ -3324,6 +3344,7 @@ Terms used across sections that easily confuse new contributors.
 | **Derived data** | Anything computable from git and therefore **not stored**: the commit↔issue link, time-in-status, `repo:`, document staleness. | Principle 3 |
 | **Short ref** | 7 characters from the **random** part of the ULID, e.g. `#Q2R7VN8`. **Not** the prefix — the ULID prefix is pure timestamp. | §4.2 |
 | **Locator** | A typed pointer in a context page to an issue, a doc page, a comment or a place in code, by an identity that survives a renumber. Says separately whether it can be reached. | §16.2, ADR 0039 |
+| **AI context** | An optional block an author writes in an issue for AI sessions: the outcome, the criteria, what is out of scope, what to read first. Authored, never derived; readiness ignores it. | §4.3, ADR 0041 |
 | **Revision** | The commit a context page describes: the one the index was built from, stated beside `HEAD`. Linked repositories are not covered by it. | §16.2, ADR 0039 |
 | **DQL** | DIT Query Language. The JQL equivalent, compiled to SQL. | §6.4 |
 | **`dit fmt`** | The canonical markdown formatter, mandatory on every write. Analogous to `gofmt`. | §12.3 |

@@ -23,7 +23,7 @@ This document is the implementation spec. File and line references are to the so
 | **Fields** | `version` (1), `summary`, `acceptance`, `out_of_scope`, `docs`, `code`. Nothing else in version 1. |
 | **States** | `absent`, `present`, `invalid`, `unsupported_version`. An invalid block never makes the issue unreadable. |
 | **Write** | `Transaction::set_ai_context` (replace the known keys, keep the rest) and `clear_ai_context`. No partial patch. Not part of `FieldPatch`. |
-| **Merge** | Unchanged rule: two different edits conflict on the whole field. The driver writes that conflict one line per line. |
+| **Merge** | Unchanged rule: two different edits conflict on the whole field. The driver writes that conflict the way git does. |
 | **Index** | One nullable column holding the entry as written. Index version 14 → 15. `docs` entries are indexed as links from the issue. |
 | **Context page** | `sections.ai_context`, spent first, whole or not at all. `dit.issue-context` stays version 1. |
 | **CLI** | `dit issue context show \| set --file <path\|-> \| clear \| check --lane <lane>`. |
@@ -33,7 +33,8 @@ This document is the implementation spec. File and line references are to the so
 | **Dependencies** | No new crate, no new cross-crate edge. |
 
 Crates touched: `dit-model`, `dit-parse`, `dit-vcs`, `dit-index`, `dit-store`, `dit-core`,
-`dit-cli`, `dit-server`, and `apps/web`. `dit-query` and `dit-wasm` are not changed.
+`dit-cli`; in `dit-server` only a test. After the pilot `dit-server` and `apps/web`. `dit-query`
+and `dit-wasm` are not changed.
 
 ## 2. The schema, version 1
 
@@ -63,7 +64,7 @@ passes `DocPath::parse` (`crates/dit-model/src/doc.rs:51`). It is stored with `.
 the page a wiki link names; it cannot be a URL, an absolute path or leave the content roots.
 
 A **code pointer** is accepted when `MapPath::parse` (`crates/dit-model/src/code.rs:350`)
-splits it and, in addition: the root is 1 to 80 characters of `A-Z a-z 0-9 _ -`; the glob does
+splits it and, in addition: the root is 1 to 80 characters of `A-Z a-z 0-9 . _ -`; the glob does
 not start with `/`, has no `..` segment, no `\`, and does not contain `://`. It is stored as
 `root:glob`. It names a place; DIT never opens it because of this field (I7).
 
@@ -74,7 +75,8 @@ not start with `/`, has no `..` segment, no `\`, and does not contain `://`. It 
 | No `ai_context` key | `absent` | |
 | `ai_context:` with nothing after it | `absent` | The same reading every optional key has (`crates/dit-parse/src/issue.rs:164-170`). |
 | A scalar or a list (`ai_context: yes`) | `invalid`, problem `ai_context: not_a_mapping` | |
-| Lines that do not parse as a mapping (mixed indentation, a tab) | `invalid`, problem `ai_context: unparseable` | |
+| Lines that do not parse as a mapping (mixed indentation, a tab, a `---` line) | `invalid`, problem `ai_context: unparseable` | |
+| The key twice, as a merge without DIT's driver can leave | `invalid`, problem `ai_context: duplicate` | Neither is taken as the brief. A known key twice inside the block is a `duplicate` of that key. |
 | No `version` | `invalid`, problem `version: missing` | The form and the CLI always write it. |
 | `version` not `1` | `unsupported_version` | Nothing else in the block is read. |
 | `version: 1` and a rule of 2.1 broken | `invalid`, one problem per broken rule | A list key holding a scalar or a mapping is `not_a_list`. |
@@ -85,9 +87,9 @@ There is no `null`: a list is cleared by sending it empty, which removes its key
 block is cleared with `clear_ai_context`, which removes `ai_context`.
 
 Problem codes: `not_a_mapping`, `unparseable`, `missing`, `empty`, `not_single_line`,
-`too_long`, `too_many`, `not_a_list`, `bad_path`, `duplicate`, `too_large`. A problem names
+`control_character`, `too_long`, `too_many`, `not_a_list`, `bad_path`, `duplicate`, `too_large`. A problem names
 its field (`ai_context`, `version`, `summary`, `acceptance`, `out_of_scope`, `docs`, `code`)
-and, for a list item, its 1-based position. At most 16 problems are reported.
+and, for a list item, its 1-based position. Nothing caps the list; the context page shows the first 8 and counts the rest.
 
 A pointer that follows the grammar and names something that does not exist is **not** invalid.
 The block is `present`; the context page and `check` report the pointer as unreachable. A
@@ -100,7 +102,7 @@ reference can break later through no fault of the block.
 | `absent` | writes the block | does nothing |
 | `present` | replaces the six known keys, keeps unknown keys and comments | removes the key |
 | `invalid`, lines parse as a mapping | same as `present` | removes the key |
-| `invalid`, `not_a_mapping` or `unparseable` | refused: "the stored AI context cannot be read — remove it first (`dit issue context clear`), or fix the file" | removes the key |
+| `invalid`, `not_a_mapping`, `unparseable` or written twice | refused: "the stored AI context cannot be read — remove it first (`dit issue context clear`), or fix the file" | removes the key |
 | `unsupported_version` | refused: "this AI context was written for version N — upgrade DIT to change it" | refused, same message |
 
 ### 2.4 Canonical form on disk
@@ -143,7 +145,9 @@ ai_context:
 ```
 
 A reader also accepts what a person may type: a flow list (`acceptance: [a, b]`), another
-indentation width, an indented `#` comment line, a comment after the key. A writer rewrites a
+indentation width, an indented `#` comment line, a comment after a value. A comment on the `ai_context:`
+line itself makes the lines below it unreadable, as for every nested key; when `set` fills such
+an empty key, the comment moves to its own line above. A writer rewrites a
 key only when its value changes, so a hand-written line DIT did not change stays as typed.
 
 One sharp edge is deliberate (ADR 0041, Consequences): **a blank line inside the block makes
@@ -184,14 +188,13 @@ page and whether a decision is superseded are computed when the block is read (I
 | `crates/dit-parse/src/frontmatter.rs` | `Document::entry`, `Document::set_block` |
 | `crates/dit-parse/src/ai_context.rs` (new) | reading the block, writing it, the input-file form (pure) |
 | `crates/dit-parse/src/issue.rs` | `issue_from_document` fills `Issue::ai_context` |
-| `crates/dit-vcs/src/merge_driver.rs` | nested mappings: clean key line, conflict printed line by line |
+| `crates/dit-vcs/src/merge_driver.rs` | nested mappings: clean key line, conflict written the way git writes one |
 | `crates/dit-index/src/schema.rs`, `issues.rs` | the column, version 15, links from `docs` |
 | `crates/dit-store/src/store.rs` | `Transaction::set_ai_context`, `clear_ai_context` |
-| `crates/dit-core/src/issues.rs` | the facade's two writes, `Dit::ai_context` |
-| `crates/dit-core/src/ai_context.rs` (new) | `Dit::ai_context_check` and its report |
+| `crates/dit-core/src/ai_context.rs` (new) | the facade's two writes, `Dit::ai_context`, `Dit::ai_context_check` and its report |
 | `crates/dit-core/src/page/brief.rs` (new) | the section's projection; `mod.rs` and `render.rs` call it |
 | `crates/dit-core/src/lib.rs` | `pub use` of the new names |
-| `crates/dit-cli/src/cli.rs`, `commands/issues.rs` | `dit issue context …`, the part of `issue show` |
+| `crates/dit-cli/src/cli.rs`, `commands/issue_context.rs` (new), `commands/issues.rs` | `dit issue context …`, the part of `issue show` |
 | `crates/dit-server/src/dto/issues.rs`, `routes/issues.rs` | the DTOs and two routes |
 | `apps/web/src/components/issue/aiContext.tsx` (new) | the section |
 
@@ -205,7 +208,6 @@ pub const AI_MAX_ITEMS: usize = 10;        // acceptance, out_of_scope, each
 pub const AI_MAX_POINTERS: usize = 8;      // docs, code, each
 pub const AI_POINTER_BYTES: usize = 200;
 pub const AI_MAX_BYTES: usize = 4000;
-pub const AI_MAX_PROBLEMS: usize = 16;
 
 /// What an author sends: text as typed. The typed input of every write.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -238,8 +240,8 @@ impl AiContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiField { Block, Version, Summary, Acceptance, OutOfScope, Docs, Code }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AiProblemKind { NotAMapping, Unparseable, Missing, Empty, NotSingleLine, TooLong,
-                         TooMany, NotAList, BadPath, Duplicate, TooLarge }
+pub enum AiProblemKind { NotAMapping, Unparseable, Missing, Empty, NotSingleLine,
+                         ControlCharacter, TooLong, TooMany, NotAList, BadPath, Duplicate, TooLarge }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiContextProblem {
@@ -249,7 +251,7 @@ pub struct AiContextProblem {
     pub kind: AiProblemKind,
 }
 // `AiField::as_str`, `AiProblemKind::as_str`: the snake_case names of 2.2.
-// `Display for AiContextProblem`: `summary: missing`, `acceptance item 3: too_long`.
+// `Display for AiContextProblem`: a sentence, `acceptance item 3: longer than 280 characters`.
 
 /// What an issue's frontmatter says under `ai_context`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,8 +288,8 @@ In `frontmatter.rs`, two methods on `Document`:
 pub fn entry(&self, key: &str) -> Option<&[String]>;
 
 /// Set (or insert) a key whose value is the block `lines` below it. Every line
-/// must start with a space. The key keeps its place and a trailing comment;
-/// its key line becomes `key:` with nothing after the colon. A new key goes
+/// must start with a space. The key keeps its place; its key line becomes
+/// `key:`, and a comment on it moves to its own line above. A new key goes
 /// where `set_raw` puts one.
 pub fn set_block(&mut self, key: &str, lines: &[String]) -> Result<(), FrontmatterError>;
 ```
@@ -313,8 +315,8 @@ pub enum AiContextWriteError {
     Unreadable,
     #[error(transparent)]
     Frontmatter(#[from] FrontmatterError),
-    #[error("{0}")]
-    Time(String),
+    #[error(transparent)]
+    Time(#[from] TimeError),
 }
 
 /// Write the block. `Ok(false)` when the file already says exactly this.
@@ -345,11 +347,13 @@ pub fn parse_ai_context_text(text: &str) -> Result<AiContextDraft, AiContextText
    `Invalid[Version, NotSingleLine]`; a scalar other than `1` → `Unsupported`.
 5. `summary`: absent or empty → `[Summary, Missing]`; a list or a mapping →
    `[Summary, NotSingleLine]`; a scalar is taken as it is.
-6. The four lists: absent or `Scalar(None)` → empty; `Seq` → its items; anything else →
-   `[field, NotAList]`.
+6. The four lists: absent or `Scalar(None)` → empty; a flow list → its items; anything that is
+   not a list → `[field, NotAList]`. The items of a block list are read from the entry's own
+   lines, not through `Document::get`, which takes a comment, or an item's second line, for one
+   more item: comments are skipped, and a second line is `[field, item, NotSingleLine]`.
 7. Build an `AiContextDraft` and call `AiContext::new`. Its problems, joined with those of
    steps 5 and 6, make `Invalid`; none make `Present` with `unknown_keys` = the keys of the
-   inner document other than the six, in file order, at most 16.
+   inner document other than the six, in file order.
 
 **Writing** (`set_ai_context`):
 
@@ -365,31 +369,17 @@ pub fn parse_ai_context_text(text: &str) -> Result<AiContextDraft, AiContextText
    `serialize_scalar` too (`billing:src/**` has no `": "` and stays bare).
 5. Serialize the inner document, drop its two `---` lines, put the indentation back, and call
    `doc.set_block("ai_context", lines)`.
-6. If `doc.entry("ai_context")` now equals what it was before step 1, return `Ok(false)` and
-   leave `updated` alone. Otherwise set `updated` and return `Ok(true)`.
+6. If the inner document did not change, return `Ok(false)` and leave the file alone. Otherwise set `updated` and return `Ok(true)`.
 
 `clear_ai_context`: `Absent` → `Ok(false)`; `Unsupported` → `Err`; otherwise `doc.remove`,
 set `updated`, `Ok(true)`.
 
-`parse_ai_context_text`: drop blank lines; if the first key is `ai_context`, read its block as
-above from step 2; otherwise parse the text itself as the inner document. It answers a draft,
-or one error that says what to fix:
-
-```rust
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum AiContextTextError {
-    #[error("the text is not a list of `key: value` entries — {0}")]
-    Syntax(String),
-    #[error("unknown key `{0}` — the keys are summary, acceptance, out_of_scope, docs, code")]
-    UnknownKey(String),
-    #[error("version `{0}` is not one this DIT writes — leave the line out, or write 1")]
-    Version(String),
-    #[error("`{0}` must be a list, one `- item` a line")]
-    NotAList(&'static str),
-    #[error("`summary` must be one line of text")]
-    Summary,
-}
-```
+`parse_ai_context_text`: refuse more than 64 KiB; drop a byte order mark, carriage returns and
+blank lines; if the only key is `ai_context`, read its block as above from step 2; otherwise
+parse the text itself as the inner document. It answers a draft, or `AiContextTextError`:
+`TooLarge`; `Syntax`, naming the line as counted in the input; `UnknownKey`; `Version`; or
+`Problems`, the same problems a stored block has (`acceptance: must be a list`). Text it repeats
+from the input is cut and holds no control characters.
 
 `version` may be left out. In an input file an unknown key is a typo, not data to keep, so it
 is refused. What the draft says is then checked by `AiContext::new`, which reports every
@@ -406,26 +396,34 @@ Two changes in `merge_driver.rs`, both for `Value::Map`:
   `set_raw(key, "\n…")`. A block taken from the other side then has the key line `key:`, not
   `key: ` with a trailing space. If `set_block` fails, fall back to the current code: the
   driver must still produce output.
-- `mark_field_conflict` (`:368-388`) writes a nested mapping with its lines as lines. Add a
-  second form of `value_repr` used only for the file, which joins a mapping's lines with
-  `\n`; the `detail` string of `FieldConflict` keeps ` | `, since it is one line of a report.
+- A conflict in which either side is a nested mapping is written the way git writes one: each
+  marker on its own line, and the whole entry of each side between them, nothing for a side
+  without the key. `Document::set_unresolved` puts those lines where the entry was. The `detail`
+  of `FieldConflict` keeps ` | `, since it is one line of a report. Other conflicts keep their
+  form.
 
 The file after a conflict then reads:
 
 ```
-ai_context: <<<<<<< ours
+<<<<<<< ours
+ai_context:
   version: 1
   summary: Ours
 ||||||| base
+ai_context:
   version: 1
   summary: Base
 =======
+ai_context:
   version: 1
   summary: Theirs
 >>>>>>> theirs
 ```
 
-A person keeps one copy and deletes the marker lines, leaving `ai_context:` as the key line.
+A person keeps one side and deletes the rest, by hand or with an editor's "accept" button, and
+the file parses. Until then it does not, so nothing reads past the conflict. (An earlier form of
+this plan kept the marker on the key line: keeping one side then also needed the key line
+repaired, and a removed block could not be kept at all.)
 Which merges conflict does not change. The failure path (parse error, panic → whole-file
 diff3 markers) is not touched.
 
@@ -438,7 +436,8 @@ diff3 markers) is not touched.
   (`:70-95`), to both row mappers (`:105-163`, index 20), to `hydrate` (`:168-232`) and to the
   insert (`:254-284`). It is stored and returned as written; the index does not parse it.
 - `issues.rs:331-337`: the link targets of an issue become the wiki links of its body, then
-  the `docs` of its block when `read_ai_context_entry` says `Present`, each once. A block in
+  the `docs` of its block when `read_ai_context_entry` says `Present`, each once: a page the
+  body links already, with or without `.md`, is not added again. A block in
   any other state adds no link.
 
 Search (the FTS table) does not cover the block in version 1.
@@ -459,7 +458,7 @@ Both follow `set_fields` (`:460-478`): `issue_body`, `current_bytes`, `Document:
 `dit-parse` function with `format_rfc3339(self.now)`, `push_staged` only when it returned
 `true`. `StoreError` gains `AiContext(#[from] dit_parse::AiContextWriteError)`.
 
-`crates/dit-core/src/issues.rs`, in `impl Transaction`:
+`crates/dit-core/src/ai_context.rs`, in `impl Transaction`:
 
 ```rust
 /// Stage the issue's AI context. The draft is checked here: a draft that breaks
@@ -487,29 +486,27 @@ Reads, in `impl Dit`:
 pub fn ai_context(&self, id: &IssueId) -> Result<AiContextRead, DitError>;
 ```
 
-and a free function re-exported from `dit-core` for delivery code that already holds an
-issue: `pub fn read_ai_context(issue: &Issue) -> AiContextRead`.
-
 Commit messages used by delivery: `update {short}: ai context` and
-`update {short}: remove ai context`.
+`update {short}: ai context removed`.
 
 ### 4.6 The lane check
 
 `crates/dit-core/src/ai_context.rs`:
 
 ```rust
-pub struct AiContextReport { pub lane: String, pub rows: Vec<AiContextRow> }
-pub struct AiContextRow {
-    pub id: IssueId, pub number: Option<u32>, pub title: String, pub status: String,
-    pub state: AiContextRead,
-    /// Present, and `acceptance` is empty.
-    pub no_acceptance: bool,
-    /// Pointers of a present block that cannot be reached, as written, with the reason.
-    pub unreachable: Vec<(String, Unreachable)>,
+pub struct AiContextReport {
+    pub issues: Vec<BriefedIssue>,
+    /// Issue files that do not parse; any of them may belong to this lane.
+    pub unreadable_issues: usize,
+}
+pub struct BriefedIssue {
+    pub id: IssueId, pub number: Option<u32>, pub title: String,
+    pub read: AiContextRead,
+    /// The places a present block names that cannot be reached, with the reason.
+    pub unreachable: Vec<Pointer>,
 }
 impl Dit {
-    /// The open issues of one lane and what their AI context holds. A report:
-    /// nothing reads it, and it changes no issue's readiness.
+    /// The open issues of one lane by number, and what their AI context holds.
     pub fn ai_context_check(&self, lane: &str) -> Result<AiContextReport, DitError>;
 }
 ```
@@ -525,7 +522,7 @@ impl Dit {
   (`crates/dit-core/src/page/code.rs:186-202`). Make `code_root_views` (`code.rs:124`)
   `pub(crate)` and share the `match` in a small helper used by both.
 
-`Unreachable` is the existing type of the context page (`page/mod.rs:106-118`).
+`Pointer` and `Unreachable` are the existing types of the context page.
 
 ## 5. The context page
 
@@ -536,19 +533,13 @@ impl Dit {
 
 ```rust
 pub struct AiContextSection {
-    pub state: AiContextState,                 // Absent | Present | Invalid | UnsupportedVersion
-    /// `Some` only when present and the budget had room for all of it.
-    pub content: Option<AiContextView>,
-    pub unknown_keys: usize,
-    pub problems: Vec<AiContextProblem>,       // at most 8
-    pub problems_omitted: usize,
-    pub version_written: Option<String>,       // only when unsupported
+    pub read: AiContextRead,
+    /// `None` unless present and the budget had room for all of it.
+    pub start: Option<AiContextStart>,
     pub more: Vec<FollowUp>,
 }
-pub struct AiContextView {
-    pub summary: String,
-    pub acceptance: Vec<String>,
-    pub out_of_scope: Vec<String>,
+/// The places a block names, in its order.
+pub struct AiContextStart {
     pub docs: Vec<DocPointer>,
     pub code: Vec<Pointer>,
 }
@@ -564,23 +555,22 @@ pub struct DocPointer {
 How it is filled, in `assemble` (`page/mod.rs:652`), before the blockers are spent:
 
 - The state comes from `read_ai_context_entry(hit.issue.ai_context.as_deref())`.
-- A doc pointer is reachable, missing or unreadable by `pages.get(path)`, the same reading
-  `RelatedItem::page` uses (`page/mod.rs:452-471`). The pages are already read: `docs` entries
-  are links of the issue (4.4), so `decisions_around` reads them with the rest. A page past
-  the read limit is reachable with `title` and `doc_kind` `null`.
+- A doc pointer is reachable, missing or unreadable by `Pages::look`, which `RelatedItem::page`
+  uses too. The pages the block names are read before any other, so the read limit never drops
+  one. A title is cut to 80 characters here, so that a full block fits the default budget.
 - `decision_state` is looked up by path in the decisions computed for this answer, before
   they are cut by the budget.
 - A code pointer is `Locator::Code { root, path: glob, symbol: None, line: None }` with the
   reason of its root's state.
-- The budget: `purse.pay(&content_json)` once. It fits and `content` is `Some`, or it does
-  not and `content` is `None`. The section is never shown in part: a brief with half its
+- The budget: `purse.pay(&content_json)` once. It fits and `content` is shown, or it does
+  not and `content` is `null`. The section is never shown in part: a brief with half its
   criteria reads as the whole brief.
 - `more`: `dit [-W name] issue context show <id>`. Add the words `context` and `show` to the
   list of constants a follow-up may hold (`docs/plans/structured-issue-context.md`, 4.3).
 
 Order of spending becomes: `ai_context`, `blockers`, `decisions`, `questions`, `comments`,
-`body`, `related`, `code`. A block is at most 4000 bytes of text, about 2300 tokens as JSON
-with its pointers, so at the default budget of 3000 it always fits.
+`body`, `related`, `code`. A test holds that a full block in three-byte characters, with eight
+titled pages, fits the default budget of 3000.
 
 The pages named in `docs` also appear where a linked page appears today: a decision in
 `decisions`, any other page in `related`. That is one page in two sections, not one page twice
@@ -652,7 +642,7 @@ uses (`render.rs:271-279`), and control characters become spaces, so a brief can
 line of the page.
 
 ```
-ai context (written by the issue's authors):
+ai context, written by the issue's authors:
   | summary: An unsubmitted invoice draft is restored when its editor is reopened.
   | done when:
   |   - Reopening the editor restores the most recent unsubmitted draft.
@@ -660,19 +650,19 @@ ai context (written by the issue's authors):
   | out of scope:
   |   - Submitted invoices
   | read first:
-  |   doc docs/decisions/invoice-draft-retention.md — Drafts are kept for seven days (decision, active)
-  |   code billing:src/drafts/** (not_indexed)
+  |   - docs/decisions/invoice-draft-retention.md — Drafts are kept for seven days (decision, active)
+  |   - billing:src/drafts/** (not_indexed)
 ```
 
 | State | Text |
 | --- | --- |
-| `absent` | `ai context: none written — the description below is all the issue says` |
+| `absent` | `ai context: none written` |
 | `present`, cut | `ai context: written, over budget: dit -W acme issue context show <id>` |
-| `invalid` | `ai context: cannot be read (summary: missing; acceptance: too_many): dit -W acme issue context show <id>` |
+| `invalid` | `ai context: cannot be read (summary: missing; acceptance: must be a list): dit -W acme issue context show <id>` |
 | `unsupported_version` | `ai context: written for version 2, which this DIT does not read` |
 
 An unreachable pointer ends with its reason in brackets; a page that is a decision ends with
-`(decision, <state>)`. `unknown_keys` above 0 adds `  +N fields this DIT does not show`.
+`(decision, <state>)`. `unknown_keys` above 0 adds `  +N fields this DIT does not show` below the bars.
 
 ## 6. Delivery
 
@@ -705,11 +695,12 @@ same reason `--body-file` exists (`cli.rs:695-698`). One edit path is also one t
 | --- | --- | --- |
 | `show`, present | `ai_context_text` on stdout | 0 |
 | `show`, absent | nothing on stdout; `dit: no AI context on <ref>` on stderr | 0 |
-| `show`, invalid or unsupported | the entry as stored on stdout; the problems, or the version, on stderr | 1 |
-| `set` | `updated <short>: ai context`, or `unchanged <short>` | 0; 2 when refused, with the problems |
-| `clear` | `updated <short>: ai context removed`, or `unchanged <short>` | 0; 2 when refused |
-| `check` | one header line, then one line an issue (below) | 0 |
+| `show`, invalid or unsupported | the entry as stored on stdout, control characters as spaces; the problems, or the version, on stderr | 1 |
+| `set` | `updated <short>: ai context`, or `unchanged <short>` | 0; 1 when refused, with the problems |
+| `clear` | `updated <short>: ai context removed`, or `unchanged <short>` | 0; 1 when refused |
+| `check` | one header line, then one line an issue (below); unreadable issue files on stderr | 0 |
 
+A refusal exits 1 because that is what every refusal of `dit` does; 2 means "not found".
 `show` followed by `set --file -` on its own output changes nothing. The reference is resolved
 with `resolve` (`commands/issues.rs:8`), so an ambiguous number is refused (ADR 0018). The file
 is read with `read_body_file` (`commands/mod.rs:24`).
@@ -717,16 +708,16 @@ is read with `read_body_file` (`commands/mod.rs:24`).
 `check` prints:
 
 ```
-lane backend: 3 open issues — 1 with AI context, 1 invalid, 1 without
-#12 MH855CX present  no acceptance · docs/decisions/x.md missing · billing:src/** not_indexed
-#15 5N2VT9J invalid  summary: missing
-#16 K3MA1Q2 absent
+lane backend: 3 open issues — 1 with an AI context, 1 without, 1 that cannot be read
+#12 MH855CX present             Restore drafts — no acceptance · docs/decisions/x.md (missing)
+#15 5N2VT9J invalid             Export as CSV — cannot be read: summary: missing
+#16 K3MA1Q2 absent              Tidy the logs
 ```
 
 `dit issue show` (`commands/issues.rs:117-173`) prints the block under `-- ai context --`
 after the relations when it is present, and one line naming the state when it is invalid or
 unsupported. In its history list (`:154-170`) an `ai_context` event prints `written`,
-`changed` or `removed` instead of the two values.
+`changed` or `removed` instead of the two values; `dit arrivals` does the same.
 
 ### 6.2 HTTP (after the pilot, not built)
 
@@ -854,7 +845,7 @@ in `crates/dit-parse/tests/fixtures/ai_context/` (or the crate's existing fixtur
 | `unicode.md` | Japanese, accented Latin, an emoji, a quoted item with `: `, an item starting with `-`, one with `"` and `'` |
 | `unknown-keys.md` | A version 1 block with `future_key:` holding a nested mapping, and an indented `#` comment |
 | `unknown-version.md` | `version: 2` and keys version 1 does not have |
-| `malformed.md` | One file a case: a scalar, a list, a tab indent, no summary, 11 criteria, a summary of 281 characters, `docs` holding `https://example.com/x.md`, `code` holding `billing:../secrets` |
+| `malformed.md` | Built as a table in the test, one short block a case, rather than files: a scalar, a list, a tab indent, no summary, too many, too long, a URL, a path that climbs out |
 
 ### 1. A frontmatter entry can be read and written as a block
 
@@ -872,7 +863,7 @@ in `crates/dit-parse/tests/fixtures/ai_context/` (or the crate's existing fixtur
 `dit-model`. Tests first, in `ai_context.rs`: one test a rule of 2.1 (each limit at the limit
 and one past it, counted in characters with a multi-byte string), trimming, `.md`
 normalisation, a URL and a traversal refused for both pointer kinds, duplicates, the 4000-byte
-total, all problems reported at once and capped at 16, `to_draft` then `new` is the identity.
+total, all problems reported at once, `to_draft` then `new` is the identity.
 
 ### 3. An issue file says what its AI context holds
 
@@ -966,7 +957,7 @@ running the check changes no file, no index row and no answer of `ready`.
 
 `dit-cli`. Tests after, in `crates/dit-cli/tests/cli.rs`: `set --file -` from stdin with the
 Indonesian example, then `show` prints the same text; `show | set --file -` prints
-`unchanged`; `clear`; a refused file exits 2 and names every problem; `show` on an invalid
+`unchanged`; `clear`; a refused file exits 1 and names every problem; `show` on an invalid
 block exits 1; `check --lane` exits 0 with the three kinds of row; `dit issue show` prints the
 block and `ai_context: changed` in its history; `dit ai page` shows the section.
 
@@ -1047,21 +1038,20 @@ file by hand.
 10. **A summary equal to the title is refused.** The plan asks for a "meaningful" summary;
     this is the one part of that a program can check.
 
-## 11. Not verified
+## 11. What building it showed
 
-- None of the code in this plan was compiled or run. In particular, reading the block by
-  parsing its lines as a `Document`, and the claim that `serialize_scalar` then the reader is
-  the identity for every string without control characters, rest on reading
-  `frontmatter.rs`; commit 4's string table is the check.
-- An older client keeping the block was run with `dit 0.12.0` and `0.21.0` only, through the
-  CLI (`issue set`, `issue comment`, `claim`, `reindex`, `git merge` with the driver). A body
-  replacement through an older server was read in the source, not run.
-- That a new column does not disturb the full-text triggers of `issues` was read, not run.
-- How `dit arrivals` and the activity feed print an `ai_context` event was not checked; they
-  may need the same shortening as the history list.
-- The size bound of 5.1 (a full block costs about 2300 tokens) is arithmetic, not a
-  measurement. Commit 8 should add a test with a block at every limit in three-byte
-  characters and assert it fits a budget of 3000.
-- The team server's handling of held changes (ADR 0040, another branch) was not read against
-  a conflicted `ai_context`.
-- The rich editor is unaffected by construction (it edits the body only); not run.
+- **A title with a bracket that never closes hid its issue.** `serialize_scalar` left `Restore
+  [draft` bare, which the reader refuses. The claim that writing then reading is the identity was
+  false for such text; the writer now quotes it, for every field, and a table of hard strings
+  holds the claim for the block.
+- **Readiness does not read the block.** A test compares what `dit ready` and `dit claim` answer over one set of issues with and without blocks.
+- **A code pointer is as reachable as its root.** Whether a file matches the glob is not looked up,
+  the same as for a `dit-map` entry.
+
+### Known gaps
+
+- The browser's field history and activity list print an `ai_context` change as its two raw values
+  until the web section is built.
+- An older client keeping the block was run with `dit 0.12.0` and `0.21.0` only, through the CLI.
+- An older client's merge driver writes the conflict in the old one-line form.
+- The team server's handling of held changes (ADR 0040) was not run against a conflicted block.

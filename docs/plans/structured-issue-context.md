@@ -302,7 +302,7 @@ What may enter an `argv`:
 
 | Value | Why it is safe |
 | --- | --- |
-| The words `dit`, `-W`, `ai`, `page`, `issue`, `show`, `related`, `code`, `where`, `refresh`, `--budget`, `--depth`, `2` | constants |
+| The words `dit`, `-W`, `ai`, `page`, `issue`, `context`, `show`, `related`, `code`, `where`, `refresh`, `--budget`, `--depth`, `2` | constants |
 | The workspace name | `[a-z][a-z0-9_-]{0,47}` (`crates/dit-core/src/registry.rs:63-77`); quoted anyway |
 | A full issue id | 26 Crockford characters |
 | A budget | an integer |
