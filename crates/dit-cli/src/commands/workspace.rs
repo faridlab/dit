@@ -243,7 +243,9 @@ pub(crate) fn serve(
         team: Some(gate),
         ssh_home: dit_core::home().unwrap_or_else(|| config.clone()),
     });
-    // A team server's sync loops are confined like its workspaces (ADR 0037).
+    dit_server::log_warnings();
+    // A team server's sync loops are confined like its workspaces (ADR 0037),
+    // and hold what collides with the forge (ADR 0040).
     with_background_sync(&config, true, || {
         run_server(dit_server::hub_app(hub), "127.0.0.1", port, move || {
             println!("DIT team server on 127.0.0.1:{port}, published at {public}");

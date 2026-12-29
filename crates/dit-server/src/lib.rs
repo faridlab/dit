@@ -55,6 +55,21 @@ pub async fn serve(
     .await
 }
 
+/// Print the workspaces' warnings — a sync that is held up, above all — to
+/// standard error, for a service whose journal is the only place to look.
+/// `RUST_LOG` changes what is printed. Only `dit-core` by default: a failed
+/// sign-in names what a stranger typed.
+pub fn log_warnings() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("dit_core=warn"));
+    // Refused only when something here prints already.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
 /// How long a stop waits for connections that do not end on their own —
 /// the live-update WebSocket never does.
 pub const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);

@@ -1274,6 +1274,55 @@ fn serve_reset_password_prints_a_link_the_running_server_accepts_and_exits() {
     assert!(stderr(&nobody).contains("ghost"), "{}", stderr(&nobody));
 }
 
+/// The service's journal is where an operator looks when a sync is held up,
+/// and it holds only what the server prints.
+#[test]
+fn serve_prints_why_a_workspace_does_not_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plan = tmp.path().join("srv/plan");
+    std::fs::create_dir_all(&plan).unwrap();
+    let made = Command::new("git").arg("init").arg(&plan).output();
+    assert!(made.unwrap().status.success());
+    // This one shares the config folder of `tmp`, where the server runs.
+    let here = |args: &[&str]| {
+        let out = command(tmp.path()).current_dir(&plan).args(args).output();
+        assert!(out.as_ref().unwrap().status.success(), "{args:?}: {out:?}");
+    };
+    here(&["init"]);
+    here(&["workspace", "add", ".", "--name", "plan"]);
+    here(&["workspace", "sync", "plan", "on", "--every", "1"]);
+
+    let port = free_port();
+    let mut server = command(tmp.path())
+        .args(["serve", "--public-url"])
+        .arg(format!("http://localhost:{port}"))
+        .arg("--root")
+        .arg(tmp.path().join("srv"))
+        .args(["--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let printed = std::io::BufRead::lines(std::io::BufReader::new(server.stderr.take().unwrap()));
+    let (line, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || printed.map_while(Result::ok).try_for_each(|l| line.send(l)));
+    let mut seen = Vec::new();
+    let wait = std::time::Duration::from_secs(10);
+    while !seen.iter().any(|l: &String| l.contains("no remote")) {
+        match lines.recv_timeout(wait) {
+            Ok(l) => seen.push(l),
+            Err(_) => break,
+        }
+    }
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(
+        seen.iter()
+            .any(|l| l.contains("plan") && l.contains("no remote")),
+        "{seen:?}"
+    );
+}
+
 #[test]
 fn serve_without_people_or_init_says_nobody_can_sign_in() {
     let tmp = tempfile::tempdir().unwrap();
