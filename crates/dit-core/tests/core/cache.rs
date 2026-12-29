@@ -230,6 +230,7 @@ fn a_sync_does_not_take_a_cache_folder_from_the_remote() {
 /// Somebody runs `git pull` by hand under a running server: git replaces the
 /// ignored files without a word.
 #[test]
+#[cfg_attr(windows, ignore = "git on Windows cannot replace a file that is open")]
 fn an_open_workspace_stops_using_a_cache_git_replaced_and_recovers() {
     let tmp = tempfile::tempdir().unwrap();
     let (mac, mut pc) = two_machines(tmp.path());

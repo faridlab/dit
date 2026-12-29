@@ -1485,7 +1485,9 @@ fn a_commit_of_paths_takes_each_name_literally() {
     repo.add(".").unwrap();
     repo.commit("seed").unwrap().unwrap();
     write(&tmp.path().join("a1.md"), "not mine\n");
-    let odd = ["a[1].md", ":b.md", "cafe\u{301}.md", "with space.md"];
+    // Windows has no `:` in a file name.
+    let colon = if cfg!(windows) { "b.md" } else { ":b.md" };
+    let odd = ["a[1].md", colon, "cafe\u{301}.md", "with space.md"];
     for name in odd {
         write(&tmp.path().join(name), "one\n");
     }
