@@ -1,6 +1,7 @@
 //! Commands a reader can run next. A follow-up is an argument list DIT
-//! builds from constants, workspace names and ids — never from text someone
-//! wrote in the workspace, which a reader's shell would then run.
+//! builds from constants, workspace names, ids and the reader's own alias —
+//! never from text someone wrote in the workspace, which a reader's shell
+//! would then run.
 
 /// A command a reader can run next, as an argument list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +36,7 @@ impl FollowUp {
 
 /// One argument as a POSIX shell word: left alone when every byte is safe
 /// unquoted, single-quoted otherwise.
-fn shell_quote(arg: &str) -> String {
+pub fn shell_quote(arg: &str) -> String {
     let safe = |b: u8| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b);
     if !arg.is_empty() && arg.bytes().all(safe) {
         arg.to_owned()

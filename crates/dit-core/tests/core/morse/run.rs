@@ -428,7 +428,7 @@ fn proof_required_holds_an_issue_until_its_scenario_is_proven_in_its_env() {
     );
     let ready = dit.ready(None, None).unwrap();
     assert!(ready.iter().all(|r| r.issue.issue.id != screen), "unproven");
-    let held = dit.unproven(None).unwrap();
+    let held = dit.unproven(None, None).unwrap();
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0].issue.issue.id, screen);
     assert_eq!(
@@ -456,7 +456,7 @@ fn proof_required_holds_an_issue_until_its_scenario_is_proven_in_its_env() {
         ready.iter().any(|r| r.issue.issue.id == screen),
         "proven now"
     );
-    assert!(dit.unproven(None).unwrap().is_empty());
+    assert!(dit.unproven(None, None).unwrap().is_empty());
 }
 fn send_draft(op: &str, params: &[(&str, &str)]) -> dit_core::SendDraft {
     dit_core::SendDraft {

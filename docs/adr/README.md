@@ -74,6 +74,7 @@ edited to change its decision; a new record supersedes it. Start a new one from
 | [0029](0029-menu-bar-app-and-homebrew-tap.md) | A macOS menu bar app, shipped from our own Homebrew tap |
 | [0037](0037-team-server-on-a-vps.md) | A team server on a VPS: invite links and passwords, every write attributed to its person, git synced to the forge |
 | [0040](0040-a-team-server-holds-colliding-changes-on-a-branch.md) | A team server never stays stopped in a rebase: it holds colliding changes on a `dit-held/…` branch for a developer to merge |
+| [0042](0042-read-keys-for-ai-clients.md) | *Proposed, not built:* read-only keys for AI clients that cannot keep a clone |
 | [0030](0030-choosing-a-folder-with-the-systems-own-dialog.md) | The browser chooses a folder through the system's own dialog |
 | [0032](0032-the-menu-bar-app-shows-its-version-and-updates-itself.md) | The menu bar app shows its version and updates through Homebrew |
 | [0038](0038-repairing-duplicated-numbers.md) | Duplicated numbers are repaired by `dit renumber --duplicates`; the oldest holder keeps each |
