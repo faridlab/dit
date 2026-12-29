@@ -335,16 +335,22 @@ pub(crate) enum AiCmd {
         /// A topic: issues, flow, morse, code, docs.
         topic: Option<String>,
     },
-    /// The one budgeted read a task starts with (proposal Part 2, N4.6): the
-    /// issue, what it waits on, the decisions that apply, the code to read —
-    /// within a budget, with every cut named in the closing line.
+    /// The one budgeted read a task starts with: the issue, what it waits
+    /// on, the decisions around it, open questions, comments, the code to
+    /// read — within a budget, with everything left out counted beside the
+    /// command that reads it. Exits 3 when the workspace keeps changing
+    /// underneath, or a rebase is stopped halfway.
     Page {
         /// The issue: `#N`, a short ref, or an id.
         reference: String,
-        /// The budget in tokens (bytes / 4). Whatever does not fit is
-        /// counted, never hidden, with the command that fits it.
-        #[arg(long, default_value_t = 3000)]
-        budget: usize,
+        /// The budget in tokens (bytes / 4), 0 to 20000. Whatever does not
+        /// fit is counted, never hidden, with the command that fits it.
+        #[arg(long, default_value_t = 3000, value_parser = clap::value_parser!(u32).range(0..=20000))]
+        budget: u32,
+        /// `text` for people; `json` is one line in a versioned shape
+        /// (`dit.issue-context`) for programs.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
     },
     /// The agent lines: what an agent can now do, newer than a version —
     /// or, without `--since`, newer than this workspace's guide, the
@@ -742,6 +748,13 @@ pub(crate) enum Issue {
         #[arg(long = "body-file", value_name = "PATH|-")]
         body_file: Option<String>,
     },
+}
+
+/// How a read prints its answer.
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum OutputFormat {
+    Text,
+    Json,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

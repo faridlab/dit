@@ -145,8 +145,8 @@ fn the_context_page_reads_within_a_budget_and_names_its_cuts() {
         "Tidy the units first?",
         "decisions that apply",
         "gate.md — One gate per site",
-        "digests",
-        "design.md — The gate design",
+        "related",
+        "design.md — The gate design (digest)",
         "export_gate.py",
         "run_gate",
     ] {

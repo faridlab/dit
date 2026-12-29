@@ -30,6 +30,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | Doc pages, document templates, attachments | `crates/dit-core/src/docs.rs`, `doc_templates.rs`, `attachment.rs` | `dit-model/src/doc.rs` (`DocPath`), `dit-core/templates/docs/` |
 | The workspaces on a machine | `crates/dit-core/src/registry.rs` | `dit-server/src/hub.rs` (one server, many workspaces) |
 | `dit doctor` | `crates/dit-core/src/maintenance.rs` (`Dit::doctor`) | `dit-core/src/diagnostics.rs` |
+| The context page (`dit ai page`, ADR 0039) | `crates/dit-core/src/page/` — `mod.rs` (the projection and its budget), `render.rs` (text and JSON), `decisions.rs`, `code.rs` | `dit-core/src/followup.rs` (the commands it names), `dit-core/tests/core/page.rs`, `dit-cli/src/commands/ai.rs` |
 | The agent guide (`dit ai spec`) | `crates/dit-core/src/agent.rs` | — |
 | Morse: scenarios and specs | `crates/dit-model/src/morse.rs`, `dit-parse/src/morse.rs` | `dit-core/src/morse/` (`mod.rs` reads and reindexes, `plan.rs`, `run.rs`, `edit.rs`, `env.rs`, `import.rs`); sending lives only in `dit-morse` (I11) |
 | Morse: sending requests, environments | `crates/dit-morse/src/` (`run.rs`, `template.rs`, `local.rs`) | — |

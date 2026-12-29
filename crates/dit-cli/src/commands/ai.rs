@@ -2,10 +2,10 @@
 
 use std::process::ExitCode;
 
-use dit_core::{Dit, DitError, PERSONAL_AGENT_FILE};
+use dit_core::{ContextRequest, Dit, DitError, PERSONAL_AGENT_FILE};
 
-use super::{ensure_workspace, me_for, open, registry, NAMED_WORKSPACE};
-use crate::cli::{AiCmd, AiHookCmd};
+use super::{ensure_workspace, me_for, open, registry, workspace_name, NAMED_WORKSPACE};
+use crate::cli::{AiCmd, AiHookCmd, OutputFormat};
 
 pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitError> {
     match cmd {
@@ -50,9 +50,19 @@ pub(crate) fn ai(cmd: AiCmd, explicit: Option<&str>) -> Result<ExitCode, DitErro
             }
             Ok(ExitCode::SUCCESS)
         }
-        AiCmd::Page { reference, budget } => {
-            let dit = open()?;
-            print!("{}", dit.ai_page(&reference, budget)?);
+        AiCmd::Page {
+            reference,
+            budget,
+            format,
+        } => {
+            let mut dit = open()?;
+            let mut request = ContextRequest::new(&reference, budget as usize);
+            request.workspace = workspace_name(&dit);
+            let page = dit.issue_context_current(&request)?;
+            match format {
+                OutputFormat::Text => print!("{}", page.to_text()?),
+                OutputFormat::Json => println!("{}", page.to_json()?),
+            }
             Ok(ExitCode::SUCCESS)
         }
         AiCmd::News { since } => {
