@@ -1543,7 +1543,7 @@ Web: in `apps/web/src/lib/router.test.ts`, `a full id is a permanent issue link`
 `just web-test`.
 
 Docs in the same commit: `changelogs/unreleased/structured-issue-context.md`; a row in
-`docs/adr/README.md` for 0039, marked proposed (the owner decides when the ADR is accepted); a row in `docs/module-map.md`
+`docs/adr/README.md` for 0039, accepted by the owner; a row in `docs/module-map.md`
 ("The context page (`dit ai page`)" → `crates/dit-core/src/page/`); `DESIGN.md` §16.2 gains
 `issue_context`, and Appendix D gains `locator` and `revision`.
 

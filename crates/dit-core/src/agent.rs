@@ -475,8 +475,9 @@ on `issues`, `flow`, `morse`, `code` and `docs`.
   one waits on the other) and `dit issue hubs` (what the most open work waits on).
 - **Judge what a context page says:** a comment is discussion until a decision page records
   it. A `conflict` between decisions is one no record settles: ask the decider, never pick by
-  date. An `index.state` other than `current` means read again. A section marked
-  `unavailable` was not looked at, which is not the same as empty. The page's browser link
+  date. An `unknown` one may have been replaced by a page that could not be read: read the pages
+  it names. An `index.state` other than `current` means read again. A section marked
+  `partial` or `unavailable` was not looked at in full, which is not the same as empty. The page's browser link
   opens the same issue after sign-in.
 - **Report something:** `dit issue new "<title>"` prints `#<n>`; check it landed with
   `dit issue show '#<n>'`. Then shape it: `dit issue set '#<n>' labels=<a>,<b> lane=<lane>`.

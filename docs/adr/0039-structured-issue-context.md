@@ -1,7 +1,7 @@
 ---
 id: 0039
 title: "The context page is one projection with a versioned JSON form, typed locators and a stated revision"
-status: proposed
+status: accepted
 date: 2026-12-29
 supersedes: null
 ---
