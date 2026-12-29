@@ -130,7 +130,7 @@ pub use followup::FollowUp;
 pub use issues::IssuePage;
 pub use maintenance::{
     run_merge_driver, IndexReport, IndexSnapshot, IndexState, MigrationReport, ReindexMode,
-    SkippedFile,
+    SkippedFile, CURRENT_ATTEMPTS,
 };
 pub use numbers::{DuplicateRenumber, NumberMention, NumberMove};
 pub use page::{
@@ -138,8 +138,7 @@ pub use page::{
     CodeItem, CodeRootState, CodeRootView, CommentItem, ConflictKind, ContextIssue,
     ContextReadiness, ContextRequest, DecisionConflict, DecisionItem, DecisionState, IssueContext,
     LinkedBy, Locator, Pointer, QuestionItem, RelatedItem, Relation, Section, Unreachable,
-    CONTEXT_SCHEMA, CONTEXT_VERSION, CURRENT_ATTEMPTS, DEFAULT_BUDGET, MAX_BUDGET,
-    MAX_CONTEXT_BYTES, MIN_BUDGET,
+    CONTEXT_SCHEMA, CONTEXT_VERSION, DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MIN_BUDGET,
 };
 pub use relations::{
     DependencyHop, DependencyHub, IssueBrief, IssueNeighbourhood, IssueRelations, LinkIn, LinkOut,

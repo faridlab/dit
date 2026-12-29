@@ -71,6 +71,10 @@ pub struct IndexSnapshot {
     pub head: Option<String>,
 }
 
+/// How often a read that has to describe HEAD tries before it gives up.
+pub const CURRENT_ATTEMPTS: usize = 3;
+const CURRENT_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// How the index relates to the repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexState {
@@ -854,6 +858,30 @@ impl Dit {
                 head,
             },
         ))
+    }
+
+    /// Run an observed read until it describes HEAD: catches up first and
+    /// tries again while something moves, then fails with
+    /// [`DitError::NotCurrent`] rather than answer from an older state.
+    pub(crate) fn settled<T>(
+        &mut self,
+        read: impl Fn(&Dit) -> Result<T, DitError>,
+        index: impl Fn(&T) -> &IndexSnapshot,
+    ) -> Result<T, DitError> {
+        let mut attempt = 1;
+        loop {
+            self.catch_up()?;
+            let answer = read(self)?;
+            let at = index(&answer);
+            if at.state == IndexState::Current {
+                return Ok(answer);
+            }
+            if attempt == CURRENT_ATTEMPTS {
+                return Err(DitError::not_current(at));
+            }
+            attempt += 1;
+            std::thread::sleep(CURRENT_PAUSE);
+        }
     }
 
     /// Bring both tiers of the index up to HEAD: what issues are now, and how

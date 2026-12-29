@@ -9,7 +9,6 @@
 //! complete, and a reader then acts on what it did not see.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use dit_model::{
     claim_liveness, format_rfc3339, parse_rfc3339, BlockerState, ClaimLiveness, Comment,
@@ -18,7 +17,7 @@ use dit_model::{
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use crate::{Dit, DitError, FollowUp, IndexSnapshot, IndexState, IssueBrief, IssueRelations};
+use crate::{Dit, DitError, FollowUp, IndexSnapshot, IssueBrief, IssueRelations};
 
 mod code;
 mod decisions;
@@ -35,10 +34,6 @@ pub const DEFAULT_BUDGET: usize = 3_000;
 pub const MAX_BUDGET: usize = 20_000;
 /// No rendered answer is longer than this, whatever the workspace holds.
 pub const MAX_CONTEXT_BYTES: usize = 262_144;
-
-/// How often [`Dit::issue_context_current`] tries before it gives up.
-pub const CURRENT_ATTEMPTS: usize = 3;
-const CURRENT_PAUSE: Duration = Duration::from_millis(200);
 
 /// Authored text the answer always carries is cut, so no workspace can make
 /// it unbounded: sentences to the first, names to the second.
@@ -674,19 +669,7 @@ impl Dit {
         &mut self,
         request: &ContextRequest,
     ) -> Result<IssueContext, DitError> {
-        let mut attempt = 1;
-        loop {
-            self.catch_up()?;
-            let context = self.issue_context(request)?;
-            if context.index.state == IndexState::Current {
-                return Ok(context);
-            }
-            if attempt == CURRENT_ATTEMPTS {
-                return Err(DitError::not_current(&context.index));
-            }
-            attempt += 1;
-            std::thread::sleep(CURRENT_PAUSE);
-        }
+        self.settled(|dit| dit.issue_context(request), |page| &page.index)
     }
 
     /// Read every section and spend the budget over them, in the order a
