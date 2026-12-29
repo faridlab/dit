@@ -49,6 +49,7 @@ pub(super) struct Pages<'a> {
 }
 
 impl<'a> Pages<'a> {
+    /// No page read yet; `None` when nothing is committed to read from.
     pub fn at(dit: &'a Dit, revision: Option<&'a str>) -> Pages<'a> {
         Pages {
             dit,
@@ -57,6 +58,7 @@ impl<'a> Pages<'a> {
         }
     }
 
+    /// The page at this path, read on first use.
     pub fn get(&mut self, page: &str) -> &PageRead {
         if !self.read.contains_key(page) {
             let read = if self.read.len() < MAX_PAGES_READ {
@@ -77,6 +79,7 @@ impl<'a> Pages<'a> {
         }
     }
 
+    /// How many pages were asked for past the limit.
     pub fn not_read(&self) -> usize {
         self.read
             .values()
