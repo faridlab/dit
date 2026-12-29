@@ -307,6 +307,11 @@ dit --version && systemctl is-active dit
 To roll back, run the same three lines with the older `version`. If the newer version changed files in a workspace,
 restore the backup as well.
 
+A workspace that says `needs a human` before the upgrade frees itself at the first sync after it, and shows `held`
+instead. Edits somebody had half finished by hand in the stopped files on the server are discarded, so finish or copy
+them first. Saved changes stay. If changes were saved on top of the unfinished merge, the journal names a
+`refs/dit/undone/…` that keeps them: `as_dit git -C /var/lib/dit/workspaces/plan log refs/dit/undone/<id>`.
+
 `sudo dit upgrade 0.20.2` also works: it checks the download and keeps the `musl` or `gnu` build you have. Without a
 version it takes the latest release, and it keeps no old copy. The `dit` user cannot run it, because the binary is
 root's.
@@ -336,7 +341,8 @@ attention** for the file or git's own words; `dit doctor` prints them too. Befor
 | Needs attention, "a reason DIT does not recognise" | git failed with words DIT has no rule for. It asks for a person rather than stay quiet; the next sync that works clears it. | `dit doctor` prints git's own message |
 | Needs attention, "the forge's host key changed" | The forge has another host key, or someone is in between | Find the new fingerprint on the forge's site. Only if it matches: `as_dit ssh-keygen -R <host>`, then add the key as in step 5. |
 | Needs attention, `dirty tree` | A file in the server's clone was changed by hand | `as_dit git -C /var/lib/dit/workspaces/plan status`, then commit the file or put it back |
-| Needs attention, `needs a human` | The same lines were changed here and on the forge | [Finish the merge](#finish-a-merge) |
+| Needs attention, "changes made here wait for a developer" (`held` in `dit doctor`) | People here and on the forge changed the same lines. Saving still works; nothing arrives from the forge until this is merged | A developer [merges the held branch](#merge-what-the-server-held) |
+| "nothing was saved: this workspace stopped halfway through a sync" | The server was stopped in the middle of a sync | Wait a minute. If it stays, `journalctl -u dit`, then `as_dit git -C /var/lib/dit/workspaces/plan rebase --abort` |
 | 502 in the browser | Caddy runs, DIT does not | `journalctl -u dit` |
 | "Address in use" | `--init` and the service at the same time, or another program | Stop one of them |
 | "this server only answers at its public address" | The name in the browser is not the one in `--public-url`, or the proxy changes `Host` | Make them the same |
@@ -345,18 +351,32 @@ attention** for the file or git's own words; `dit doctor` prints them too. Befor
 | No certificate | DNS does not point here, or port 80 or 443 is closed | `journalctl -u caddy` |
 | Two issues have the same `#number` | Two clones made an issue at the same time | Use the `ref`, which never changes. From 0.21.0, `dit renumber --duplicates` in one clone repairs the numbers. |
 
-### Finish a merge
+### Merge what the server held
 
-Until this is done, **nobody can save changes in that workspace**, and it cannot be fixed from another clone: the merge
-is stopped halfway in the server's own. Reading still works, and so do the other workspaces.
+When people here and on the forge change the same lines, the server keeps its own version, and saving goes on. It puts
+its waiting changes on a branch of the forge, `dit-held/…`, and takes in nothing new from the forge until a developer
+has merged that branch into `main`. Admins see this in **Settings → Workspaces**; members and viewers are not told, so
+do it soon.
+
+In your own clone, not on the server:
 
 ```bash
-cd /var/lib/dit/workspaces/plan
-as_dit git status                            # the files "both modified"
-as_dit git diff                              # what each side says
-as_dit nano docs/plan.md                     # keep what is right, delete the <<<<<<< ||||||| ======= >>>>>>> lines
-as_dit git add docs/plan.md
-as_dit env GIT_EDITOR=true git rebase --continue
+dit install-driver && dit doctor            # the merge needs DIT's merge driver
+git fetch origin
+git switch main && git pull --no-rebase origin main
+git merge origin/dit-held/abf65a564742      # the name is in Settings → Workspaces
+# in each file git names: keep what is right, delete the <<<<<<< ||||||| ======= >>>>>>> lines
+git add docs/plan.md && git commit
+git push origin main                        # refused? git pull --no-rebase origin main, push again
 ```
 
-The list says **In sync** again within a minute. If you are not sure, copy the file somewhere else before you edit it.
+The list says **In sync** again within a minute, and the server removes the branch.
+
+- **Merge it.** Do not rebase, squash or cherry-pick it, and do not push the merge with `dit sync`: the server
+  recognises its changes by their commit ids, and those make new ones. If that happened, merge the branch once more,
+  keep `main`'s text (`git checkout --ours docs/plan.md`), commit and push.
+- **Work of your own on that branch is safe.** The server never overwrites it, and does not delete a branch that has
+  commits which are neither in `main` nor its own. It then leaves the branch to you and writes that in the journal.
+- **"could not be sent there"** in the list: look for a branch rule that blocks `dit-held/*`, or a deploy key that can
+  only read. The changes are safe on the server, and it tries again at every sync.
+- CI that runs on every pushed branch runs on `dit-held/*` too.

@@ -785,7 +785,7 @@ Every write operation is wrapped in a *compare-and-swap* loop:
 
 Plus three UX reinforcements:
 
-- **Background fetch**: a sync loop fetches every ~15 seconds while online, and pushes ~2 seconds after the local HEAD moves. So step 1 is almost always a no-op and feels instant. Decided in ADR 0036: the loop runs inside the server (or as `dit sync --watch`), is switched on per machine, never per repository, takes the write lock for the rebase only, and reports a blocked tick (`offline`, `dirty tree`, `needs a human`) as a visible state. The same ADR derives *what arrived* from the commit range a sync brought in, which `dit wait` and browser notifications use to wake an AI session or a person on the other machine — git stays the only transport.
+- **Background fetch**: a sync loop fetches every ~15 seconds while online, and pushes ~2 seconds after the local HEAD moves. So step 1 is almost always a no-op and feels instant. Decided in ADR 0036: the loop runs inside the server (or as `dit sync --watch`), is switched on per machine, never per repository, takes the write lock for the rebase only, and reports a blocked tick (`offline`, `dirty tree`, `needs a human`) as a visible state. The same ADR derives *what arrived* from the commit range a sync brought in, which `dit wait` and browser notifications use to wake an AI session or a person on the other machine — git stays the only transport. On a team server nobody sits at the clone to finish a stopped rebase, so its loop undoes it, keeps its own commits and puts them on a `dit-held/…` branch of the remote for a developer to merge (`held`, ADR 0040).
 - **Write barrier**: the UI refuses to submit if `behind_remote > 0` and there hasn't been a refresh. The button changes to "Refresh first (2 new changes)".
 - **Stale-field warning**: if a field you're editing changed on the remote, a banner appears — *"Budi changed status 2 minutes ago"* — with a diff, not a silent overwrite.
 
@@ -2442,6 +2442,8 @@ pub struct SyncReport {
     pub pushed: usize,
     pub auto_resolved: Vec<FieldResolution>,
     pub needs_human: Vec<ConflictInfo>,   // ← state, not a failure
+    pub held: Option<HeldCommits>,        // set aside on a branch of the remote (ADR 0040)
+    pub notices: Vec<String>,             // what a holding sync did, for the log
 }
 ```
 
@@ -3321,6 +3323,7 @@ Terms used across sections that easily confuse new contributors.
 | **The four conflict layers** | 1) pull-first + CAS · 2) one-write-unit-one-file · 3) the merge driver · 4) presence. | §5.3 |
 | **Trailer** | The line `Closes: #Q2R7VN8` in a commit message. The code↔issue bridge, and the basis of all derived data. | §5.2 |
 | **Lane** | A declared parallel work stream (registry in `workflow.yaml`). An issue without one is *Unlaned* — valid, not an error. | §4.5, ADR 0015 |
+| **Held branch** | `dit-held/<id>` on the remote: commits a team server could not combine with the remote's `main`, waiting for a developer to merge them. | §5.3, ADR 0040 |
 | **Claim** | An actor's authored assertion of exclusive intent (`claimed_by` + `claimed_at`). Advisory, never a lock: staleness only unlocks takeover. | §4.3, ADR 0015 |
 | **Gate** | The status set a blocker must have reached for a dependent to be ready. Default `terminal`; `--until` overrides per call. | §4.5 |
 | **Ready** | Derived, never stored: status in `pick_from` **and** all blockers through the gate. A cancelled blocker is *broken*, never satisfying. | §4.5, ADR 0015 |
