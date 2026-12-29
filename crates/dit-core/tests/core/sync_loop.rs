@@ -289,6 +289,7 @@ fn what_a_held_sync_says_is_for_an_admin() {
         branch: "dit-held/abf65a564742".into(),
         commits: 3,
         paths: vec!["docs/plan.md".into()],
+        against: "e3b0c44298fc".into(),
         push_error: None,
     };
     let sent = SyncState::Held(held.clone()).detail();
@@ -373,7 +374,7 @@ fn the_supervisor_syncs_only_the_workspaces_switched_on() {
     let pushed = Repo::open(&tmp.path().join("mac")).unwrap().head().unwrap();
 
     let stop = Arc::new(AtomicBool::new(false));
-    let supervisor = dit_core::sync_loop::supervise(config, Arc::clone(&stop), false).unwrap();
+    let supervisor = dit_core::sync_loop::supervise(config, Arc::clone(&stop), None).unwrap();
     let on = Repo::open(&tmp.path().join("pc")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
     while on.head().unwrap() != pushed && Instant::now() < deadline {
@@ -390,25 +391,33 @@ fn the_supervisor_syncs_only_the_workspaces_switched_on() {
     );
 }
 
-/// `dit serve` holds; every other server leaves the rebase to the person at
-/// the clone.
+/// `dit serve` holds in the clones under its own folder. Every other server,
+/// and a clone somewhere else in the list, is left to the person at it.
 #[cfg(unix)]
 #[test]
-fn only_a_team_servers_supervisor_holds() {
-    for (team_server, state) in [(true, "held"), (false, "needs a human")] {
+fn only_a_team_server_holds_and_only_under_its_own_folder() {
+    for (served, state) in [
+        (Some("."), "held"),
+        (Some("elsewhere"), "needs a human"),
+        (None, "needs a human"),
+    ] {
         let tmp = tempfile::tempdir().unwrap();
         let (mut mac, mut pc) = two_machines(tmp.path());
         collide(tmp.path(), &mut mac, &mut pc);
         drop(pc);
         let pc_dir = tmp.path().join("pc");
+        let served = served.map(|folder| tmp.path().join(folder));
+        if let Some(folder) = &served {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let holds = state == "held";
         let config = tmp.path().join("config");
         let mut registry = Registry::load(&config).unwrap();
         registry.add(Some("pc"), &pc_dir, false).unwrap();
         registry.set_sync("pc", Some(1)).unwrap();
 
         let stop = Arc::new(AtomicBool::new(false));
-        let supervisor =
-            dit_core::sync_loop::supervise(config, Arc::clone(&stop), team_server).unwrap();
+        let supervisor = dit_core::sync_loop::supervise(config, Arc::clone(&stop), served).unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
         while dit_core::last_sync_of(&pc_dir).is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
@@ -418,7 +427,7 @@ fn only_a_team_servers_supervisor_holds() {
 
         assert_eq!(dit_core::last_sync_of(&pc_dir).unwrap().state, state);
         let stopped = Repo::open(&pc_dir).unwrap().rebase_in_progress();
-        assert_eq!(stopped, !team_server);
+        assert_eq!(stopped, !holds);
     }
 }
 

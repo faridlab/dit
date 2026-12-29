@@ -432,12 +432,16 @@ type Supervised = HashMap<PathBuf, (SyncLoop, Option<String>)>;
 
 /// Run a loop for every workspace in the list at `config_dir` that this
 /// machine syncs, until `stop` is set. The list is reread every few
-/// seconds; a state is logged when it changes. On a team server the loops
-/// are confined (ADR 0037) and hold what collides (ADR 0040).
+/// seconds; a state is logged when it changes.
+///
+/// `team_root` is the folder a team server keeps its workspaces in. Its loops
+/// are confined (ADR 0037), and in the clones under that folder, where nobody
+/// works by hand, they hold what collides (ADR 0040). The list may also name
+/// a person's own clone elsewhere, whose rebases are not the server's.
 pub fn supervise(
     config_dir: PathBuf,
     stop: Arc<AtomicBool>,
-    team_server: bool,
+    team_root: Option<PathBuf>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("dit-sync".into())
@@ -447,7 +451,7 @@ pub fn supervise(
             while !stop.load(Ordering::Relaxed) {
                 if Instant::now() >= next_reload {
                     next_reload = Instant::now() + RELOAD_EVERY;
-                    reload_loops(&config_dir, &mut loops, team_server);
+                    reload_loops(&config_dir, &mut loops, team_root.as_deref());
                 }
                 poll_loops(&mut loops);
                 std::thread::sleep(Duration::from_millis(500));
@@ -457,7 +461,7 @@ pub fn supervise(
 
 /// Bring the set of loops in line with the workspace list: start the ones
 /// switched on, drop the ones switched off, take up changed intervals.
-fn reload_loops(config_dir: &Path, loops: &mut Supervised, team_server: bool) {
+fn reload_loops(config_dir: &Path, loops: &mut Supervised, team_root: Option<&Path>) {
     let registry = match Registry::load(config_dir) {
         Ok(registry) => registry,
         Err(e) => {
@@ -476,16 +480,25 @@ fn reload_loops(config_dir: &Path, loops: &mut Supervised, team_server: bool) {
         loops
             .entry(path.clone())
             .or_insert_with(|| {
-                let sync = SyncLoop::new(&path, every);
-                let sync = if team_server {
-                    sync.confined().holding()
-                } else {
-                    sync
-                };
+                let mut sync = SyncLoop::new(&path, every);
+                if let Some(root) = team_root {
+                    sync = sync.confined();
+                    if is_under(&path, root) {
+                        sync = sync.holding();
+                    }
+                }
                 (sync, None)
             })
             .0
             .set_every(every);
+    }
+}
+
+/// Whether `path` really is inside `root`, with symbolic links followed.
+fn is_under(path: &Path, root: &Path) -> bool {
+    match (path.canonicalize(), root.canonicalize()) {
+        (Ok(path), Ok(root)) => path.starts_with(root),
+        _ => false,
     }
 }
 
