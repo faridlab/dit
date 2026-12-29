@@ -18,7 +18,7 @@ use dit_store::atomic;
 use dit_vcs::{HeldCommits, OnConflict, Repo, SyncOptions, SyncReport, VcsError};
 use tracing::{info, warn};
 
-use crate::{Dit, DitError, Registry, SYNC_HOLDER};
+use crate::{Dit, DitError, Registry, CACHE_DIR, SYNC_HOLDER};
 
 /// How long the local HEAD must stay put after moving before the loop
 /// pushes it: a burst of commits goes out as one push.
@@ -298,6 +298,11 @@ pub(crate) fn sync_once(
     last_held: Option<HeldCommits>,
     started: SystemTime,
 ) -> Result<SyncState, DitError> {
+    // Before anything below reads or writes a file in that folder.
+    match dit.guard_cache() {
+        Err(DitError::Refuse(why)) => return Ok(SyncState::Blocked(why)),
+        checked => checked?,
+    }
     if !dit.repo.has_remote(remote) {
         return Ok(SyncState::NoRemote);
     }
@@ -344,6 +349,7 @@ pub(crate) fn sync_once(
         },
         Err(DitError::Busy { held_by }) => SyncState::Deferred(format!("busy: {held_by}")),
         Err(DitError::Vcs(VcsError::DirtyWorktree(files))) => SyncState::Dirty(files),
+        Err(DitError::Vcs(e @ VcsError::CacheOnRemote { .. })) => SyncState::Blocked(e.to_string()),
         Err(DitError::Vcs(e @ VcsError::Git { .. })) => match e.remote_failure() {
             Some(why) if why.needs_a_person() => {
                 SyncState::Blocked(format!("{}\n{e}", why.explain()))
@@ -468,10 +474,19 @@ impl LastSync {
     }
 }
 
-/// The last sync recorded for the workspace at `root`, if any process on
-/// this machine has synced it.
-pub fn last_sync_of(root: &Path) -> Option<LastSync> {
-    let text = std::fs::read_to_string(root.join(".dit-cache").join(SYNC_STAMP)).ok()?;
+/// The last sync recorded for the workspace at `path`, if any process on
+/// this machine has synced it. Read without opening the workspace, so a cache
+/// folder git tracks is looked for here too, and reported instead.
+pub fn last_sync_of(path: &Path) -> Option<LastSync> {
+    let repo = Repo::open(path).ok()?;
+    if let Some(why) = crate::cache::problem(&repo, CACHE_DIR).ok()? {
+        return Some(LastSync {
+            state: SyncState::Blocked(String::new()).label().to_owned(),
+            detail: why,
+            at: now_secs(),
+        });
+    }
+    let text = std::fs::read_to_string(repo.root().join(CACHE_DIR).join(SYNC_STAMP)).ok()?;
     let stamp = serde_json::from_str::<serde_json::Value>(&text).ok()?;
     Some(LastSync {
         state: stamp["state"].as_str()?.to_owned(),

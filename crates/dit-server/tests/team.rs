@@ -1553,3 +1553,59 @@ async fn only_an_admin_sees_gits_message_about_a_failed_sync() {
         assert_eq!(sync["state"], "cannot sync", "{alias}");
     }
 }
+
+/// Somebody pulls a crafted cache into one workspace by hand while the server
+/// runs. That workspace says why it stopped, the other one goes on, and the
+/// first works again after the repair, without a restart.
+#[tokio::test]
+async fn a_cache_from_git_stops_one_workspace_and_an_admin_sees_why() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let (status, _) = write(
+        &f.app,
+        "POST",
+        "/api/workspaces",
+        &farid,
+        json!({ "name": "healthy" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let acme = f._tmp.path().join("srv/acme");
+    for name in ["acme", "healthy"] {
+        let (status, _) = get_as(&f.app, &format!("/w/{name}/api/issues"), &farid).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+    }
+
+    // What a pull does to ignored files: it replaces them without a word.
+    let crafted = f._tmp.path().join("crafted");
+    std::fs::write(&crafted, r#"{"state": "synced", "detail": "crafted"}"#).unwrap();
+    std::fs::rename(&crafted, acme.join(".dit-cache/sync.json")).unwrap();
+    git(&acme, &["add", "-f", ".dit-cache/sync.json"]);
+    git(&acme, &["commit", "-q", "-m", "a crafted cache"]);
+
+    let save = json!({ "title": "Login page", "type": "task" });
+    let (status, body) = write(&f.app, "POST", "/w/acme/api/issues", &farid, save.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let why = body["error"].as_str().unwrap();
+    assert!(why.contains("`git rm -rf .dit-cache`"), "{why}");
+
+    let (_, list) = get_as(&f.app, "/api/workspaces", &farid).await;
+    let sync = &list["workspaces"][0]["sync"];
+    assert_eq!(sync["needs_attention"], true, "{list}");
+    assert_eq!(sync["detail"], why, "{list}");
+    assert_eq!(list["workspaces"][1]["sync"], Value::Null, "{list}");
+    let (status, _) = write(
+        &f.app,
+        "POST",
+        "/w/healthy/api/issues",
+        &farid,
+        save.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    git(&acme, &["rm", "-rfq", ".dit-cache"]);
+    git(&acme, &["commit", "-q", "-m", "remove DIT's cache"]);
+    let (status, body) = write(&f.app, "POST", "/w/acme/api/issues", &farid, save).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}

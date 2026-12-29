@@ -90,6 +90,7 @@ where
                 ))
             }
         };
+        guard.recover_cache().map_err(ServerError::Dit)?;
         f(&mut guard).map_err(ApiError::from)
     })
     .await
