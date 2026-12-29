@@ -1,7 +1,8 @@
 // Settings on a team server (ADR 0037): who you are signed in as, and — for
 // an admin — the people on the server and the invite links that let more in.
 // An invite's link is shown once, when it is made; afterwards the list says
-// only that it exists, for whom, and until when.
+// only that it exists, for whom, and until when. A password reset link is
+// shown once in the same way.
 
 import { useState } from "react";
 import { AlertTriangle, Copy, GitBranch, KeyRound, Link2, LogOut, Trash2 } from "lucide-react";
@@ -10,10 +11,11 @@ import { Btn, SectionHeading } from "../components/chrome";
 import { SelectField } from "../components/SelectField";
 import { ErrorBox, Loading } from "../components/states";
 import type { WorkspaceSyncDto } from "../lib/schema/WorkspaceSyncDto";
-import { signOut, type MadeInvite, type Me, type TeamRole } from "../lib/api";
+import { signOut, type MadeInvite, type MadeReset, type Me, type TeamRole } from "../lib/api";
 import {
   useCloneWorkspace,
   useCreateInvite,
+  useCreateReset,
   useInvites,
   useServerKey,
   useWorkspaces,
@@ -33,6 +35,31 @@ const ROLE_WORD: Record<TeamRole, string> = { viewer: "Viewer", member: "Member"
 
 function until(seconds: number): string {
   return new Date(seconds * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+async function copyLink(url: string, what: string) {
+  try {
+    await navigator.clipboard.writeText(url);
+    toast.success(`${what} copied`);
+  } catch {
+    toast.error("Could not copy — select the link and copy it by hand");
+  }
+}
+
+/** A link shown only now, to copy and send. */
+function LinkToSend({ id, label, url, what }: { id: string; label: string; url: string; what: string }) {
+  return (
+    <div className="field" data-link={id}>
+      <label htmlFor={id}>{label}</label>
+      <div style={{ display: "flex", gap: 8 }}>
+        <input id={id} readOnly value={url} onFocus={(event) => event.target.select()} className="min-w-0 flex-1" />
+        <Btn onClick={() => void copyLink(url, what)}>
+          <Copy className="i" aria-hidden />
+          Copy
+        </Btn>
+      </div>
+    </div>
+  );
 }
 
 /** You, and the way out. Replaces the alias field: on a team server the
@@ -74,15 +101,8 @@ export function PeopleSection({ me }: { me: Me }) {
   const revoke = useRevokeInvite();
   const [inviteRole, setInviteRole] = useState<TeamRole>("member");
   const [made, setMade] = useState<MadeInvite | null>(null);
-
-  const copy = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
-      toast.success("Invite link copied");
-    } catch {
-      toast.error("Could not copy — select the link and copy it by hand");
-    }
-  };
+  const reset = useCreateReset();
+  const [madeReset, setMadeReset] = useState<MadeReset | null>(null);
 
   return (
     <section className="sset" id="s-team">
@@ -92,17 +112,27 @@ export function PeopleSection({ me }: { me: Me }) {
       {people.error ? <ErrorBox error={people.error} /> : null}
       <ul className="flex flex-col gap-2">
         {(people.data ?? []).map((person) => (
-          <li key={person.alias} className="flex items-center gap-2" data-person={person.alias}>
-            <span className="min-w-0 flex-1 truncate">
+          <li key={person.alias} className="flex flex-wrap items-center gap-2" data-person={person.alias}>
+            <span className="min-w-48 flex-1 truncate">
               <strong>{person.name || person.alias}</strong> <span className="text-faint">{person.alias} · {person.email}</span>
             </span>
-            <SelectField
-              value={person.role}
-              options={ROLES.map((r) => ({ value: r.value, label: ROLE_WORD[r.value] }))}
-              onChange={(role) => setRole.mutate({ alias: person.alias, role: role as TeamRole })}
-              ariaLabel={`Role of ${person.alias}`}
-              disabled={setRole.isPending}
-            />
+            <div className="w-24 shrink-0">
+              <SelectField
+                value={person.role}
+                options={ROLES.map((r) => ({ value: r.value, label: ROLE_WORD[r.value] }))}
+                onChange={(role) => setRole.mutate({ alias: person.alias, role: role as TeamRole })}
+                ariaLabel={`Role of ${person.alias}`}
+                disabled={setRole.isPending}
+              />
+            </div>
+            <Btn
+              aria-label={`Make a password reset link for ${person.alias}`}
+              title="Forgot their password? Make a link to send them"
+              disabled={reset.isPending}
+              onClick={() => reset.mutate(person.alias, { onSuccess: setMadeReset })}
+            >
+              <KeyRound className="i" aria-hidden />
+            </Btn>
             {person.alias === me.alias ? (
               <span className="text-[11px] text-faint">you</span>
             ) : (
@@ -122,6 +152,20 @@ export function PeopleSection({ me }: { me: Me }) {
           </li>
         ))}
       </ul>
+      {madeReset ? (
+        <>
+          <LinkToSend
+            id="resetLink"
+            label={`Password reset for ${madeReset.alias} — shown only now`}
+            url={madeReset.url}
+            what="Reset link"
+          />
+          <p>
+            Send it to them yourself. It works once, for 24 hours, and signs them out everywhere else. Until they use it,
+            their old password still works.
+          </p>
+        </>
+      ) : null}
 
       <SectionHeading className="mt-4">Invite someone</SectionHeading>
       <p>Make a link, send it however you like. It works once, for 7 days.</p>
@@ -142,16 +186,12 @@ export function PeopleSection({ me }: { me: Me }) {
         </Btn>
       </div>
       {made ? (
-        <div className="field" data-invite-link>
-          <label htmlFor="inviteLink">New invite ({ROLE_WORD[made.role].toLowerCase()}) — shown only now</label>
-          <div style={{ display: "flex", gap: 8 }}>
-            <input id="inviteLink" readOnly value={made.url} onFocus={(event) => event.target.select()} className="min-w-0 flex-1" />
-            <Btn onClick={() => void copy(made.url)}>
-              <Copy className="i" aria-hidden />
-              Copy
-            </Btn>
-          </div>
-        </div>
+        <LinkToSend
+          id="inviteLink"
+          label={`New invite (${ROLE_WORD[made.role].toLowerCase()}) — shown only now`}
+          url={made.url}
+          what="Invite link"
+        />
       ) : null}
       {(invites.data ?? []).length > 0 ? (
         <ul className="mt-2 flex flex-col gap-1">

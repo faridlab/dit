@@ -43,7 +43,7 @@ work needs a separate team server, with its own user, folders, port and name.
 | `/usr/local/bin/dit` | The binary the service runs, owned by root. Each clone's merge driver names this path, so keep it fixed. |
 | `/usr/local/lib/dit/dit-<version>` | A copy of each version you installed, for rolling back |
 | `/var/lib/dit/workspaces` | `--root`: the clones |
-| `/var/lib/dit/config` | `XDG_CONFIG_HOME`. DIT keeps `dit/workspaces.yaml` and `dit/team/` (accounts, sessions, invites) in it. |
+| `/var/lib/dit/config` | `XDG_CONFIG_HOME`. DIT keeps `dit/workspaces.yaml` and `dit/team/` (accounts, sessions, invite and password reset links) in it. |
 | `/var/lib/dit/home` | The `dit` user's home: its SSH key, `known_hosts` and SSH settings |
 
 `HOME` must be the home folder the user has in `/etc/passwd`. DIT makes the deploy key under `HOME`, but `ssh` looks for
@@ -207,16 +207,26 @@ When the list still says **In sync** a minute later, remove the old key from the
 | `member` | Also write: issues, docs, comments, claims, the board. The page offers this role first, so change it for a viewer. |
 | `admin` | Also manage people, invites, workspaces and settings, and see the deploy key |
 
-- **Who made a change.** DIT shows the person by alias. In git the commit's author is the person, with the name and email
-  of their account, and the committer is the server (`dit <dit@dit.local>`). The message ends with
+- **Who made a change.** DIT shows the person by alias. From 0.21.0, git's author is the person, with the name and
+  email of their account, and the committer is the server (`dit <dit@dit.local>`); before, the server was both. The message ends with
   `Dit-Author: <alias>`. An account without an email is recorded as `<alias>@dit.local`. To show another server name on
   the forge, set `user.name` and `user.email` with `git config` in that clone.
 - **People type their own name and email**, and DIT does not check that the address is theirs. A forge shows a commit
   under whichever of its accounts has that email, so look at the addresses in **Settings → People** after someone joins.
 - **Sessions** end when a person signs out, when an admin removes them, or after 30 days unused. A restart keeps them. A
   changed role applies at once.
-- **A forgotten password** cannot be reset. Remove the person and invite them again; with the same alias their work stays
-  theirs. The last admin cannot be removed, so keep two admins.
+- **A forgotten password** (from 0.21.0). In **Settings → People**, press the key button beside the person and send them
+  the link yourself. They choose the new password; you never see it. The link works once, for 24 hours, and a new link
+  ends the one before. Using it signs them out everywhere else. Until then the old password still works, so if someone
+  else may know it, remove the person instead and invite them again: with the same alias their work stays theirs.
+- **The last admin forgot theirs.** Nobody on the page can help, so make the link on the server, while DIT runs:
+
+  ```bash
+  as_dit /usr/local/bin/dit serve --public-url https://dit.example.com --reset-password farid
+  ```
+
+  It prints the link and exits. Run it as the `dit` user: as root it looks for the accounts in another folder.
+  Whoever can run commands as that user can do this for anyone, so keep that access small. Two admins avoid the need.
 - **After repeated failed sign-ins** (5 for one alias, 50 from one address) sign-in waits up to 15 minutes.
 
 ## 7. AI sessions and developers
@@ -250,6 +260,7 @@ tar -C / -czf "/root/dit-$(date +%F).tar.gz" \
   --exclude=.dit-cache \
   --exclude=var/lib/dit/config/dit/team/sessions.json \
   --exclude=var/lib/dit/config/dit/team/invites.json \
+  --exclude=var/lib/dit/config/dit/team/resets.json \
   var/lib/dit usr/local/lib/dit etc/systemd/system/dit.service etc/caddy/Caddyfile
 systemctl start dit
 ```
@@ -257,8 +268,8 @@ systemctl start dit
 What is left out, and why:
 
 - `.dit-cache` is the index. DIT builds it again from git.
-- `sessions.json` and `invites.json`: an old copy would bring back sessions that were ended and links that were used.
-  Without them, everyone signs in again and you make new invite links.
+- `sessions.json`, `invites.json` and `resets.json`: an old copy would bring back sessions that were ended and links
+  that were used. Without them, everyone signs in again and you make new links.
 
 **Restore on a clean server.** Stop the old one first, or remove its key from the forge: two servers must not run from
 one backup. Then, as root:
@@ -311,7 +322,8 @@ as_dit dit -W plan doctor
 ```
 
 **Settings → Workspaces** shows each workspace's sync state and what to do about it. Hold the pointer over **Needs
-attention** for the file or git's own words; `dit doctor` prints them too.
+attention** for the file or git's own words; `dit doctor` prints them too. Before 0.21.0 every forge problem showed as
+`offline`.
 
 | You see | It means | Do |
 | --- | --- | --- |

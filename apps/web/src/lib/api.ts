@@ -544,6 +544,14 @@ export interface MadeInvite extends Omit<OpenInvite, "by"> {
   url: string;
 }
 
+export interface MadeReset {
+  /** The link to send, shown this once. */
+  url: string;
+  alias: string;
+  /** Seconds since the epoch. */
+  expires: number;
+}
+
 /** What the server says about who this page is, before anything else loads:
  *  signed in on a team server, a team server wanting a sign-in, or a server
  *  on this machine wanting its token. */
@@ -596,6 +604,16 @@ export function setUp(token: string, input: NewPersonInput): Promise<Me> {
 /** A person arriving by an invite link. */
 export function joinTeam(token: string, input: NewPersonInput): Promise<Me> {
   return send<Me>("/api/auth/join", { method: "POST", body: JSON.stringify({ token, ...input }) });
+}
+
+/** A person who forgot their password, by an admin's reset link. */
+export function resetPassword(token: string, password: string): Promise<Me> {
+  return send<Me>("/api/auth/reset", { method: "POST", body: JSON.stringify({ token, password }) });
+}
+
+/** A link that lets `alias` set a new password (admin). */
+export function createReset(alias: string): Promise<MadeReset> {
+  return send<MadeReset>(`/api/people/${encodeURIComponent(alias)}/reset`, { method: "POST", body: JSON.stringify({}) });
 }
 
 export function listPeople(): Promise<Person[]> {

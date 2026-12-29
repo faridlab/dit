@@ -19,7 +19,7 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use dit_core::team::{Invites, NewAccount, Role, Sessions, Team, SESSION_IDLE_DAYS};
+use dit_core::team::{Invites, NewAccount, Resets, Role, Sessions, Team, SESSION_IDLE_DAYS};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -59,8 +59,8 @@ pub struct TeamGate {
     failures: Mutex<HashMap<String, (u32, Instant)>>,
     /// The first admin's one-time setup token, until it is used or expires.
     setup: Mutex<Option<(String, Instant)>>,
-    /// Held while the accounts or invites file is read, changed and written,
-    /// so two admins clicking at once cannot lose one change.
+    /// Held while the accounts, invites or reset links file is read, changed
+    /// and written, so two admins clicking at once cannot lose one change.
     editing: Mutex<()>,
 }
 
@@ -105,6 +105,24 @@ impl TeamGate {
         Ok(token)
     }
 
+    /// A one-time link that lets `alias` set a new password, by `by`, and when
+    /// it stops working (seconds since the epoch). An admin makes one from
+    /// the page; the server's operator from the terminal, for an admin nobody
+    /// is left to help. The accounts are not touched until it is used.
+    pub fn make_reset_link(
+        &self,
+        alias: &str,
+        by: &str,
+    ) -> Result<(String, i64), dit_core::DitError> {
+        let _editing = self.editing.lock().unwrap_or_else(PoisonError::into_inner);
+        if Team::load(&self.config_dir)?.get(alias).is_none() {
+            return Err(dit_core::DitError::Missing(format!("person `{alias}`")));
+        }
+        let (token, expires) = Resets::load(&self.config_dir)?.create(alias, by, time_now())?;
+        tracing::info!("password reset link for `{alias}` made by `{by}`");
+        Ok((format!("{}/#/reset/{token}", self.origin), expires))
+    }
+
     /// Use up the setup token if `offered` is it and it has not expired.
     fn take_setup_token(&self, offered: &str) -> bool {
         let mut setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
@@ -138,9 +156,13 @@ impl TeamGate {
         if !path.contains("/api/") {
             return next.run(req).await;
         }
-        // Signing in and the first admin's setup are how a person gets a
-        // session; they cannot require one.
-        if path == "/api/auth/login" || path == "/api/auth/setup" || path == "/api/auth/join" {
+        // Signing in, and the links for the first admin, a new person and a
+        // forgotten password, are how a person gets a session; they cannot
+        // require one.
+        if matches!(
+            path.as_str(),
+            "/api/auth/login" | "/api/auth/setup" | "/api/auth/join" | "/api/auth/reset"
+        ) {
             return next.run(req).await;
         }
         let Some(actor) = self.actor(&req) else {
@@ -428,33 +450,31 @@ pub async fn login(
     let alias = body.alias.trim().to_ascii_lowercase();
     let keys = [
         (format!("alias:{alias}"), LOGIN_FAILURES_ALLOWED),
-        (
-            format!("address:{}", client_address(&headers)),
-            ADDRESS_FAILURES_ALLOWED,
-        ),
+        address_key(&headers),
     ];
     if let Some(wait) = gate.held_back(&keys) {
-        let mut res = refuse(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too many attempts — wait a few minutes and try again",
-        );
-        if let Ok(value) = HeaderValue::from_str(&wait.to_string()) {
-            res.headers_mut().insert(header::RETRY_AFTER, value);
-        }
-        return res;
+        return too_many_attempts(wait);
     }
     // Argon2 is deliberately slow; keep it off the async workers.
-    let config = gate.config_dir.clone();
+    let worker = gate.clone();
     let checking = alias.clone();
-    let verified = tokio::task::spawn_blocking(move || {
-        Team::load(&config)
-            .ok()
-            .and_then(|team| team.verify(&checking, &body.password).cloned())
+    let signed_in = tokio::task::spawn_blocking(move || {
+        let team = Team::load(&worker.config_dir).ok()?;
+        let account = team.verify(&checking, &body.password)?;
+        // A password replaced while it was being checked opens nothing: the
+        // reset has already ended the sessions this one would join.
+        let _editing = worker
+            .editing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = Team::load(&worker.config_dir).ok()?;
+        team.same_password(&now, &checking)
+            .then(|| signed_in(&worker, account))
     })
     .await
     .ok()
     .flatten();
-    let Some(account) = verified else {
+    let Some(response) = signed_in else {
         gate.record_failure(&keys);
         tracing::warn!("failed sign-in for `{alias}`");
         // One answer for "no such person" and "wrong password".
@@ -464,7 +484,25 @@ pub async fn login(
         );
     };
     gate.forget_failures(&alias);
-    signed_in(&gate, &account)
+    response
+}
+
+fn address_key(headers: &axum::http::HeaderMap) -> (String, u32) {
+    (
+        format!("address:{}", client_address(headers)),
+        ADDRESS_FAILURES_ALLOWED,
+    )
+}
+
+fn too_many_attempts(wait: u64) -> Response {
+    let mut res = refuse(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too many attempts — wait a few minutes and try again",
+    );
+    if let Ok(value) = HeaderValue::from_str(&wait.to_string()) {
+        res.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    res
 }
 
 #[derive(Deserialize)]
@@ -631,6 +669,96 @@ pub async fn join(gate: Option<Arc<TeamGate>>, body: JoinDto) -> Response {
     }
 }
 
+/// `POST /api/people/{alias}/reset` (admin): a link for a person who forgot
+/// their password, shown this once. The admin never learns the password.
+pub async fn create_reset(gate: Option<Arc<TeamGate>>, by: Actor, alias: String) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    match gate.make_reset_link(&alias, &by.alias) {
+        Ok((url, expires)) => (
+            StatusCode::CREATED,
+            Json(json!({ "url": url, "alias": alias, "expires": expires })),
+        )
+            .into_response(),
+        Err(e) => dit_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ResetDto {
+    token: String,
+    password: String,
+}
+
+// Neither the token nor the password reaches a log.
+impl std::fmt::Debug for ResetDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResetDto").finish_non_exhaustive()
+    }
+}
+
+/// `POST /api/auth/reset`: a person arrives by a reset link and sets a new
+/// password. Every session they had ends, and they are signed in here.
+pub async fn reset_password(
+    gate: Option<Arc<TeamGate>>,
+    headers: axum::http::HeaderMap,
+    body: ResetDto,
+) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    let keys = [address_key(&headers)];
+    if let Some(wait) = gate.held_back(&keys) {
+        return too_many_attempts(wait);
+    }
+    let worker = gate.clone();
+    let reset = tokio::task::spawn_blocking(move || {
+        let _editing = worker
+            .editing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut team = Team::load(&worker.config_dir)?;
+        let mut resets = Resets::load(&worker.config_dir)?;
+        // The link first: a bad one gets one answer, whatever else was sent
+        // and whoever it was for.
+        let account = resets
+            .peek(&body.token, time_now())
+            .and_then(|alias| team.get(alias))
+            .cloned();
+        let Some(account) = account else {
+            return Ok(None);
+        };
+        // Then the password, before the link is used up.
+        dit_core::team::check_password(&body.password)?;
+        // The new password last: a step that fails leaves the old one, with
+        // nobody signed in, never a new one beside sessions that go on.
+        worker.sessions().end_all_for(&account.alias)?;
+        resets.take(&body.token, time_now())?;
+        team.set_password(&account.alias, &body.password)?;
+        worker.forget_failures(&account.alias);
+        tracing::info!("`{}` set a new password from a reset link", account.alias);
+        Ok(Some(signed_in(&worker, &account)))
+    })
+    .await;
+    match reset {
+        Ok(Ok(Some(response))) => response,
+        Ok(Ok(None)) => {
+            gate.record_failure(&keys);
+            refuse(
+                StatusCode::FORBIDDEN,
+                "this reset link is used or expired — ask an admin for a new one",
+            )
+        }
+        Ok(Err(dit_core::DitError::Refuse(why))) => refuse(StatusCode::BAD_REQUEST, &why),
+        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the password was not changed",
+        ),
+    }
+}
+
 fn time_now() -> dit_core::team::Now {
     dit_core::team::now()
 }
@@ -743,7 +871,15 @@ pub async fn set_role(gate: Option<Arc<TeamGate>>, alias: String, body: RoleDto)
         return refuse(StatusCode::BAD_REQUEST, "a role is viewer, member or admin");
     };
     let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
-    match Team::load(&gate.config_dir).and_then(|mut t| t.set_role(&alias, role)) {
+    let changed = Team::load(&gate.config_dir).and_then(|mut t| {
+        t.set_role(&alias, role)?;
+        if role.can_admin() {
+            return Ok(());
+        }
+        // No longer an admin: no key to somebody else's account either.
+        Resets::load(&gate.config_dir)?.end_where(|r| r.by == alias)
+    });
+    match changed {
         Ok(()) => Json(json!({ "alias": alias, "role": role.as_str() })).into_response(),
         Err(e) => dit_error(e),
     }
@@ -756,11 +892,15 @@ pub async fn remove_person(gate: Option<Arc<TeamGate>>, alias: String) -> Respon
         return not_a_team_server();
     };
     let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
-    match Team::load(&gate.config_dir).and_then(|mut t| t.remove(&alias)) {
-        Ok(()) => {
-            let _ = gate.sessions().end_all_for(&alias);
-            StatusCode::NO_CONTENT.into_response()
-        }
+    let removed = Team::load(&gate.config_dir).and_then(|mut t| {
+        t.remove(&alias)?;
+        let _ = gate.sessions().end_all_for(&alias);
+        // Links for them, which must not open the next account with this
+        // alias, and links they made for others.
+        Resets::load(&gate.config_dir)?.end_where(|r| r.alias == alias || r.by == alias)
+    });
+    match removed {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => dit_error(e),
     }
 }

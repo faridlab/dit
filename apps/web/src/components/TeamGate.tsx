@@ -1,25 +1,34 @@
 // The way into a team server (ADR 0037): sign in, make the first admin from
-// the link `dit serve --init` printed, or join from an admin's invite link.
-// The setup and invite tokens arrive in the URL fragment — never sent to the
+// the link `dit serve --init` printed, join from an admin's invite link, or
+// set a new password from an admin's reset link. The tokens arrive in the URL fragment — never sent to the
 // server in a request line, so never in its logs — and are scrubbed from the
 // address bar as soon as they are read.
 
 import { type FormEvent, type ReactNode, useState } from "react";
-import { ApiError, joinTeam, type Me, setUp, signIn } from "../lib/api";
+import { ApiError, joinTeam, type Me, resetPassword, setUp, signIn } from "../lib/api";
 
-type Arrival = { kind: "setup"; token: string } | { kind: "join"; token: string } | { kind: "sign-in" };
+type Arrival = { kind: "setup" | "join" | "reset"; token: string } | { kind: "sign-in" };
 
-/** What the URL asks for: `#/setup/<token>`, `#/join/<token>`, or a sign-in.
+const LINK = /^#\/(setup|join|reset)\/([0-9a-f]{64})\/?$/;
+
+/** Whether the URL is a password reset link. It is honoured even while
+ *  someone is signed in here: an admin who forgot their own password opens
+ *  it in the browser that made it. */
+export function isResetLink(hash: string): boolean {
+  return LINK.exec(hash)?.[1] === "reset";
+}
+
+/** What the URL asks for: a setup, join or reset link, or a sign-in.
  *  Reading it scrubs the token from the address bar and history. */
 export function readArrival(location: Pick<Location, "hash" | "pathname" | "search"> = window.location): Arrival {
-  const match = /^#\/(setup|join)\/([0-9a-f]{64})\/?$/.exec(location.hash);
+  const match = LINK.exec(location.hash);
   if (!match) return { kind: "sign-in" };
   try {
     window.history.replaceState(null, "", location.pathname + location.search);
   } catch {
     // A page that cannot rewrite its history still works; the link was single-use.
   }
-  return match[1] === "setup" ? { kind: "setup", token: match[2] ?? "" } : { kind: "join", token: match[2] ?? "" };
+  return { kind: match[1] as "setup" | "join" | "reset", token: match[2] ?? "" };
 }
 
 /** An alias from a name: `Dina Putri` → `dina-putri`. The person can edit it. */
@@ -125,7 +134,55 @@ function SignIn({ onSignedIn }: { onSignedIn: (me: Me) => void }) {
         {error ? <p className="text-xs text-crit-text">{error}</p> : null}
         <Submit busy={busy}>Sign in</Submit>
       </form>
-      <p className="mt-3 text-[11px] text-faint">New here? Ask an admin for an invite link.</p>
+      <p className="mt-3 text-[11px] text-faint">
+        New here? Ask an admin for an invite link. Forgot your password? An admin can send you a reset link.
+      </p>
+    </Card>
+  );
+}
+
+/** A new password, from an admin's reset link. */
+function NewPassword({ token, onDone }: { token: string; onDone: (me: Me) => void }) {
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (password !== again) {
+      setError("The two passwords are not the same.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      onDone(await resetPassword(token, password));
+    } catch (cause) {
+      setError(message(cause));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card
+      title="Choose a new password"
+      lead="It replaces your old one. You are signed in here afterwards, and signed out everywhere else."
+    >
+      <form onSubmit={(event) => void submit(event)} className="mt-4 flex flex-col gap-3">
+        <Field
+          label="New password"
+          value={password}
+          onChange={setPassword}
+          type="password"
+          autoComplete="new-password"
+          autoFocus
+          hint="At least 10 characters."
+        />
+        <Field label="New password, again" value={again} onChange={setAgain} type="password" autoComplete="new-password" />
+        {error ? <p className="text-xs text-crit-text">{error}</p> : null}
+        <Submit busy={busy}>Set password</Submit>
+      </form>
     </Card>
   );
 }
@@ -221,5 +278,6 @@ export function TeamGate({ onSignedIn }: { onSignedIn: (me: Me) => void }) {
       />
     );
   }
+  if (arrival.kind === "reset") return <NewPassword token={arrival.token} onDone={onSignedIn} />;
   return <SignIn onSignedIn={onSignedIn} />;
 }

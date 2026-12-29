@@ -326,3 +326,66 @@ fn doctor_reports_team_files_with_the_wrong_permissions() {
     assert_eq!(found[0].level, DiagnosticLevel::Error);
     assert!(found[0].message.contains("sessions.json"), "{found:?}");
 }
+
+// -- password reset links ----------------------------------------------------------
+
+use dit_core::team::{Resets, RESET_VALID_HOURS};
+
+#[test]
+fn a_reset_link_is_for_one_person_once_and_runs_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = OffsetDateTime::now_utc();
+    let mut resets = Resets::load(tmp.path()).unwrap();
+    let (first, _) = resets.create("dina", "farid", now).unwrap();
+    let (token, expires) = resets.create("dina", "farid", now).unwrap();
+    assert_eq!(token.len(), 64);
+    assert_eq!(
+        expires,
+        now.unix_timestamp() + RESET_VALID_HOURS * 3600,
+        "the page says until when"
+    );
+
+    // Survives a restart, in a private file that never holds the token.
+    let file = tmp.path().join("team/resets.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains(&token) && !text.contains(&first), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let mut resets = Resets::load(tmp.path()).unwrap();
+    assert_eq!(
+        resets.peek(&first, now),
+        None,
+        "a new link ends the old one"
+    );
+    assert_eq!(resets.peek("nope", now), None);
+    assert_eq!(resets.peek(&token, now), Some("dina"));
+    assert_eq!(resets.peek(&token, now), Some("dina"), "peeking keeps it");
+
+    let late = now + Duration::hours(RESET_VALID_HOURS) + Duration::seconds(1);
+    assert_eq!(resets.peek(&token, late), None, "expired");
+    assert_eq!(resets.take(&token, now).unwrap().as_deref(), Some("dina"));
+    assert_eq!(resets.take(&token, now).unwrap(), None, "single use");
+    let (token, _) = resets.create("dina", "farid", now).unwrap();
+    assert_eq!(resets.take(&token, late).unwrap(), None, "expired");
+}
+
+/// Checking a password takes a moment on purpose. One that was right when
+/// the check began is not when it has been replaced meanwhile.
+#[test]
+fn a_replaced_password_is_noticed_by_whoever_checked_the_old_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let before = team_with_dina(tmp.path());
+    let mut team = Team::load(tmp.path()).unwrap();
+    assert!(before.same_password(&team, "dina"));
+    team.set_password("dina", "a brand new password").unwrap();
+    let after = Team::load(tmp.path()).unwrap();
+    assert!(!before.same_password(&after, "dina"));
+    assert!(before.same_password(&after, "farid"));
+    team.remove("dina").unwrap();
+    assert!(!before.same_password(&team, "dina"));
+    assert!(!before.same_password(&team, "nobody"));
+}

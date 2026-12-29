@@ -21,7 +21,7 @@ import {
 import { Toaster } from "sonner";
 import { AppShell } from "./components/AppShell";
 import { TokenGate } from "./components/TokenGate";
-import { TeamGate } from "./components/TeamGate";
+import { isResetLink, TeamGate } from "./components/TeamGate";
 import { Loading } from "./components/states";
 import { ApiError, probeSession, setTeamServer } from "./lib/api";
 import { captureTokenFromLocation, clearToken, getToken, setToken } from "./lib/auth";
@@ -62,7 +62,7 @@ export function App() {
         return;
       }
       setTeamServer(true);
-      setGate(probe.kind === "signed-in" ? "open" : "sign-in");
+      setGate(probe.kind === "signed-in" && !isResetLink(window.location.hash) ? "open" : "sign-in");
     });
     return () => {
       live = false;

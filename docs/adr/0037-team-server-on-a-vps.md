@@ -297,3 +297,21 @@ removed deploy key only showed `offline`, forever. Now `dit-vcs` says why a fetc
   `offline` and is tried again. A refusal is `cannot sync`, which needs attention.
 - **An unrecognised failure needs attention.** A false alarm costs an admin one look and clears itself at the next sync
   that works, 15 seconds later; a missed one leaves everybody's work on the server, unpushed, with nobody told.
+
+## Addendum, 2026-12-29: a forgotten password
+
+§2 had no way back for a person who forgot their password, except removing and inviting them again, and none at all for
+the last admin, who cannot be removed.
+
+- **An admin makes a reset link** for a person in Settings → People, and sends it themselves, as with an invite. The
+  person chooses the password; the admin never sees it. The link is a random 256-bit token, kept only as its SHA-256 in
+  `<config>/team/resets.json` (0600), carried in the URL fragment, and used once.
+- **24 hours, one per person.** It opens an account that exists, so it lives shorter than an invite, and a new link ends
+  the previous one. Removing a person ends links for them, and removing or demoting an admin ends links they made.
+- **Using it ends every session of that person**, then signs them in. A sign-in with the old password that was being
+  checked at that moment is refused.
+- A bad link gets one answer, whether it was unknown, used, expired or for someone who left, and counts against the
+  address it came from, in the same limit as failed sign-ins.
+- **The last admin** needs someone outside the page: `dit serve --public-url <url> --reset-password <alias>` prints a
+  link and exits. Unlike `--init` it does not serve, because the running server reads the link from the same file, so
+  nobody is interrupted. It gives nothing new to whoever runs it: that user can already write the accounts file.

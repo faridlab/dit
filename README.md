@@ -105,7 +105,7 @@ finish, never a corrupt file.
 | **Code** | `dit code users <file\|symbol>` | Who imports it — in any git repository, no setup ([docs/code-map.md](docs/code-map.md)). |
 |  | `dit code uses \| path \| where \| hubs \| explain` | What it depends on, how two files connect, which files answer a question. |
 | **UI** | `dit ui [--all]` | Serve this workspace — or, with `--all`, every workspace on this machine — to the browser. |
-|  | `dit serve --public-url <url> [--init]` | Run a team server (ADR 0037): one team's workspaces at a public URL behind a TLS proxy, with sign-in, roles, and every change committed in its person's name. `--init` prints the link that makes the first admin. Install, backup and repair: [docs/team-server.md](docs/team-server.md). |
+|  | `dit serve --public-url <url> [--init \| --reset-password <alias>]` | Run a team server (ADR 0037): one team's workspaces at a public URL behind a TLS proxy, with sign-in, roles, and every change committed in its person's name. `--init` prints the link that makes the first admin; `--reset-password` prints one for an admin nobody can help. Install, backup and repair: [docs/team-server.md](docs/team-server.md). |
 | **AI agents** | `dit ai init`, `dit ai spec [topic]` | Write the agent guide into a workspace, or point a code repository's agents at one (`dit -W <name> ai init`); print the guide, or one topic of it. |
 | **Install** | `dit upgrade [--check]` | Update a binary installed by the script; a Homebrew install updates with `brew upgrade --cask dit`. |
 

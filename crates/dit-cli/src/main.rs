@@ -90,7 +90,11 @@ fn run(cli: Cli) -> Result<ExitCode, DitError> {
             root,
             port,
             init,
-        } => workspace::serve(&public_url, &root, port, init),
+            reset_password,
+        } => match reset_password {
+            Some(alias) => workspace::reset_password(&public_url, &alias),
+            None => workspace::serve(&public_url, &root, port, init),
+        },
         Command::InstallDriver => maintenance::install_driver(),
         Command::Upgrade { version, check } => maintenance::upgrade(version, check),
         Command::Templates { cmd } => issues::templates(cmd),

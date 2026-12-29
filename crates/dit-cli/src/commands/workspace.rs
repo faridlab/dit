@@ -190,6 +190,20 @@ fn with_background_sync(
     served
 }
 
+/// `dit serve --reset-password <alias>` (ADR 0037): the link an admin makes
+/// on the page, for when no admin can sign in. The running server reads the
+/// same file, so it needs no restart.
+pub(crate) fn reset_password(public_url: &str, alias: &str) -> Result<ExitCode, DitError> {
+    let config = dit_core::config_dir().ok_or_else(|| {
+        DitError::Refuse("there is no home folder to keep the server's people in".into())
+    })?;
+    let gate = dit_server::TeamGate::open(public_url, &config).map_err(DitError::Refuse)?;
+    // Not an alias anybody can have.
+    let (url, _) = gate.make_reset_link(alias, "(the server)")?;
+    println!("`{alias}` sets a new password here, once, within a day: {url}");
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `dit serve` (ADR 0037): every workspace under `root`, for the people in
 /// this machine's team accounts, at `public_url` behind a reverse proxy.
 pub(crate) fn serve(

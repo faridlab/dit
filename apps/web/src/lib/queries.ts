@@ -809,6 +809,13 @@ export function useCreateInvite() {
   });
 }
 
+export function useCreateReset() {
+  return useMutation({
+    mutationFn: (alias: string) => api.createReset(alias),
+    onError: onTeamError,
+  });
+}
+
 export function useRevokeInvite() {
   const client = useQueryClient();
   return useMutation({

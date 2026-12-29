@@ -1265,3 +1265,164 @@ async fn a_sync_only_a_person_can_fix_needs_attention_and_a_network_blip_does_no
         assert_eq!(sync["needs_attention"], attention, "{list}");
     }
 }
+
+// -- a forgotten password ----------------------------------------------------------
+
+/// An admin's reset link for `alias`: its token.
+async fn reset_link(f: &Fixture, admin: &str, alias: &str) -> String {
+    let (status, made) = write(
+        &f.app,
+        "POST",
+        &format!("/api/people/{alias}/reset"),
+        admin,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["alias"], alias);
+    assert!(made["expires"].as_i64().is_some(), "{made}");
+    let url = made["url"].as_str().unwrap();
+    url.strip_prefix(&format!("{PUBLIC}/#/reset/"))
+        .unwrap_or_else(|| panic!("{url}"))
+        .to_owned()
+}
+
+async fn use_reset(
+    app: &axum::Router,
+    token: &str,
+    password: &str,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    call(
+        app,
+        "POST",
+        "/api/auth/reset",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(json!({ "token": token, "password": password })),
+            ..Call::default()
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_reset_link_sets_a_new_password_once_and_ends_the_old_sessions() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let phone = sign_in(&f.app, "dina", "dina's own password").await;
+    let laptop = sign_in(&f.app, "dina", "dina's own password").await;
+    // Dina guessed until sign-in held her back; the link gets her in anyway.
+    for _ in 0..dit_server::LOGIN_FAILURES_ALLOWED {
+        call(
+            &f.app,
+            "POST",
+            "/api/auth/login",
+            Call {
+                origin: Some(PUBLIC),
+                body: Some(json!({ "alias": "dina", "password": "was it this one" })),
+                ..Call::default()
+            },
+        )
+        .await;
+    }
+
+    let token = reset_link(&f, &farid, "dina").await;
+    // Making the link changes nothing yet.
+    let (status, _) = get_as(&f.app, "/api/auth/me", &phone).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A password that is too short does not burn the link.
+    let (status, _, body) = use_reset(&f.app, &token, "short").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, headers, me) = use_reset(&f.app, &token, "dina's second password").await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert_eq!(me["alias"], "dina");
+    assert_eq!(me["role"], "member");
+    assert!(headers.get("set-cookie").is_some(), "she is signed in");
+    for old in [&phone, &laptop] {
+        let (status, _) = get_as(&f.app, "/api/auth/me", old).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "an old session survived");
+    }
+    let (status, _) = get_as(&f.app, "/api/auth/me", &farid).await;
+    assert_eq!(status, StatusCode::OK, "nobody else is signed out");
+    sign_in(&f.app, "dina", "dina's second password").await;
+
+    let (status, _, _) = use_reset(&f.app, &token, "a third password here").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the link works once");
+}
+
+#[tokio::test]
+async fn a_bad_reset_link_says_nothing_and_too_many_are_held_back() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let replaced = reset_link(&f, &farid, "vera").await;
+    let removed = reset_link(&f, &farid, "vera").await;
+    let (status, _) = write(&f.app, "DELETE", "/api/people/vera", &farid, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // Someone new under the same alias is not who the link was for.
+    add_person(&f, "vera", "Vera Two", "vera2@example.com", Role::Admin);
+
+    let unknown = "0".repeat(64);
+    let (status, _, nothing) = use_reset(&f.app, &unknown, "a good new password").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for token in [&replaced, &removed, &unknown] {
+        // A bad link answers before the password is looked at.
+        for password in ["a good new password", "short"] {
+            let (status, headers, body) = use_reset(&f.app, token, password).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body, nothing);
+            assert!(headers.get("set-cookie").is_none());
+        }
+    }
+
+    // Guessing is counted against the address it comes from.
+    let mut last = StatusCode::FORBIDDEN;
+    for _ in 0..60 {
+        last = use_reset(&f.app, &unknown, "a good new password").await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn only_an_admin_makes_a_reset_link_and_losing_the_role_ends_it() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    let vera = sign_in(&f.app, "vera", "vera only looks around").await;
+    for id in [&dina, &vera] {
+        let (status, body) = write(&f.app, "POST", "/api/people/farid/reset", id, json!({})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    let (status, _, _) = call(
+        &f.app,
+        "POST",
+        "/api/people/dina/reset",
+        Call {
+            cookie: Some(&farid),
+            origin: Some("https://evil.example"),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = write(&f.app, "POST", "/api/people/ghost/reset", &farid, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // An admin on the way out keeps no key to somebody else's account.
+    add_person(&f, "gone", "Gone Admin", "gone@example.com", Role::Admin);
+    let gone = sign_in(&f.app, "gone", "a password for them").await;
+    let kept = reset_link(&f, &gone, "farid").await;
+    let (status, _) = write(
+        &f.app,
+        "PATCH",
+        "/api/people/gone",
+        &farid,
+        json!({ "role": "member" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = use_reset(&f.app, &kept, "taking over farid").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    sign_in(&f.app, "farid", "correct horse battery").await;
+}

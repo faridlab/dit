@@ -182,6 +182,8 @@ pub fn hub_app(hub: Arc<Hub>) -> Router {
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/setup", post(auth_setup))
         .route("/api/auth/join", post(auth_join))
+        .route("/api/auth/reset", post(auth_reset))
+        .route("/api/people/{alias}/reset", post(people_reset))
         .route("/api/invites", get(invites_list).post(invites_create))
         .route("/api/invites/{id}", delete(invites_revoke))
         .route("/api/people", get(people_list))
@@ -232,6 +234,22 @@ async fn auth_join(
     Json(body): Json<crate::team::JoinDto>,
 ) -> Response {
     crate::team::join(hub.options.team.clone(), body).await
+}
+
+async fn auth_reset(
+    State(hub): State<Arc<Hub>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<crate::team::ResetDto>,
+) -> Response {
+    crate::team::reset_password(hub.options.team.clone(), headers, body).await
+}
+
+async fn people_reset(
+    State(hub): State<Arc<Hub>>,
+    axum::Extension(by): axum::Extension<crate::team::Actor>,
+    Path(alias): Path<String>,
+) -> Response {
+    crate::team::create_reset(hub.options.team.clone(), by, alias).await
 }
 
 async fn invites_list(State(hub): State<Arc<Hub>>) -> Response {
