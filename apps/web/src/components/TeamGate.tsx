@@ -7,16 +7,9 @@
 import { type FormEvent, type ReactNode, useState } from "react";
 import { ApiError, joinTeam, type Me, resetPassword, setUp, signIn } from "../lib/api";
 
-type Arrival = { kind: "setup" | "join" | "reset"; token: string } | { kind: "sign-in" };
+export type Arrival = { kind: "setup" | "join" | "reset"; token: string } | { kind: "sign-in" };
 
 const LINK = /^#\/(setup|join|reset)\/([0-9a-f]{64})\/?$/;
-
-/** Whether the URL is a password reset link. It is honoured even while
- *  someone is signed in here: an admin who forgot their own password opens
- *  it in the browser that made it. */
-export function isResetLink(hash: string): boolean {
-  return LINK.exec(hash)?.[1] === "reset";
-}
 
 /** What the URL asks for: a setup, join or reset link, or a sign-in.
  *  Reading it scrubs the token from the address bar and history. */
@@ -108,6 +101,18 @@ function Submit({ busy, children }: { busy: boolean; children: ReactNode }) {
   );
 }
 
+/** The way out for somebody who is signed in and opened a link by mistake. */
+function Back({ onBack }: { onBack: () => void }) {
+  return (
+    <p className="mt-3 text-[11px] text-faint">
+      You are already signed in.{" "}
+      <button type="button" onClick={onBack} className="text-accent underline">
+        Back to DIT
+      </button>
+    </p>
+  );
+}
+
 function SignIn({ onSignedIn }: { onSignedIn: (me: Me) => void }) {
   const [alias, setAlias] = useState("");
   const [password, setPassword] = useState("");
@@ -142,7 +147,15 @@ function SignIn({ onSignedIn }: { onSignedIn: (me: Me) => void }) {
 }
 
 /** A new password, from an admin's reset link. */
-function NewPassword({ token, onDone }: { token: string; onDone: (me: Me) => void }) {
+function NewPassword({
+  token,
+  onDone,
+  onBack,
+}: {
+  token: string;
+  onDone: (me: Me) => void;
+  onBack?: () => void;
+}) {
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -183,6 +196,7 @@ function NewPassword({ token, onDone }: { token: string; onDone: (me: Me) => voi
         {error ? <p className="text-xs text-crit-text">{error}</p> : null}
         <Submit busy={busy}>Set password</Submit>
       </form>
+      {onBack ? <Back onBack={onBack} /> : null}
     </Card>
   );
 }
@@ -193,11 +207,13 @@ function NewPerson({
   lead,
   action,
   onDone,
+  onBack,
 }: {
   title: string;
   lead: string;
   action: (input: { alias: string; name: string; email: string; password: string }) => Promise<Me>;
   onDone: (me: Me) => void;
+  onBack?: () => void;
 }) {
   const [name, setName] = useState("");
   const [alias, setAlias] = useState("");
@@ -252,12 +268,22 @@ function NewPerson({
         {error ? <p className="text-xs text-crit-text">{error}</p> : null}
         <Submit busy={busy}>Continue</Submit>
       </form>
+      {onBack ? <Back onBack={onBack} /> : null}
     </Card>
   );
 }
 
-export function TeamGate({ onSignedIn }: { onSignedIn: (me: Me) => void }) {
-  const [arrival] = useState(() => readArrival());
+/** The form `arrival` asks for. `onBack` is there when somebody is already
+ *  signed in and can leave the link unused. */
+export function TeamGate({
+  arrival,
+  onSignedIn,
+  onBack,
+}: {
+  arrival: Arrival;
+  onSignedIn: (me: Me) => void;
+  onBack?: () => void;
+}) {
   if (arrival.kind === "setup") {
     return (
       <NewPerson
@@ -275,9 +301,10 @@ export function TeamGate({ onSignedIn }: { onSignedIn: (me: Me) => void }) {
         lead="You were invited. Choose how your name appears and a password, and you are in."
         action={(input) => joinTeam(arrival.token, input)}
         onDone={onSignedIn}
+        onBack={onBack}
       />
     );
   }
-  if (arrival.kind === "reset") return <NewPassword token={arrival.token} onDone={onSignedIn} />;
+  if (arrival.kind === "reset") return <NewPassword token={arrival.token} onDone={onSignedIn} onBack={onBack} />;
   return <SignIn onSignedIn={onSignedIn} />;
 }

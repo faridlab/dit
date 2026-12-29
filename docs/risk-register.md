@@ -11,3 +11,4 @@ lines first, then removes the ones it has cleared.
 | 2026-12-29 | Sign-in refuses a password that was replaced while it was being checked | `dit-core/tests/team.rs`: `a_replaced_password_is_noticed_by_whoever_checked_the_old_one` |
 | 2026-12-29 | `dit serve --reset-password <alias>`: the server's operator makes a link for a locked-out admin | `dit-cli/tests/cli.rs`: `serve_reset_password_prints_a_link_the_running_server_accepts_and_exits` |
 | 2026-12-29 | On a team server only an admin gets git's own message about a failed sync | `dit-server/tests/team.rs`: `only_an_admin_sees_gits_message_about_a_failed_sync` |
+| 2026-12-29 | An invite or reset link opened in an open tab shows its form and leaves the address bar | `apps/web/src/App.test.tsx` |
