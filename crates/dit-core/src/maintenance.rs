@@ -10,8 +10,8 @@ use dit_store::Store;
 use dit_vcs::Repo;
 
 use crate::{
-    agent, diagnostics, ensure_identity, issue_owning, rel_to_root, Diagnostic, Dit, DitError,
-    AGENT_DOC_PATH, MORSE_LOCAL_PATH,
+    agent, diagnostics, ensure_identity, issue_owning, refuse_midway, refuse_old_files,
+    rel_to_root, Diagnostic, Dit, DitError, AGENT_DOC_PATH, MORSE_LOCAL_PATH,
 };
 
 /// Which parts of the index to rebuild. The state half is cheap (read every
@@ -221,6 +221,7 @@ impl Dit {
         driver: &Path,
         layout: DataLayout,
     ) -> Result<Dit, DitError> {
+        crate::cache::refuse_before_init(path)?;
         // The guards run before `Repo::init` so a refusal leaves the
         // directory exactly as it was — not even a .git/ behind.
         let re_init = path.join(".dit").join("config.yaml").exists();
@@ -249,6 +250,36 @@ impl Dit {
             }
         }
         let repo = Repo::init(path)?;
+        refuse_midway(&repo)?;
+        let attrs_rel = match layout {
+            DataLayout::Root => ".gitattributes",
+            DataLayout::DotDir => ".dit/.gitattributes",
+        };
+        // The evidence-first issue templates: summary grounded in code
+        // pointers, plan, rejected alternative, assertable criteria, tests,
+        // scope fence.
+        let templates = [
+            (".dit/templates/default.md", TEMPLATE_DEFAULT),
+            (".dit/templates/bug.md", TEMPLATE_BUG),
+            (".dit/templates/story.md", TEMPLATE_STORY),
+            (".dit/templates/spike.md", TEMPLATE_SPIKE),
+            (".dit/templates/question.md", TEMPLATE_QUESTION),
+        ];
+        let mut own: Vec<String> = [".gitignore", ".dit/config.yaml", attrs_rel]
+            .into_iter()
+            .chain(templates.iter().map(|(file, _)| *file))
+            .map(str::to_owned)
+            .collect();
+        refuse_old_files(&repo, &own)?;
+        // What an earlier init wrote and could not commit is committed now;
+        // a file that is committed already and not written here is left out.
+        let committed: Vec<String> = repo
+            .ls_tree(".")
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(file, _)| file)
+            .collect();
+        own.retain(|file| !(committed.contains(file) && path.join(file).exists()));
         ensure_identity(&repo)?;
         // Scaffolding files land through the atomic writer like everything
         // else: a half-written .gitignore is how the cache ends up committed.
@@ -288,6 +319,7 @@ impl Dit {
             }
             if changed {
                 dit_store::atomic::write(&ignore, &text)?;
+                own.push(".gitignore".to_owned());
             }
         } else {
             let text = wanted
@@ -298,11 +330,11 @@ impl Dit {
             dit_store::atomic::write(&ignore, &text)?;
         }
         let readme = path.join("README.md");
-        let wrote_readme = !readme.exists();
-        if wrote_readme {
+        if !readme.exists() {
             // Only for repos that would otherwise look empty — a project
             // that wrote its own README keeps it.
             dit_store::atomic::write(&readme, INIT_README)?;
+            own.push("README.md".to_owned());
         }
         // The config states where data goes (ADR 0005) — it is also what
         // `Layout::detect` resolves on every later open.
@@ -315,26 +347,13 @@ impl Dit {
             dit_store::atomic::write(&config_path, &dit_parse::write_config(&config))?;
         }
         // Merge-driver routing at the mode-correct place (ADR 0005).
-        let attrs_path = match layout {
-            DataLayout::Root => path.join(".gitattributes"),
-            DataLayout::DotDir => dit_dir.join(".gitattributes"),
-        };
+        let attrs_path = path.join(attrs_rel);
         if !attrs_path.exists() {
             dit_store::atomic::write(&attrs_path, GIT_ATTRIBUTES)?;
         }
-        // Issue templates (the evidence-first shape: summary grounded in
-        // code pointers, plan, rejected alternative, assertable criteria,
-        // tests, scope fence): seeded once; hand edits survive every later
-        // init.
-        let templates = [
-            ("default", TEMPLATE_DEFAULT),
-            ("bug", TEMPLATE_BUG),
-            ("story", TEMPLATE_STORY),
-            ("spike", TEMPLATE_SPIKE),
-            ("question", TEMPLATE_QUESTION),
-        ];
-        for (name, text) in templates {
-            let file = dit_dir.join("templates").join(format!("{name}.md"));
+        // Templates are seeded once; hand edits survive every later init.
+        for (file, text) in templates {
+            let file = path.join(file);
             if !file.exists() {
                 dit_store::atomic::write(&file, text)?;
             }
@@ -347,20 +366,9 @@ impl Dit {
                 std::fs::create_dir_all(&dir)?;
             }
         }
-        repo.add(".gitignore")?;
-        if wrote_readme {
-            repo.add("README.md")?;
-        }
-        // `.dit` carries config, templates, and — in dotdir — the roots and
-        // the attributes file. In root layout the attributes file is staged
-        // on its own; the empty content roots have nothing to stage.
-        repo.add(".dit")?;
-        if layout == DataLayout::Root && attrs_path.exists() {
-            repo.add(".gitattributes")?;
-        }
-        // In an already-initialized workspace nothing changed, and commit
-        // treats "nothing to commit" as a skip, not a failure.
-        repo.commit("dit init")?;
+        // The empty content roots have nothing to commit. In an initialized
+        // workspace nothing changed, and that is a skip, not a failure.
+        repo.commit_paths(repo.head().ok().as_deref(), &own, "dit init", None)?;
         repo.configure_merge_driver(&driver_command(driver))?;
         Dit::open(path)
     }
@@ -464,8 +472,32 @@ impl Dit {
         if !self.repo.is_clean().unwrap_or(false) {
             out.push(Diagnostic::warn(
                 "dirty",
-                "uncommitted changes — the index reflects HEAD, not the working tree",
+                "uncommitted changes — the index reflects HEAD, not the working tree, and sync \
+                 waits when something new arrives. `git status` lists them: edits by hand, or a \
+                 save that was stopped halfway. Commit them with git, or put them back with \
+                 `git restore --staged --worktree -- <file>`",
             ));
+        }
+        // The branch moved and these files did not: a commit from another
+        // worktree, a push into this clone, a git killed halfway.
+        if let Ok(old) = self.repo.older_than_head(None) {
+            if !old.is_empty() {
+                let names: Vec<&str> = old.iter().take(10).map(|f| f.path.as_str()).collect();
+                let more = match old.len() - names.len() {
+                    0 => String::new(),
+                    n => format!(" and {n} more"),
+                };
+                out.push(Diagnostic::warn(
+                    "old-files",
+                    format!(
+                        "{}{more}: older here than in the last commit — DIT does not save over \
+                         them. Commit a file with git to keep it as it is here, or take the \
+                         committed version with `git restore --source=HEAD --staged --worktree \
+                         -- <file>`, which drops edits made by hand",
+                        names.join(", ")
+                    ),
+                ));
+            }
         }
         // Duplicate numbers are an ambiguity in the human handle (ADR 0007):
         // repairable by a field edit, but only once somebody can see it.
@@ -537,7 +569,10 @@ impl Dit {
                     .any(|l| l.trim().trim_end_matches('/') == ".dit-cache")
             })
             .unwrap_or(false);
-        if ignored {
+        if let Err(e) = self.refuse_tracked_cache() {
+            // An ignore rule does nothing for what git already tracks.
+            out.push(Diagnostic::error("cache-ignored", e.to_string()));
+        } else if ignored {
             out.push(Diagnostic::ok("cache-ignored", ".dit-cache is gitignored"));
         } else {
             out.push(Diagnostic::warn(
@@ -633,6 +668,7 @@ impl Dit {
         mode: ReindexMode,
         only_if_behind: bool,
     ) -> Result<IndexReport, DitError> {
+        self.guard_cache()?;
         self.reload_schema();
         let Ok(head) = self.repo.head() else {
             // No commits yet: an empty index is the truthful state.
@@ -889,6 +925,11 @@ impl Dit {
     /// a commit made outside DIT — an agent's `git commit`, a `git pull` —
     /// never needs a `dit reindex`. Cheap when current: two watermark reads.
     pub fn catch_up(&mut self) -> Result<bool, DitError> {
+        // Nearly every command finds both tiers current: one look at HEAD.
+        let head = self.repo.head().ok();
+        if self.index.watermark("state")? == head && self.index.watermark("events")? == head {
+            return Ok(false);
+        }
         let state = self.refresh_state()?;
         let history = self.refresh_history()?;
         Ok(state || history)
@@ -954,24 +995,8 @@ impl Dit {
         if self.config.numbering == numbering {
             return Ok(());
         }
-        let lock = self.lock_for_writing("set-numbering")?;
-        let result = (|| {
-            let mut config = self.config.clone();
-            config.numbering = numbering;
-            dit_store::atomic::write(
-                &self.store.layout().config_yaml(),
-                &dit_parse::write_config(&config),
-            )?;
-            self.repo.add(".dit")?;
-            self.commit_as(
-                author,
-                &format!("dit set numbering: {}", numbering.as_str()),
-            )?;
-            self.config = config;
-            Ok(())
-        })();
-        drop(lock);
-        result
+        let message = format!("dit set numbering: {}", numbering.as_str());
+        self.write_config_commit(&message, author, |config| config.numbering = numbering)
     }
 
     /// Backfill numbers onto unnumbered issues (ADR 0009): append-only —
@@ -1039,15 +1064,15 @@ impl Dit {
                 to.as_str()
             )));
         }
+        let _lock = self.lock_for_writing("migrate-layout")?;
+        // Looked at under the lock: this is the one write that commits all of
+        // git's index, so nothing else may be in it.
         if !self.repo.is_clean().unwrap_or(false) {
             return Err(DitError::Refuse(
                 "the working tree is not clean — commit or stash before migrating".into(),
             ));
         }
-        let lock = self.lock_for_writing("migrate-layout")?;
-        let result = self.migrate_layout_locked(from, to, author);
-        drop(lock);
-        result
+        self.migrate_layout_locked(from, to, author)
     }
 
     fn migrate_layout_locked(
@@ -1158,10 +1183,11 @@ impl Dit {
         if to == DataLayout::Root && attrs_needs_staging {
             self.repo.add(".gitattributes")?;
         }
-        self.commit_as(
+        let (message, by) = self.attributed(
             author,
             &format!("dit migrate layout: {} -> {}", from.as_str(), to.as_str()),
-        )?;
+        );
+        self.repo.commit_by(&message, by.as_ref())?;
 
         // 6. The store re-opens on the new layout, and the index rebuilds
         //    from the moved tree.

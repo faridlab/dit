@@ -24,6 +24,7 @@ mod ai_context;
 mod arrivals;
 mod attachments;
 mod board;
+mod cache;
 mod code_map;
 mod coordination;
 mod docs;
@@ -35,6 +36,7 @@ mod numbers;
 mod page;
 mod relations;
 mod releases;
+mod saves;
 mod sync_loop;
 mod workspace;
 

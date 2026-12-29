@@ -422,8 +422,12 @@ async fn list_workspaces(
     State(hub): State<Arc<Hub>>,
     actor: Option<axum::Extension<crate::team::Actor>>,
 ) -> Result<Json<WorkspacesDto>, HubError> {
-    let registry = hub.registry()?;
-    let mut list = list_dto(&hub, &registry);
+    // Reading how the last syncs went asks git about each workspace first.
+    let hub2 = hub.clone();
+    let mut list =
+        tokio::task::spawn_blocking(move || Ok::<_, HubError>(list_dto(&hub2, &hub2.registry()?)))
+            .await
+            .map_err(|_| HubError::Internal("the workspace list task failed".into()))??;
     // git's own message names the forge, the repository and files on the
     // server: on a team server, an admin's to read.
     if hub.options.team.is_some() && !actor.is_some_and(|a| a.role.can_admin()) {

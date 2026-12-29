@@ -17,6 +17,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | The DQL query language | `crates/dit-query/src/` (lexer → parser → `compile.rs`) | `apps/web/src/lib/dql.ts` for the browser's helpers |
 | How a write reaches disk (`Transaction`) | `crates/dit-store/src/store.rs` | `dit-store/src/atomic.rs` (the only place that writes files), `dit-core/src/lib.rs` (`commit_and_absorb`) |
 | Anything that runs git | `crates/dit-vcs/src/git.rs` | Nothing outside `dit-vcs` may run git (I3) |
+| What a save commits, and when a file is too old to save over | `crates/dit-vcs/src/save.rs` | `dit-core/src/lib.rs` (`Transaction::commit`, `write_and_commit`), `dit-core/tests/core/saves.rs` |
 | The merge driver | `crates/dit-vcs/src/merge_driver.rs` | The I6 test in `tests/invariants.rs` — read it first |
 | Sync (fetch, rebase, push) | `crates/dit-vcs/src/sync.rs` | `dit-core/src/coordination.rs` (`Dit::sync`) |
 | History (`field_events`) | `crates/dit-vcs/src/history.rs` | `dit-index/src/events.rs` (the table, ordered by `seq` — I9) |
@@ -29,6 +30,7 @@ them by bounded context. Update this map in the same pull request that moves a f
 | The board, flows, readiness, lanes, claims | `crates/dit-core/src/board.rs`, `flow.rs`, `coordination.rs` | `dit-model/src/readiness.rs`, `flowshape.rs` |
 | Doc pages, document templates, attachments | `crates/dit-core/src/docs.rs`, `doc_templates.rs`, `attachment.rs` | `dit-model/src/doc.rs` (`DocPath`), `dit-core/templates/docs/` |
 | The workspaces on a machine | `crates/dit-core/src/registry.rs` | `dit-server/src/hub.rs` (one server, many workspaces) |
+| When DIT refuses its own cache folder (DESIGN.md §17.4) | `crates/dit-core/src/cache.rs` | `dit-vcs/src/git.rs` (`tracked_at`), `dit-vcs/src/sync.rs` (before the rebase), `dit-core/tests/core/cache.rs` |
 | `dit doctor` | `crates/dit-core/src/maintenance.rs` (`Dit::doctor`) | `dit-core/src/diagnostics.rs` |
 | The context page (`dit ai page`, ADR 0039) | `crates/dit-core/src/page/` — `mod.rs` (the projection and its budget), `render.rs` (text and JSON), `brief.rs` (the AI context), `decisions.rs`, `code.rs` | `dit-core/src/followup.rs` (the commands it names), `dit-core/tests/core/page.rs`, `dit-cli/src/commands/ai.rs` |
 | An issue's AI context (ADR 0041) | `crates/dit-model/src/ai_context.rs` (its rules), `crates/dit-parse/src/ai_context.rs` (reading and writing the block and its text form) | `dit-core/src/ai_context.rs`, `dit-core/src/page/brief.rs`, `dit-cli/src/commands/issue_context.rs`, the I5 and I7 tests |

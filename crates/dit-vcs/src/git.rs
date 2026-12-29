@@ -49,6 +49,30 @@ pub enum VcsError {
     /// process holds the workspace. Carries the holder's name.
     #[error("another DIT process is writing to this workspace: {0}")]
     Busy(String),
+    /// The branch moved between reading the files and committing them.
+    #[error("another commit was made here at the same moment")]
+    BranchMoved,
+    /// The same, found too late: something is committed on top already.
+    #[error(
+        "your change is committed as {0}, but another commit was made here at the same moment and \
+         this one undoes a part of it. DIT cannot take it back, because a later commit is on top: \
+         look at `git show {0}` and put back what is missing"
+    )]
+    Overtaken(String),
+    /// The branch to take in has DIT's own cache folder committed. Taking it
+    /// would put files, or a link out of the workspace, where DIT keeps its
+    /// index and its locks.
+    #[error(
+        "`{branch}` on `{remote}` has DIT's own folder `{name}` committed, so nothing was taken \
+         from it. That folder is made anew on every machine and does not belong in git. In a \
+         clone of the repository, run `git pull`, then `git rm -rf {name}`, commit and push; \
+         after that this workspace syncs again."
+    )]
+    CacheOnRemote {
+        remote: String,
+        branch: String,
+        name: String,
+    },
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -103,6 +127,14 @@ impl CommitAuthor {
             },
         }
     }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn email(&self) -> &str {
+        &self.email
+    }
 }
 
 /// Git trims these from both ends of a name; a name made only of them is
@@ -110,6 +142,17 @@ impl CommitAuthor {
 fn git_drops_all_of(text: &str) -> bool {
     text.chars()
         .all(|c| c <= ' ' || matches!(c, '.' | ',' | ':' | ';' | '"' | '\\' | '\''))
+}
+
+/// The part of `tracked` that names `path` or something above it, or `None`
+/// when they are different files.
+fn spelled_like(tracked: &str, path: &str) -> Option<String> {
+    let same: Vec<&str> = tracked
+        .split('/')
+        .zip(path.split('/'))
+        .map(|(a, b)| a.eq_ignore_ascii_case(b).then_some(a))
+        .collect::<Option<_>>()?;
+    Some(same.join("/"))
 }
 
 /// What happened when a rebase ran.
@@ -186,7 +229,7 @@ impl Repo {
     /// non-ASCII or control characters, and the quoted form names no file, so
     /// every command that answers with paths is asked for NUL separators and
     /// read through here, untrimmed.
-    fn run_z(&self, args: &[&str]) -> Result<Vec<String>, VcsError> {
+    pub(crate) fn run_z(&self, args: &[&str]) -> Result<Vec<String>, VcsError> {
         let out = self.run_bytes(args)?;
         Ok(String::from_utf8_lossy(&out)
             .split('\0')
@@ -209,7 +252,7 @@ impl Repo {
         Ok(String::from_utf8_lossy(&out).trim().to_owned())
     }
 
-    fn output_of(&self, mut git: Command, args: &[&str]) -> Result<Vec<u8>, VcsError> {
+    pub(crate) fn output_of(&self, mut git: Command, args: &[&str]) -> Result<Vec<u8>, VcsError> {
         let out = git
             .args(args)
             .current_dir(&self.root)
@@ -282,25 +325,6 @@ impl Repo {
             .unwrap_or(false)
     }
 
-    /// Take paths back out of the index, to what HEAD has. What a failed
-    /// commit staged must not ride along in the next one. On a repository
-    /// with no commit yet there is no HEAD to reset to, so the paths are
-    /// simply dropped from the index.
-    pub fn unstage(&self, paths: &[String]) -> Result<(), VcsError> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let mut reset: Vec<&str> = vec!["reset", "-q", "--"];
-        reset.extend(paths.iter().map(String::as_str));
-        if self.run(&reset).is_ok() {
-            return Ok(());
-        }
-        let mut rm: Vec<&str> = vec!["rm", "--cached", "-q", "--ignore-unmatch", "--"];
-        rm.extend(paths.iter().map(String::as_str));
-        self.run(&rm)?;
-        Ok(())
-    }
-
     /// Move or rename a tracked path. Repo-relative, forward-slash — the same
     /// convention as [`Repo::add`]. The layout migration uses this rather than
     /// write-plus-delete precisely because `git mv` keeps the change a rename:
@@ -319,8 +343,10 @@ impl Repo {
         Ok(())
     }
 
-    /// Commit staged changes. `Ok(None)` when there was nothing to commit —
-    /// callers treat that as success, not failure.
+    /// Commit everything that is staged. Only for a tree known to be clean
+    /// before the caller changed it; a save uses [`Repo::commit_paths`].
+    /// `Ok(None)` when there was nothing to commit — callers treat that as
+    /// success, not failure.
     pub fn commit(&self, message: &str) -> Result<Option<String>, VcsError> {
         self.commit_by(message, None)
     }
@@ -332,30 +358,41 @@ impl Repo {
         message: &str,
         author: Option<&CommitAuthor>,
     ) -> Result<Option<String>, VcsError> {
-        let mut command = Command::new("git");
-        if let Some(author) = author {
-            command
-                .env("GIT_AUTHOR_NAME", &author.name)
-                .env("GIT_AUTHOR_EMAIL", &author.email);
-        }
-        let out = command
+        let out = crate::save::commit_as(Command::new("git"), author)
             .args(["commit", "-m", message])
             .current_dir(&self.root)
             .output()
             .map_err(|_| VcsError::GitMissing)?;
+        match self.committed(message, &out)? {
+            true => self.head().map(Some),
+            false => Ok(None),
+        }
+    }
+
+    /// Whether a `git commit` that ended with `out` made a commit; `false`
+    /// when it had nothing to commit.
+    pub(crate) fn committed(
+        &self,
+        message: &str,
+        out: &std::process::Output,
+    ) -> Result<bool, VcsError> {
         if out.status.success() {
-            return Ok(Some(self.run(&["rev-parse", "HEAD"])?));
+            return Ok(true);
         }
         // Depending on git version and state, "nothing to commit" lands on
         // either stream — and it is not an error. A dirty tree with nothing
-        // staged gets its own phrase, meaning the same thing.
+        // staged gets its own phrases, meaning the same thing.
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let nothing_staged = ["nothing to commit", "no changes added to commit"]
-            .iter()
-            .any(|phrase| stderr.contains(phrase) || stdout.contains(phrase));
+        let nothing_staged = [
+            "nothing to commit",
+            "no changes added to commit",
+            "nothing added to commit",
+        ]
+        .iter()
+        .any(|phrase| stderr.contains(phrase) || stdout.contains(phrase));
         if nothing_staged {
-            return Ok(None);
+            return Ok(false);
         }
         Err(VcsError::Git {
             args: format!("commit -m {message:?}"),
@@ -383,6 +420,22 @@ impl Repo {
     pub fn is_tracked(&self, path: &str) -> bool {
         self.run(&["ls-files", "--error-unmatch", "--", path])
             .is_ok()
+    }
+
+    /// What git tracks at `path`, the way git spells it: the file, link or
+    /// folder there, or a file or link in place of a folder above it. `None`
+    /// when nothing at or below `path` is tracked. Upper and lower case count
+    /// as the same, as they are on the disks of most Macs and Windows machines.
+    pub fn tracked_at(&self, path: &str) -> Result<Option<String>, VcsError> {
+        let top = path.split('/').next().unwrap_or(path);
+        let tracked = self.run_z(&["ls-files", "-z", "--", &format!(":(icase){top}")])?;
+        Ok(tracked.iter().find_map(|name| spelled_like(name, path)))
+    }
+
+    /// [`Repo::tracked_at`] for a name at the top of the tree of `rev`.
+    pub fn top_name_in(&self, rev: &str, name: &str) -> Result<Option<String>, VcsError> {
+        let names = self.run_z(&["ls-tree", "-z", "--name-only", rev])?;
+        Ok(names.into_iter().find(|n| n.eq_ignore_ascii_case(name)))
     }
 
     /// Whether git would leave `path` out of a commit — matched by an ignore
@@ -453,7 +506,14 @@ impl Repo {
         path: &str,
     ) -> Result<usize, VcsError> {
         let range = format!("{since}..{until}");
-        let out = self.run(&["rev-list", "--count", &range, "--", path])?;
+        let out = self.run(&[
+            "rev-list",
+            "--count",
+            "--end-of-options",
+            &range,
+            "--",
+            path,
+        ])?;
         out.parse::<usize>().map_err(|_| VcsError::Git {
             args: format!("rev-list --count {range} -- {path}"),
             stderr: format!("unexpected output: {out:?}"),
@@ -523,7 +583,20 @@ impl Repo {
     /// `:1:.dit/schema/workflow.yaml` for stage 1 (the common ancestor) of a
     /// file during a merge.
     pub fn show_text(&self, revspec: &str) -> Option<String> {
-        self.run(&["show", revspec]).ok()
+        self.run(&["show", "--end-of-options", revspec]).ok()
+    }
+
+    /// [`Repo::show_text`] with the blob's id, in one process.
+    pub fn show_blob(&self, revspec: &str) -> Option<(String, String)> {
+        let out = self
+            .run_fed(&["cat-file", "--batch"], format!("{revspec}\n"))
+            .ok()?;
+        let end = out.iter().position(|byte| *byte == b'\n')?;
+        // `<blob> blob <size>`, or `<revspec> missing`; then the content.
+        let header = String::from_utf8_lossy(out.get(..end)?).into_owned();
+        let (id, _) = header.split_once(" blob ")?;
+        let text = String::from_utf8_lossy(out.get(end..)?).trim().to_owned();
+        Some((text, id.to_owned()))
     }
 
     /// Every line of the committed text under `paths` matching an extended
@@ -1023,18 +1096,38 @@ impl Repo {
     /// A rebase is mid-flight (its state directory exists). The merge driver
     /// checks this to learn which temp file is which side.
     pub fn rebase_in_progress(&self) -> bool {
-        let Some(git_dir) = self.run(&["rev-parse", "--git-dir"]).ok() else {
-            return false;
-        };
-        self.root.join(&git_dir).join("rebase-merge").exists()
-            || self.root.join(&git_dir).join("rebase-apply").exists()
+        self.in_progress() == Some("rebase")
+    }
+
+    /// Where git keeps this worktree's own files: its index, HEAD and state.
+    pub(crate) fn git_dir(&self) -> Result<PathBuf, VcsError> {
+        let usual = self.root.join(".git");
+        if usual.is_dir() {
+            return Ok(usual);
+        }
+        // A file here points a second worktree to its own directory.
+        Ok(self.root.join(self.run(&["rev-parse", "--git-dir"])?))
+    }
+
+    /// What git is in the middle of here, if anything: its next commit would
+    /// finish that, whoever makes it.
+    pub fn in_progress(&self) -> Option<&'static str> {
+        let git_dir = self.git_dir().ok()?;
+        [
+            ("rebase-merge", "rebase"),
+            ("rebase-apply", "rebase"),
+            ("MERGE_HEAD", "merge"),
+            ("CHERRY_PICK_HEAD", "cherry-pick"),
+            ("REVERT_HEAD", "revert"),
+        ]
+        .into_iter()
+        .find_map(|(mark, what)| git_dir.join(mark).exists().then_some(what))
     }
 
     /// The lock git keeps on the index while it changes it, or left there when
     /// it was killed; `None` when the index is free.
     pub fn index_lock(&self) -> Option<PathBuf> {
-        let git_dir = self.run(&["rev-parse", "--git-dir"]).ok()?;
-        let lock = self.root.join(git_dir).join("index.lock");
+        let lock = self.git_dir().ok()?.join("index.lock");
         lock.exists().then_some(lock)
     }
 
@@ -1086,14 +1179,7 @@ impl Repo {
     /// human (or the UI) to finish.
     pub fn rebase(&self, onto: &str) -> Result<RebaseOutcome, VcsError> {
         if !self.is_clean()? {
-            return Err(VcsError::DirtyWorktree(
-                self.run(&["status", "--porcelain"])
-                    .unwrap_or_default()
-                    .lines()
-                    .next()
-                    .unwrap_or("uncommitted changes")
-                    .to_owned(),
-            ));
+            return Err(VcsError::DirtyWorktree(self.uncommitted()));
         }
         let out = Command::new("git")
             .args(["rebase", onto])
@@ -1111,6 +1197,17 @@ impl Repo {
             args: format!("rebase {onto}"),
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         })
+    }
+
+    /// The files that are not as in HEAD, for a person: the first ten.
+    fn uncommitted(&self) -> String {
+        let status = self.run(&["status", "--porcelain"]).unwrap_or_default();
+        let files: Vec<&str> = status.lines().map(str::trim).collect();
+        let more = match files.len().saturating_sub(10) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        format!("{}{more}", files[..files.len().min(10)].join(", "))
     }
 
     /// Undo a stopped rebase: back on the branch, at the commit it had, with

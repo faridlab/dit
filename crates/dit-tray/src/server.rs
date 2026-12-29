@@ -152,13 +152,16 @@ mod tests {
 
     /// A stand-in for `dit` — a shell script, so the test needs no build of
     /// the real binary and can say exactly what a server would.
+    ///
+    /// `cp` makes the file that is run: Linux refuses to run a file that is
+    /// open for writing, and a program another test starts at that moment
+    /// would hold a file this process writes open for a little longer.
     fn fake_dit(dir: &Path, body: &str) -> std::path::PathBuf {
-        let path = dir.join("dit");
-        let script = format!("#!/bin/sh\n{body}\n");
-        std::fs::write(&path, script).unwrap();
-        let mut perms = std::fs::metadata(&path).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&path, perms).unwrap();
+        let (text, path) = (dir.join("dit.sh"), dir.join("dit"));
+        std::fs::write(&text, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&text, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let copied = Command::new("cp").arg(&text).arg(&path).status().unwrap();
+        assert!(copied.success());
         path
     }
 

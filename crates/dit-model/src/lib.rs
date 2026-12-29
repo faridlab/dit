@@ -58,7 +58,7 @@ pub use ids::{slugify, IdError, IssueId, Seq, ShortRef, Slug};
 pub use issue::{ClearableField, FieldPatch, Issue, IssueDraft, IssueKind, Priority};
 pub use layout::{
     generated_index_paths, is_comment, is_generated_index, is_issue_body, is_release_file,
-    looks_like_issue_body, release_version_from_path, DataLayout, CONTENT_ROOTS,
+    looks_like_issue_body, release_version_from_path, DataLayout, CACHE_DIR, CONTENT_ROOTS,
     GENERATED_INDEX_MARKER, ISSUE_BODY_FILE, LEGACY_ISSUE_BODY_FILE, RELEASES_DIR, RELEASE_FILE,
 };
 pub use link::{DependencyKind, LinkSource};

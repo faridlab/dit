@@ -4,9 +4,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use dit_core::{DataLayout, DiagnosticLevel, DitError, ReindexMode};
+use dit_core::{DataLayout, Diagnostic, DiagnosticLevel, Dit, DitError, ReindexMode};
 
-use super::open;
+use super::{ensure_workspace, open, workspace_dir};
 use crate::cli::{LayoutArg, Mode};
 use crate::output::print_status;
 use crate::upgrade;
@@ -54,11 +54,17 @@ pub(crate) fn reindex(mode: Mode) -> Result<ExitCode, DitError> {
 }
 
 pub(crate) fn doctor() -> Result<ExitCode, DitError> {
-    let dit = open()?;
+    ensure_workspace()?;
+    // A workspace DIT refuses to open for its cache folder: that is the
+    // finding, and nothing else can be looked at until it is repaired.
+    let findings = match Dit::cache_problem(&workspace_dir()?)? {
+        Some(why) => vec![Diagnostic::error("cache-ignored", why)],
+        None => open()?.doctor(),
+    };
     let mut failed = false;
     // On a team server, its people's file as well (ADR 0037).
     let team = dit_core::config_dir().map(|dir| dit_core::team::doctor(&dir));
-    for d in dit.doctor().into_iter().chain(team.unwrap_or_default()) {
+    for d in findings.into_iter().chain(team.unwrap_or_default()) {
         let tag = match d.level {
             DiagnosticLevel::Ok => " ok  ",
             DiagnosticLevel::Warn => "WARN ",

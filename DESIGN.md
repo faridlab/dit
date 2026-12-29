@@ -2444,6 +2444,12 @@ Five invariants enforced by the type system, not by discipline:
 4. **Every write passes through `dit fmt` before touching disk** (§12.3). There is no other route to disk from outside `Transaction`.
 5. **`set_fields` takes a `FieldPatch`, not a whole `Issue`.** Writing back a whole object would overwrite fields you did not intend to touch — exactly the pattern that produces spurious conflicts in §5.3.
 
+**What the commit holds.** Exactly the paths the transaction wrote, moved or removed, on top of the commit they were read at. git's index usually equals that commit; the save then stages its paths there and runs an ordinary `git commit`, so hooks, signing, the author and anybody who looks on see what they always see. When the index holds something else (work a person staged, or an index that is behind the branch after a commit in a second worktree of it, a push into the clone, or a git killed after it moved the branch), committing it would sweep that in or undo the commit that moved the branch. The save then commits an index of its own, `.git/dit-index`, made from the commit it was read at, through `GIT_INDEX_FILE`; what was staged stays staged. It stages its paths in git's index as well, so that a person who commits while a hook runs does not undo it. After the commit `.git/dit-index` becomes a link to `.git/index`: a process a hook left behind may still commit with it, and from an index that is gone or old that commit would remove files (on Windows, where there may be no links, the file stays as it is). If the branch moved between the read and the commit, the commit is taken back and the save refused; if something is committed on top already, DIT cannot do that and says which commit to look at.
+
+**Old files.** When the branch moved without this folder, the files are usually behind too, and rewriting an old file would undo that file's change all the same. So before anything is written, each path is compared with `HEAD`; a file whose text here, or the index entry under it, is a version an earlier commit holds is refused with `DitError::Refuse` and a sentence that says what to do. An ordinary uncommitted edit by hand is not old, and is committed with the file it is in. DIT never repairs the working tree itself; `dit doctor` lists such files (`old-files`) as far as the last 1,000 commits and 100 files show them. While a merge, cherry-pick, revert or rebase is unfinished, or another git holds the index for more than two seconds, no save is made.
+
+**A save that was killed.** Its files stay as they are, uncommitted. Later saves of other files leave them out; a sync that has something to take in stops as `dirty tree` and names them, and a person commits them or puts them back. DIT does not finish the save by itself: it would have to commit what a file on disk tells it to, and such a file can come from somebody else.
+
 ### 16.4 Concurrency: single writer, many readers
 
 ```
@@ -2555,9 +2561,21 @@ is inert until someone decides otherwise (ADR 0022).
 | Path traversal via the wiki-link `[[../../../etc/passwd]]` | Resolution is confined inside the DIT data roots (content roots + `.dit/`); reject `..` and absolute paths; `dit validate` fails on it |
 | YAML bomb (anchors/aliases, "billion laughs") | Disable anchors & aliases in the frontmatter parser; cap document size and nesting depth |
 | Giant files / pathological nesting that hangs the parser | Per-file size limits and a per-file timeout in the indexer; files over the limit are skipped and reported, not left to kill the process |
+| A committed `.dit-cache/`: a crafted index, sync stamp, lock or server token, or a symlink that leads DIT's writes out of the workspace | DIT refuses the whole folder when git tracks anything in it, before opening a file there; see below |
 | Decompression bomb in an attachment | Size limits; **never** extract archives automatically |
 | Malformed input that panics the merge driver | Already covered by the §5.3 fail-safe, defense #2 — even a panic still writes conflict markers |
 | Repo content that makes `dit fmt` produce different output on each run | Golden files + an idempotence property test (§19) |
+
+**The cache folder must be DIT's own.** `.gitignore` keeps `.dit-cache/` out of git, but not out of the hands of somebody who runs `git add -f`, and git replaces ignored files on a pull without a word. So the rule is about who made the folder, not about what is in it:
+
+- *Where.* `dit-core/src/cache.rs` holds the one check. Opening a workspace asks it before the index is opened, so the CLI, both servers, the menu bar app, the session-start hook and the sync loop all have it. The write lock, a rebuild of the index and each sync ask again, because a workspace stays open for days. The two readers that do not open a workspace, the workspace list and `dit doctor`, ask it themselves and report the answer. `dit init` asks before it writes; in a folder that is no repository yet, any `.dit-cache` already there is refused. The code map's folder in a plain repository, `.dit/code/`, has the same rule.
+- *What counts.* Any entry in git's index at or below that name, in any mix of upper and lower case: a file, a symlink, a submodule. The answer is the same on every file system, so a Linux server does not accept what a Mac cannot open. git's index, not `HEAD`: it is what a stopped merge has already written to disk, and each worktree has its own.
+- *A sync does not bring one in.* After the fetch, `dit-vcs` looks at the remote branch and stops before the rebase. The workspace stays as it was: people read and save, and the state is "cannot sync" with the reason, which a team server shows as "Needs attention". It continues by itself once the folder is removed on the remote.
+- *A pull by hand* can still bring one in under a running server. That workspace then answers every request with the refusal, the others go on, and the first request after the repair opens a fresh index.
+- *The repair* is `git rm -rf .dit-cache` and a commit. Not `--cached`: that leaves the files on disk, no longer tracked, and DIT would take them for its own.
+- *The cost* is one `git ls-files` per open, about 6 ms. Opening a workspace that is up to date read `HEAD` twice and now reads it once, so the number of git processes is unchanged. A remembered answer would have to be kept where a push cannot reach it and be invalidated by every git command, for no measurable gain.
+
+Between the check and the use of the folder another program can still swap it. That takes access to the machine, which is outside this threat model.
 
 The two surfaces that consume untrusted input — the frontmatter parser and the merge driver — are mandatory candidates for fuzzing (§19).
 

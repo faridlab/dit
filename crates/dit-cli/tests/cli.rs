@@ -2787,3 +2787,60 @@ fn a_lane_check_names_what_is_missing_and_an_invalid_block_can_be_read() {
         "{issue}"
     );
 }
+
+/// Every command and the session-start hook refuse a cache folder that came
+/// from git, in a plain sentence and without touching it. `dit doctor` reports
+/// it, although an ignore rule for the folder is in place.
+#[test]
+fn a_cache_from_git_is_refused_by_every_command_and_reported_by_doctor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let ok = |args: &[&str]| {
+        let out = dit(&ws, args);
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+        stdout(&out)
+    };
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&ws).output();
+        assert!(out.as_ref().unwrap().status.success(), "{args:?}: {out:?}");
+    };
+    ok(&["init"]);
+    ok(&["issue", "new", "Login"]);
+    std::fs::remove_dir_all(ws.join(".dit-cache")).unwrap();
+    std::fs::create_dir_all(ws.join(".dit-cache")).unwrap();
+    std::fs::write(ws.join(".dit-cache/brief.last"), "crafted").unwrap();
+    git(&["add", "-f", ".dit-cache"]);
+    git(&["commit", "-q", "-m", "a crafted cache"]);
+
+    let repair = "`git rm -rf .dit-cache`";
+    for args in [
+        &["list"][..],
+        &["issue", "new", "Another"],
+        &["ai", "brief", "--remember"],
+        &["sync"],
+        &["reindex"],
+        &["init"],
+        &["workspace", "current"],
+        &["ui", "--port", "0"],
+    ] {
+        let out = dit(&ws, args);
+        assert!(!out.status.success(), "{args:?}: {}", stdout(&out));
+        assert!(stderr(&out).contains(repair), "{args:?}: {}", stderr(&out));
+    }
+    let doctor = dit(&ws, &["doctor"]);
+    assert_eq!(doctor.status.code(), Some(1), "{}", stderr(&doctor));
+    let said = stdout(&doctor);
+    let line = said.lines().find(|l| l.contains("cache-ignored")).unwrap();
+    assert!(
+        line.starts_with("[ERROR]") && line.contains(repair),
+        "{said}"
+    );
+    let left: Vec<_> = std::fs::read_dir(ws.join(".dit-cache")).unwrap().collect();
+    assert_eq!(left.len(), 1, "nothing was written: {left:?}");
+
+    git(&["rm", "-rfq", ".dit-cache"]);
+    git(&["commit", "-q", "-m", "remove DIT's cache"]);
+    assert!(ok(&["list"]).contains("Login"));
+    assert!(ok(&["doctor"]).contains("[ ok  ] cache-ignored"));
+}

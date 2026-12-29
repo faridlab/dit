@@ -232,7 +232,9 @@ impl Registry {
         // identity, where every write would fail: give it the default `dit
         // init` gives. A code repository is only read, and left alone.
         if Dit::is_workspace(&path).unwrap_or(false) {
-            crate::ensure_identity(&dit_vcs::Repo::open(&path)?)?;
+            let repo = dit_vcs::Repo::open(&path)?;
+            crate::cache::refuse_tracked(&repo, crate::CACHE_DIR)?;
+            crate::ensure_identity(&repo)?;
         }
         let base = name.clone();
         let mut n = 2;
@@ -295,6 +297,13 @@ impl Registry {
             ));
         }
         let repo = dit_vcs::Repo::open(dest)?;
+        if let Some(name) = repo.tracked_at(crate::CACHE_DIR)? {
+            dit_store::atomic::remove_tree(dest)?;
+            return Err(DitError::Refuse(format!(
+                "that repository has DIT's own folder `{name}` committed — run `git rm -rf {name}` \
+                 in a clone of it, commit and push, then add it again"
+            )));
+        }
         repo.configure_merge_driver(&crate::maintenance::driver_command(driver))?;
         crate::ensure_identity(&repo)?;
         let name = self.add(Some(name), dest, true)?;
@@ -459,6 +468,32 @@ mod clone_tests {
             "a clone that is not a workspace is removed"
         );
         assert!(registry.get("code").is_none());
+    }
+
+    /// A workspace with DIT's own folder committed is not taken in: a server
+    /// removes its clone, and a folder a person names stays where it is.
+    #[test]
+    fn a_workspace_with_a_cache_from_git_is_not_taken_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("srv");
+        let ws = tmp.path().join("upstream");
+        std::fs::create_dir_all(&ws).unwrap();
+        drop(Dit::init(&ws, &exe()).unwrap());
+        let repo = dit_vcs::Repo::open(&ws).unwrap();
+        repo.git(&["add", "-f", ".dit-cache/index.sqlite"]).unwrap();
+        repo.commit("a crafted cache").unwrap();
+
+        let mut registry = Registry::load(&tmp.path().join("config")).unwrap();
+        dit_vcs::Repo::clone(&ws, &root.join("plan")).unwrap();
+        let adopted = registry.adopt_clone("plan", &root.join("plan"), &exe());
+        let added = registry.add(None, &ws, true);
+        for refused in [adopted.unwrap_err(), added.unwrap_err()] {
+            let why = refused.to_string();
+            assert!(why.contains("`git rm -rf .dit-cache`"), "{why}");
+        }
+        assert!(!root.join("plan").exists(), "the server's clone is removed");
+        assert!(ws.exists());
+        assert!(registry.workspaces().is_empty());
     }
 }
 

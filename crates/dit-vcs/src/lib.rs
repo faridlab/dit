@@ -16,6 +16,7 @@ pub mod git;
 pub mod history;
 pub mod merge_driver;
 pub mod remote;
+pub mod save;
 pub mod sync;
 
 pub use git::{CommitAuthor, RebaseOutcome, Repo, VcsError};
@@ -25,6 +26,7 @@ pub use merge_driver::{
     Side,
 };
 pub use remote::RemoteFailure;
+pub use save::OldFile;
 pub use sync::{
     sync, sync_guarded, ConflictInfo, FieldResolution, HeldCommits, OnConflict, SyncOptions,
     SyncReport,
