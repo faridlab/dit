@@ -231,8 +231,9 @@ export function ServerWorkspacesSection() {
           <li key={w.name} className="flex flex-wrap items-center gap-2" data-workspace={w.name}>
             <strong className="flex-1">{w.name}</strong>
             {w.sync?.needs_attention ? (
-              <span className="text-crit-text" title={w.sync.detail}>
-                <AlertTriangle className="i" aria-hidden /> Needs attention — {syncWords(w.sync)}
+              <span className="flex items-start gap-1 text-crit-text" title={w.sync.detail}>
+                <AlertTriangle className="i shrink-0" aria-hidden />
+                <span>Needs attention: {syncWords(w.sync)}</span>
               </span>
             ) : w.sync ? (
               <span className="text-faint">{syncWords(w.sync)}</span>
