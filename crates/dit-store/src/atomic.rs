@@ -124,12 +124,26 @@ pub struct LockGuard {
     path: PathBuf,
     /// Released after the file is gone, by the drop of this field — or by
     /// the operating system when the process dies.
-    _os: Option<File>,
+    _os: Option<OsLock>,
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// The operating system's lock on a file, released when this is dropped and
+/// when the process dies.
+#[derive(Debug)]
+pub struct OsLock(File);
+
+impl Drop for OsLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a child process another thread is
+        // just starting has a copy of it, and would keep the lock until its
+        // program runs.
+        let _ = self.0.unlock();
     }
 }
 
@@ -219,9 +233,8 @@ pub fn locked_for(path: &Path) -> Option<Duration> {
 }
 
 /// Wait up to `patience` for the operating system's lock on `path`, a file
-/// kept for nothing else. It ends when the returned file is dropped, or with
-/// the process.
-pub fn os_lock(path: &Path, patience: Duration) -> io::Result<File> {
+/// kept for nothing else.
+pub fn os_lock(path: &Path, patience: Duration) -> io::Result<OsLock> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -236,7 +249,7 @@ pub fn os_lock(path: &Path, patience: Duration) -> io::Result<File> {
     }
 }
 
-fn try_os_lock(path: &Path) -> Result<File, TryLockError> {
+fn try_os_lock(path: &Path) -> Result<OsLock, TryLockError> {
     let file = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -244,7 +257,7 @@ fn try_os_lock(path: &Path) -> Result<File, TryLockError> {
         .open(path)
         .map_err(TryLockError::Error)?;
     file.try_lock()?;
-    Ok(file)
+    Ok(OsLock(file))
 }
 
 /// `write.lock` → `write.lock.os`.

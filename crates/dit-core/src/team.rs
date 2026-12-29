@@ -630,7 +630,7 @@ impl Invites {
 /// process.
 #[derive(Debug)]
 pub struct EditLock {
-    _os: std::fs::File,
+    _os: atomic::OsLock,
 }
 
 impl EditLock {

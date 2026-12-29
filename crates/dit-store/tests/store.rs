@@ -422,6 +422,31 @@ fn a_lock_whose_holder_was_killed_is_taken_over_by_exactly_one() {
     assert!(!path.exists());
 }
 
+/// A child process started at the wrong moment has a copy of the open lock
+/// file until its program starts. A released lock is free all the same.
+#[test]
+fn a_released_lock_is_free_while_other_threads_start_processes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("write.lock");
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = std::process::Command::new("git").arg("--version").output();
+                }
+            });
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        let mut refused = None;
+        while refused.is_none() && std::time::Instant::now() < until {
+            refused = atomic::acquire_lock(&path, "me").map(drop).err();
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(refused, None);
+    });
+}
+
 /// A dit from before the operating system's lock was used never takes it, so
 /// a free one says nothing about whether that dit is alive.
 #[test]
