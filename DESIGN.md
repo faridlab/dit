@@ -2362,7 +2362,7 @@ impl Dit {
     // instead (ADR 0034): a marked block in the personal `CLAUDE.local.md`, never committed.
     pub fn point_code_repo(&self, code: &Path, name: &str) -> Result<CodeRepoPointer>;
     // Readiness with proof applied (ADR 0024): held back until the seam is proven.
-    pub fn unproven(&self, lane: Option<&str>) -> Result<Vec<ReadyIssue>>;
+    pub fn unproven(&self, lane: Option<&str>, until: Option<&str>) -> Result<Vec<ReadyIssue>>;
     pub fn write_agent_docs(&self, opts: &AgentDocOptions) -> Result<AgentDocReport>;
 }
 

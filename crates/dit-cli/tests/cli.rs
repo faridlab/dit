@@ -1964,3 +1964,42 @@ fn a_generated_follow_up_runs_in_a_shell() {
         stdout(&out)
     );
 }
+
+/// Ask for proof in the workspace's workflow (ADR 0024).
+fn require_proof(path: &Path) {
+    let schema = path.join(".dit/schema/workflow.yaml");
+    dit(path, &["workflow", "init"]);
+    let text = std::fs::read_to_string(&schema).unwrap();
+    let asked = text.replace("  readiness:\n", "  readiness:\n    proof: required\n");
+    assert_ne!(asked, text, "{text}");
+    std::fs::write(schema, asked).unwrap();
+}
+
+#[test]
+fn ready_until_names_what_is_held_for_proof() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    dit(path, &["init"]);
+    require_proof(path);
+    let blocker = short_of(&dit(path, &["--me", "farid", "issue", "new", "In review"]));
+    let waiter = short_of(&dit(path, &["--me", "farid", "issue", "new", "Waiting"]));
+    let blocked_by = format!("blocked_by={blocker}");
+    for (issue, fields) in [
+        (&blocker, &["status=review"][..]),
+        (
+            &waiter,
+            &[&blocked_by, "needs_scenarios=register", "env=staging"],
+        ),
+    ] {
+        let mut args = vec!["--me", "farid", "issue", "set", issue];
+        args.extend(fields);
+        let out = dit(path, &args);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+
+    let out = stdout(&dit(path, &["ready", "--until", "review"]));
+    let (ready, held) = out.split_once("held until proven").unwrap_or((&out, ""));
+    assert!(ready.contains("nothing ready"), "{out}");
+    assert!(held.contains("Waiting"), "{out}");
+    assert!(held.contains("not proven on staging"), "{out}");
+}

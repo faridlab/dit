@@ -180,7 +180,7 @@ pub(crate) fn ready(lane: Option<String>, until: Option<String>) -> Result<ExitC
     // Held back for proof (ADR 0024): blockers are through, but a
     // scenario the issue needs does not hold for its env. Named,
     // because "nothing ready" hides what the lane is waiting on.
-    let held = dit.unproven(lane.as_deref())?;
+    let held = dit.unproven(lane.as_deref(), until.as_deref())?;
     let handle = |issue: &dit_core::Issue| {
         issue
             .number

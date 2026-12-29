@@ -311,10 +311,15 @@ impl Dit {
     /// Issues whose blockers are through the gate but which the workflow
     /// holds back until what they need is proven (ADR 0024) — each with the
     /// scenarios that do not yet hold for its `env`. Empty when the workflow
-    /// does not ask for proof.
-    pub fn unproven(&self, lane: Option<&str>) -> Result<Vec<ReadyIssue>, DitError> {
+    /// does not ask for proof. `until` is the gate [`Dit::ready`] was asked
+    /// for: judged by another one, an issue could be in neither list.
+    pub fn unproven(
+        &self,
+        lane: Option<&str>,
+        until: Option<&str>,
+    ) -> Result<Vec<ReadyIssue>, DitError> {
         Ok(self
-            .judge_readiness(lane, None)?
+            .judge_readiness(lane, until)?
             .into_iter()
             .filter(|r| matches!(r.readiness, Readiness::Unproven { .. }))
             .collect())

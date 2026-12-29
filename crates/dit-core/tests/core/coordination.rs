@@ -419,3 +419,56 @@ fn a_missing_blocker_is_broken_in_every_workflow() {
         "{refused:?}"
     );
 }
+
+/// Reopen the workspace with the default workflow asking for proof (ADR 0024).
+fn proof_required(dit: Dit, path: &std::path::Path) -> Dit {
+    drop(dit);
+    let mut workflow = dit_model::Workflow::default_workflow();
+    workflow.coordination.readiness.proof = dit_model::ProofMode::Required;
+    with_workflow(path, &dit_parse::write_workflow(&workflow))
+}
+
+fn with_workflow(path: &std::path::Path, text: &str) -> Dit {
+    let schema = path.join(".dit/schema");
+    std::fs::create_dir_all(&schema).unwrap();
+    std::fs::write(schema.join("workflow.yaml"), text).unwrap();
+    Dit::open(path).unwrap()
+}
+
+/// An issue behind a blocker in review, needing a scenario nobody proved.
+fn held_behind_a_review(dit: &mut Dit) -> dit_core::IssueId {
+    let blocker = issue_with(
+        dit,
+        "Backend in review",
+        FieldPatch {
+            status: Some("review".into()),
+            ..Default::default()
+        },
+    );
+    issue_with(
+        dit,
+        "Frontend waiting",
+        FieldPatch {
+            blocked_by: Some(vec![blocker]),
+            needs_scenarios: Some(vec!["register".into()]),
+            env: Some("staging".into()),
+            ..Default::default()
+        },
+    )
+}
+
+/// Judged at two different gates, an issue held for proof was in neither
+/// list: not ready, and not named as held either.
+#[test]
+fn held_issues_are_judged_at_the_requested_gate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dit = workspace(tmp.path());
+    let mut dit = proof_required(dit, tmp.path());
+    let waiter = held_behind_a_review(&mut dit);
+
+    assert!(dit.ready(None, Some("review")).unwrap().is_empty());
+    let held = dit.unproven(None, Some("review")).unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].issue.issue.id, waiter);
+    assert!(dit.unproven(None, None).unwrap().is_empty());
+}
