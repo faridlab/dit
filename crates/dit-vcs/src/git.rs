@@ -18,6 +18,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 /// One diagnostic line per error, with git's own words attached.
 /// One matching line of [`Repo::grep_head`].
@@ -51,6 +52,12 @@ pub enum VcsError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
+
+/// Where a clone records the held branches it made (ADR 0040).
+const HELD_MARKS: &str = "refs/dit/held";
+
+/// Where a clone keeps commits that would otherwise belong to nothing.
+const SET_ASIDE: &str = "refs/dit/undone";
 
 /// A git repository on disk.
 #[derive(Debug, Clone)]
@@ -195,10 +202,11 @@ impl Repo {
     /// Run a git command that talks to a remote. git translates its messages
     /// and exits 128 for every failure, so [`VcsError::remote_failure`] reads
     /// the words: they have to be English on every machine.
-    fn run_remote(&self, args: &[&str]) -> Result<(), VcsError> {
+    fn run_remote(&self, args: &[&str]) -> Result<String, VcsError> {
         let mut git = Command::new("git");
         git.env("LC_ALL", "C");
-        self.output_of(git, args).map(drop)
+        let out = self.output_of(git, args)?;
+        Ok(String::from_utf8_lossy(&out).trim().to_owned())
     }
 
     fn output_of(&self, mut git: Command, args: &[&str]) -> Result<Vec<u8>, VcsError> {
@@ -847,7 +855,7 @@ impl Repo {
     }
 
     pub fn fetch(&self, remote: &str, branch: &str) -> Result<(), VcsError> {
-        self.run_remote(&["fetch", remote, branch])
+        self.run_remote(&["fetch", remote, branch]).map(drop)
     }
 
     /// How many commits `remote/branch` has that HEAD does not.
@@ -857,7 +865,138 @@ impl Repo {
 
     /// Push, refusing to overwrite remote history.
     pub fn push(&self, remote: &str, branch: &str) -> Result<(), VcsError> {
-        self.run_remote(&["push", remote, branch])
+        self.run_remote(&["push", remote, branch]).map(drop)
+    }
+
+    // -- held branches (ADR 0040) ----------------------------------------------
+
+    /// The oldest commit HEAD has that `remote/branch` does not.
+    pub fn oldest_unpushed(&self, remote: &str, branch: &str) -> Result<Option<String>, VcsError> {
+        let range = format!("{remote}/{branch}..HEAD");
+        let out = self.run(&["rev-list", "--topo-order", "--reverse", &range])?;
+        Ok(out.lines().next().map(str::to_owned))
+    }
+
+    /// The commits of `tip` whose change `upstream` does not have, leaving out
+    /// what `limit` has: neither the commit itself is there nor one with the
+    /// same patch. A merge always counts, because what its author decided in
+    /// it has no patch to compare.
+    pub fn changes_missing_from(
+        &self,
+        upstream: &str,
+        tip: &str,
+        limit: &str,
+    ) -> Result<Vec<String>, VcsError> {
+        let picked = self.run(&["cherry", upstream, tip, limit])?;
+        let merges = self.run(&[
+            "rev-list",
+            "--merges",
+            tip,
+            &format!("^{upstream}"),
+            &format!("^{limit}"),
+        ])?;
+        Ok(picked
+            .lines()
+            .filter_map(|line| line.strip_prefix("+ "))
+            .chain(merges.lines())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Push one commit to another branch of the remote. Never forced: a
+    /// branch that has something else on it refuses.
+    pub fn push_commit_to(&self, remote: &str, commit: &str, branch: &str) -> Result<(), VcsError> {
+        self.run_remote(&["push", remote, &format!("{commit}:refs/heads/{branch}")])
+            .map(drop)
+    }
+
+    /// The commit a branch of the remote is at now; `None` when the remote
+    /// has no such branch.
+    pub fn remote_tip(&self, remote: &str, branch: &str) -> Result<Option<String>, VcsError> {
+        let name = format!("refs/heads/{branch}");
+        let out = self.run_remote(&["ls-remote", remote, &name])?;
+        // The name is a pattern to git: `refs/heads/x/refs/heads/<branch>`
+        // matches it too.
+        Ok(out
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, found)| *found == name)
+            .map(|(tip, _)| tip.to_owned()))
+    }
+
+    /// Delete a branch on the remote, only while it is still at `tip`: the
+    /// remote refuses when somebody pushed to it since `tip` was read.
+    pub fn delete_remote_branch_at(
+        &self,
+        remote: &str,
+        branch: &str,
+        tip: &str,
+    ) -> Result<(), VcsError> {
+        self.run_remote(&[
+            "push",
+            &format!("--force-with-lease=refs/heads/{branch}:{tip}"),
+            remote,
+            &format!(":refs/heads/{branch}"),
+        ])
+        .map(drop)
+    }
+
+    /// Record `pushed` as the last commit this clone pushed to the held
+    /// branch `id` — in a local ref, which no push of the branch sends.
+    pub fn mark_held(&self, id: &str, pushed: &str) -> Result<(), VcsError> {
+        self.set_ref(&format!("{HELD_MARKS}/{id}"), pushed)
+    }
+
+    /// Forget the held branch `id`.
+    pub fn unmark_held(&self, id: &str) -> Result<(), VcsError> {
+        self.drop_ref(&format!("{HELD_MARKS}/{id}"))
+    }
+
+    /// The held branches this clone made: each id with the last commit this
+    /// clone pushed to it.
+    pub fn held_marks(&self) -> Result<Vec<(String, String)>, VcsError> {
+        self.refs_under(HELD_MARKS)
+    }
+
+    /// Keep `commit` from being cleaned up, under a local ref named after it
+    /// for somebody to look at. Returns the ref.
+    pub fn set_aside(&self, commit: &str) -> Result<String, VcsError> {
+        let name = format!("{SET_ASIDE}/{}", commit.get(..12).unwrap_or(commit));
+        self.set_ref(&name, commit)?;
+        Ok(name)
+    }
+
+    /// What [`Repo::set_aside`] kept and nobody has dealt with yet: each full
+    /// ref name with its commit.
+    pub fn all_set_aside(&self) -> Result<Vec<(String, String)>, VcsError> {
+        Ok(self
+            .refs_under(SET_ASIDE)?
+            .into_iter()
+            .map(|(id, commit)| (format!("{SET_ASIDE}/{id}"), commit))
+            .collect())
+    }
+
+    pub(crate) fn drop_ref(&self, name: &str) -> Result<(), VcsError> {
+        self.run(&["update-ref", "-d", name]).map(drop)
+    }
+
+    fn set_ref(&self, name: &str, commit: &str) -> Result<(), VcsError> {
+        self.run(&["update-ref", name, commit]).map(drop)
+    }
+
+    /// The refs in a folder under `refs/dit/`: what follows the folder, and
+    /// the commit.
+    fn refs_under(&self, folder: &str) -> Result<Vec<(String, String)>, VcsError> {
+        let out = self.run(&[
+            "for-each-ref",
+            "--format=%(refname:lstrip=3) %(objectname)",
+            folder,
+        ])?;
+        Ok(out
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(id, commit)| (id.to_owned(), commit.to_owned()))
+            .collect())
     }
 
     // -- merge machinery --------------------------------------------------------
@@ -889,6 +1028,50 @@ impl Repo {
         };
         self.root.join(&git_dir).join("rebase-merge").exists()
             || self.root.join(&git_dir).join("rebase-apply").exists()
+    }
+
+    /// The lock git keeps on the index while it changes it, or left there when
+    /// it was killed; `None` when the index is free.
+    pub fn index_lock(&self) -> Option<PathBuf> {
+        let git_dir = self.run(&["rev-parse", "--git-dir"]).ok()?;
+        let lock = self.root.join(git_dir).join("index.lock");
+        lock.exists().then_some(lock)
+    }
+
+    /// What a killed git that ran between `from` and `until` left in the way:
+    /// its lock on the index, and the copies it makes at the top of the tree
+    /// for a merge driver (`.merge_file_XXXXXX`).
+    ///
+    /// Only an empty lock counts. git fills it before it waits for a person's
+    /// editor or moves the branch, so a lock with content may belong to a
+    /// commit somebody is still writing, or hold the only index that fits the
+    /// branch. With such a lock nothing is reported at all.
+    pub fn left_by_killed_git(&self, from: SystemTime, until: SystemTime) -> Vec<PathBuf> {
+        let made_then = |file: &Path| {
+            let made = std::fs::metadata(file).and_then(|m| m.modified());
+            made.is_ok_and(|made| made >= from && made <= until)
+        };
+        let mut left = Vec::new();
+        if let Some(lock) = self.index_lock() {
+            if !(made_then(&lock) && std::fs::metadata(&lock).is_ok_and(|m| m.len() == 0)) {
+                return left;
+            }
+            left.push(lock);
+        }
+        for entry in std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name();
+            let copy = name.to_str().and_then(|n| n.strip_prefix(".merge_file_"));
+            if copy.is_some_and(|x| x.len() == 6 && x.bytes().all(|b| b.is_ascii_alphanumeric()))
+                && made_then(&entry.path())
+            {
+                left.push(entry.path());
+            }
+        }
+        left
     }
 
     /// MERGE_HEAD while a merge is in progress.
@@ -928,6 +1111,12 @@ impl Repo {
             args: format!("rebase {onto}"),
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         })
+    }
+
+    /// Undo a stopped rebase: back on the branch, at the commit it had, with
+    /// a clean tree. Edits made by hand in the stopped files are discarded.
+    pub fn rebase_abort(&self) -> Result<(), VcsError> {
+        self.run(&["rebase", "--abort"]).map(drop)
     }
 
     // -- merge driver installation -----------------------------------------------

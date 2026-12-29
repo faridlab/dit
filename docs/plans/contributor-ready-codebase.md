@@ -25,7 +25,7 @@ and no production file exceeds ~1,000 lines unless it is genuinely one concept.
 | --- | --- |
 | Language of code, docs, issues and pull requests | English |
 | How contributors agree to the licence | Developer Certificate of Origin: every commit carries `Signed-off-by` (`git commit -s`), checked in CI |
-| Minimum supported Rust version | Stays 1.82; raised only when an important dependency needs it, recorded in `DESIGN.md` §9, reviewed at each release |
+| Minimum supported Rust version | 1.89 since 2026-12-29 (`File::try_lock` for the write lock); raised only when an important dependency needs it, recorded in `DESIGN.md` §9, reviewed at each release |
 | Code owners | @faridlab for every area for now; `CODEOWNERS` is already split by area so maintainers can be added per area |
 | Phase order | As below: documentation first |
 

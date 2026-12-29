@@ -1292,6 +1292,7 @@ impl Dit {
         if !root.join(".dit").join("config.yaml").exists() {
             return Err(Self::not_a_workspace());
         }
+        let _lock = self.lock_for_writing("dit ai init")?;
         let mut report = AgentDocReport::default();
 
         // The agent files this install points — decided first, because the

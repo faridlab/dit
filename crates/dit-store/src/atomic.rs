@@ -8,9 +8,10 @@
 //! target with an atomic rename — readers see either the old bytes or the
 //! new bytes, never a mix.
 
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Write `contents` to `path`, creating parent directories as needed.
 ///
@@ -121,27 +122,63 @@ fn sibling_temp_path(path: &Path) -> PathBuf {
 #[derive(Debug)]
 pub struct LockGuard {
     path: PathBuf,
+    /// Released after the file is gone, by the drop of this field — or by
+    /// the operating system when the process dies.
+    _os: Option<OsLock>,
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        // Best-effort: a lock left behind by a crash is reported by
-        // `dit doctor` and cleared manually — silently stealing it here would
-        // hide the second-writer bug that left it behind.
         let _ = fs::remove_file(&self.path);
     }
 }
 
+/// The operating system's lock on a file, released when this is dropped and
+/// when the process dies.
+#[derive(Debug)]
+pub struct OsLock(File);
+
+impl Drop for OsLock {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a child process another thread is
+        // just starting has a copy of it, and would keep the lock until its
+        // program runs.
+        let _ = self.0.unlock();
+    }
+}
+
+/// The second line of a lock file whose holder also has the operating
+/// system's lock. Without it the holder is an older DIT that never takes
+/// that lock, so its being free says nothing about whether the holder lives.
+const OS_LOCKED: &str = "ends with its process";
+
+/// How long a lock file may stay empty. A holder writes its name at once;
+/// only a power cut leaves the file without it.
+const UNNAMED_FOR: Duration = Duration::from_secs(10);
+
 /// Acquire the workspace write lock, or fail with a message naming the
 /// current holder so the user knows which process to stop.
 ///
-/// The lock is a file created exclusively: creation either wins or observes
-/// an existing holder. It is not an OS-level lock — if the holding process
-/// dies without cleanup the file remains, which is exactly what we want to
-/// surface (`dit doctor`) rather than paper over.
+/// Two things together: a file created exclusively, which names the holder
+/// and which every version of DIT respects, and the operating system's lock
+/// on a second file beside it, which ends with the process. Whoever has the
+/// second and finds the first marked [`OS_LOCKED`] knows its holder died, and
+/// takes over. The second file is never removed, so two processes cannot
+/// hold it as two different files, and only one of them can take over.
 pub fn acquire_lock(path: &Path, holder: &str) -> Result<LockGuard, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("cannot create the lock directory: {e}"))?;
+    }
+    let os = match try_os_lock(&beside(path)) {
+        Ok(os) => Some(os),
+        Err(TryLockError::WouldBlock) => return Err(taken_by(path)),
+        // A file system without such locks: the file alone has to do, and a
+        // crash then leaves it for a person to remove.
+        Err(TryLockError::Error(_)) => None,
+    };
+    if os.is_some() && holder_is_gone(path) {
+        remember_dead_holder(path);
+        let _ = fs::remove_file(path);
     }
     match fs::OpenOptions::new()
         .write(true)
@@ -149,25 +186,118 @@ pub fn acquire_lock(path: &Path, holder: &str) -> Result<LockGuard, String> {
         .open(path)
     {
         Ok(mut f) => {
-            use std::io::Write as _;
-            let _ = writeln!(f, "{holder}");
+            let mark = if os.is_some() { OS_LOCKED } else { "" };
+            let _ = f.write_all(format!("{holder}\n{mark}\n").as_bytes());
             Ok(LockGuard {
                 path: path.to_owned(),
+                _os: os,
             })
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let current = fs::read_to_string(path)
-                .unwrap_or_default()
-                .lines()
-                .next()
-                .unwrap_or("an unknown process")
-                .to_owned();
-            Err(format!(
-                "another DIT process is writing to this workspace: {current}"
-            ))
-        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(taken_by(path)),
         Err(e) => Err(format!("cannot acquire the write lock: {e}")),
     }
+}
+
+fn taken_by(path: &Path) -> String {
+    let holder = lock_holder(path);
+    let holder = if holder.is_empty() {
+        "an unknown process"
+    } else {
+        &holder
+    };
+    format!("another DIT process is writing to this workspace: {holder}")
+}
+
+/// Whether the lock file at `path` was left behind. Only meaningful to who
+/// has the operating system's lock beside it.
+fn holder_is_gone(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    if text.lines().nth(1) == Some(OS_LOCKED) {
+        return true;
+    }
+    let unnamed = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+    unnamed.is_empty() && locked_for(path).is_some_and(|t| t > UNNAMED_FOR)
+}
+
+/// Keep when the dead holder of the lock at `path` took it and when that was
+/// noticed, beside the lock: what a program it ran left behind was made in
+/// between. Best effort — without it nothing is taken for left behind.
+fn remember_dead_holder(path: &Path) {
+    let taken = fs::metadata(path).and_then(|m| m.modified());
+    let nanos = |t: SystemTime| t.duration_since(UNIX_EPOCH).map(|d| d.as_nanos());
+    if let (Ok(Ok(from)), Ok(until)) = (taken.map(nanos), nanos(SystemTime::now())) {
+        let _ = write(&dead_holder_file(path), &format!("{from} {until}"));
+    }
+}
+
+/// When the last holder that died with the lock at `path` took it, and when
+/// another process noticed and took over.
+pub fn dead_holder(path: &Path) -> Option<(SystemTime, SystemTime)> {
+    let text = fs::read_to_string(dead_holder_file(path)).ok()?;
+    let (from, until) = text.split_once(' ')?;
+    let time = |nanos: &str| {
+        let nanos = nanos.trim().parse().ok()?;
+        UNIX_EPOCH.checked_add(Duration::from_nanos(nanos))
+    };
+    Some((time(from)?, time(until)?))
+}
+
+/// Who holds the write lock at `path`, by the name it gave; empty when
+/// nobody does or the holder has not written its name yet.
+pub fn lock_holder(path: &Path) -> String {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    text.lines().next().unwrap_or_default().trim().to_owned()
+}
+
+/// How long the write lock at `path` has been held; `None` when it is free.
+pub fn locked_for(path: &Path) -> Option<Duration> {
+    fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()
+}
+
+/// Wait up to `patience` for the operating system's lock on `path`, a file
+/// kept for nothing else.
+pub fn os_lock(path: &Path, patience: Duration) -> io::Result<OsLock> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let deadline = Instant::now() + patience;
+    loop {
+        match try_os_lock(path) {
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            taken => return taken.map_err(io::Error::from),
+        }
+    }
+}
+
+fn try_os_lock(path: &Path) -> Result<OsLock, TryLockError> {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(TryLockError::Error)?;
+    file.try_lock()?;
+    Ok(OsLock(file))
+}
+
+/// `write.lock` → `write.lock.os`.
+fn beside(path: &Path) -> PathBuf {
+    with_suffix(path, ".os")
+}
+
+/// `write.lock` → `write.lock.dead`.
+fn dead_holder_file(path: &Path) -> PathBuf {
+    with_suffix(path, ".dead")
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
 }
 
 #[cfg(test)]

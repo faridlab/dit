@@ -444,8 +444,7 @@ impl Dit {
         message: &str,
         author: &str,
     ) -> Result<(), DitError> {
-        let lock_path = self.store.layout().write_lock();
-        let lock = crate::acquire_lock_or_busy(&lock_path, author)?;
+        let lock = self.lock_for_writing(author)?;
         let result = (|| {
             let file = self.store.layout().config_yaml();
             dit_store::atomic::write(&file, &dit_parse::write_config(&config))?;

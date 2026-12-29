@@ -48,6 +48,10 @@ own date when it is.
 
 ## Not checked
 
+- What a server does with colliding changes since [ADR 0040](adr/0040-a-team-server-holds-colliding-changes-on-a-branch.md).
+  The "Conflict" row above is the old behaviour. To be run in the same containers once it is released: change the same
+  line of a page on both sides; save an issue in the browser (201); the forge has `dit-held/…`; merge it from the
+  workstation; the server says `synced` and the branch is gone.
 - A real server, DNS name, firewall, or certificate from a public authority.
 - GitHub, GitLab or any other hosted forge. The one-repository rule for deploy keys is from GitHub's documentation.
 - systemd on x86_64, and x86_64 on real hardware.

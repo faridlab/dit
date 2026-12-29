@@ -13,7 +13,7 @@ describe("syncWords", () => {
 
   it("says a passing failure passes by itself, and never names git's machinery", () => {
     expect(syncWords(sync("offline", false, "`git fetch` failed"))).toContain("trying again by itself");
-    for (const state of ["cannot sync", "dirty tree", "needs a human", "failed"]) {
+    for (const state of ["cannot sync", "dirty tree", "needs a human", "held", "set aside", "failed"]) {
       expect(syncWords(sync(state, true))).not.toMatch(/commit|rebase|conflict|dirty/i);
     }
     expect(syncWords(sync("synced", false))).toBe("In sync");

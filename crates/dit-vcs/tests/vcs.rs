@@ -16,6 +16,8 @@ use dit_vcs::git::{Repo, VcsError};
 #[cfg(unix)]
 use dit_vcs::git::RebaseOutcome;
 use dit_vcs::sync::{self, SyncOptions};
+#[cfg(unix)]
+use dit_vcs::sync::{HeldCommits, OnConflict, SyncReport};
 
 /// A repo-local identity so commits never depend on the machine's global
 /// git config (which may sign, rename, or refuse).
@@ -867,4 +869,608 @@ fn a_typed_name_cannot_write_into_the_commit() {
         assert!(!header.contains("\nparent 1\n"), "{object}");
     }
     repo.git(&["fsck", "--strict"]).unwrap();
+}
+
+/// Leave `local` stopped in a rebase: both sides changed the same file and
+/// the merge driver could not settle it. Returns local's own commit.
+#[cfg(unix)]
+fn collide(root: &Path, upstream: &Repo, local: &Repo) -> String {
+    install_script_driver(
+        local,
+        root,
+        "#!/bin/sh\nprintf '<<<<<<< ours\\n%s=======\\n%s>>>>>>> theirs\\n' \"$(cat \"$2\")\" \"$(cat \"$3\")\" > \"$2\"\nexit 1\n",
+    );
+    commit_file(upstream, "issue.md", "upstream version\n", "remote edit");
+    upstream.push("origin", "main").unwrap();
+    commit_file(local, "issue.md", "local version\n", "local edit")
+}
+
+/// Commit one DIT file and return the commit.
+fn commit_file(repo: &Repo, name: &str, contents: &str, message: &str) -> String {
+    dit_file(repo.root(), name, contents);
+    repo.add(".").unwrap();
+    repo.commit(message).unwrap().unwrap()
+}
+
+#[test]
+#[cfg(unix)]
+fn aborting_a_stopped_rebase_restores_the_branch_and_a_clean_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let mine = collide(tmp.path(), &upstream, &local);
+    local.fetch("origin", "main").unwrap();
+    assert!(matches!(
+        local.rebase("origin/main").unwrap(),
+        RebaseOutcome::Conflicted(_)
+    ));
+
+    local.rebase_abort().unwrap();
+    assert!(!local.rebase_in_progress());
+    assert!(local.is_clean().unwrap());
+    assert_eq!(local.current_branch().unwrap(), "main");
+    assert_eq!(local.head().unwrap(), mine);
+}
+
+#[test]
+fn the_oldest_unpushed_commit_stays_the_same_while_commits_are_added() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let oldest = || local.oldest_unpushed("origin", "main").unwrap();
+    assert_eq!(oldest(), None, "level with the remote");
+    let first = commit_file(&local, "a.md", "1\n", "first");
+    assert_eq!(oldest().as_deref(), Some(first.as_str()));
+    commit_file(&local, "a.md", "2\n", "second");
+    assert_eq!(oldest().as_deref(), Some(first.as_str()));
+}
+
+#[test]
+fn pushing_to_a_held_branch_never_overwrites_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let mine = commit_file(&local, "a.md", "mine\n", "mine");
+    assert_eq!(local.remote_tip("origin", "dit-held/x").unwrap(), None);
+    local.push_commit_to("origin", &mine, "dit-held/x").unwrap();
+    let tip = || local.remote_tip("origin", "dit-held/x").unwrap();
+    assert_eq!(tip().as_deref(), Some(mine.as_str()));
+
+    // Someone else adds to the branch; ours no longer fits on top.
+    upstream.fetch("origin", "dit-held/x").unwrap();
+    upstream
+        .git(&["checkout", "-b", "x", "FETCH_HEAD"])
+        .unwrap();
+    let theirs = commit_file(&upstream, "b.md", "theirs\n", "theirs");
+    upstream
+        .push_commit_to("origin", &theirs, "dit-held/x")
+        .unwrap();
+    let more = commit_file(&local, "a.md", "more\n", "more");
+    assert!(local.push_commit_to("origin", &more, "dit-held/x").is_err());
+    assert_eq!(tip().as_deref(), Some(theirs.as_str()));
+}
+
+#[test]
+fn a_remote_branch_is_deleted_only_at_the_tip_that_was_checked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let old = commit_file(&local, "a.md", "1\n", "first");
+    let new = commit_file(&local, "a.md", "2\n", "second");
+    local.push_commit_to("origin", &new, "dit-held/x").unwrap();
+
+    // The tip moved from `old` to `new` after somebody looked.
+    assert!(local
+        .delete_remote_branch_at("origin", "dit-held/x", &old)
+        .is_err());
+    assert_eq!(
+        local.remote_tip("origin", "dit-held/x").unwrap(),
+        Some(new.clone())
+    );
+
+    local
+        .delete_remote_branch_at("origin", "dit-held/x", &new)
+        .unwrap();
+    assert_eq!(local.remote_tip("origin", "dit-held/x").unwrap(), None);
+}
+
+#[test]
+fn a_held_mark_is_listed_and_is_not_pushed_with_main() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    assert!(local.held_marks().unwrap().is_empty());
+    let mine = commit_file(&local, "a.md", "mine\n", "mine");
+    local.mark_held("abc123", &mine).unwrap();
+    assert_eq!(
+        local.held_marks().unwrap(),
+        [("abc123".to_owned(), mine.clone())]
+    );
+
+    local.push("origin", "main").unwrap();
+    let refs = local.git(&["ls-remote", "origin"]).unwrap();
+    assert!(!refs.contains("refs/dit"), "{refs}");
+    local.unmark_held("abc123").unwrap();
+    assert!(local.held_marks().unwrap().is_empty());
+}
+
+/// One sync as a team server runs it, given what its previous one held.
+#[cfg(unix)]
+fn hold(repo: &Repo, last: Option<&HeldCommits>) -> SyncReport {
+    sync::sync(repo, &mut hold_opts(last)).unwrap()
+}
+
+#[cfg(unix)]
+fn hold_opts(last: Option<&HeldCommits>) -> SyncOptions {
+    SyncOptions {
+        retry_delay: std::time::Duration::ZERO,
+        on_conflict: OnConflict::Hold,
+        last_held: last.cloned(),
+        ..SyncOptions::default()
+    }
+}
+
+/// Merge a held branch into main as a developer does, keeping this text for
+/// the file both sides changed. Not pushed.
+#[cfg(unix)]
+fn merge_held(dev: &Repo, branch: &str, text: &str) {
+    dev.fetch("origin", branch).unwrap();
+    assert!(dev.git(&["merge", "FETCH_HEAD"]).is_err(), "it collides");
+    commit_file(dev, "issue.md", text, "merge what the server held");
+}
+
+#[cfg(unix)]
+fn tip_of(repo: &Repo, branch: &str) -> Option<String> {
+    repo.remote_tip("origin", branch).unwrap()
+}
+
+#[test]
+#[cfg(unix)]
+fn a_held_sync_leaves_the_clone_clean_and_keeps_its_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let mine = collide(tmp.path(), &upstream, &local);
+
+    let report = hold(&local, None);
+    let held = report.held.clone().expect("held");
+    assert_eq!(held.branch, format!("dit-held/{}", &mine[..12]));
+    assert_eq!((held.commits, held.push_error), (1, None));
+    assert_eq!(held.paths, [Path::new(".dit/issues/issue.md")]);
+    assert_eq!(report.needs_human.len(), 1, "{report:?}");
+    assert!(!local.rebase_in_progress());
+    assert!(local.is_clean().unwrap());
+    assert_eq!(local.head().unwrap(), mine);
+    assert_eq!(tip_of(&local, &held.branch), Some(mine));
+    assert_eq!(tip_of(&local, "main"), Some(upstream.head().unwrap()));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_held_sync_does_not_rebase_again_until_main_takes_the_branch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, local_dir) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    let first = hold(&local, None).held.expect("held");
+
+    // A rebase would check the file out again, twice.
+    let file = local_dir.join(".dit/issues/issue.md");
+    let written = || fs::metadata(&file).unwrap().modified().unwrap();
+    let before = written();
+    let more = commit_file(&local, "other.md", "later\n", "later save");
+    let second = hold(&local, Some(&first)).held.expect("still held");
+    assert_eq!(written(), before, "the working tree was not touched");
+    assert_eq!(second.branch, first.branch);
+    assert_eq!(second.commits, 2);
+    assert_eq!(tip_of(&local, &second.branch), Some(more.clone()));
+
+    // A restart forgets what was held: one attempt, the same answer.
+    let third = hold(&local, None).held.expect("still held");
+    assert_eq!(third, second);
+    assert_eq!(local.head().unwrap(), more);
+}
+
+#[test]
+#[cfg(unix)]
+fn merging_the_held_branch_into_main_frees_the_clone() {
+    // With and without a save the developer had not seen when they merged.
+    for late_save in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+        let mine = collide(tmp.path(), &upstream, &local);
+        let held = hold(&local, None).held.expect("held");
+        merge_held(&upstream, &held.branch, "both\n");
+        upstream.push("origin", "main").unwrap();
+        if late_save {
+            commit_file(&local, "late.md", "late\n", "late save");
+        }
+
+        let report = hold(&local, Some(&held));
+        assert_eq!(report.held, None, "{report:?}");
+        assert!(report.needs_human.is_empty(), "{report:?}");
+        assert_eq!(report.pushed, usize::from(late_save));
+        local.fetch("origin", "main").unwrap();
+        assert_eq!(local.behind_count("origin", "main").unwrap(), 0);
+        assert_eq!(local.rev_list_count("origin/main..HEAD").unwrap(), 0);
+        assert!(local.is_ancestor(&mine, "origin/main"), "same commit id");
+        let mut subjects = local.log_lines("HEAD", "%s").unwrap();
+        let all = subjects.len();
+        subjects.sort();
+        subjects.dedup();
+        assert_eq!(subjects.len(), all, "nothing was applied twice");
+        assert_eq!(tip_of(&local, &held.branch), None, "the branch is gone");
+        assert!(local.held_marks().unwrap().is_empty());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_held_branch_with_someone_elses_commits_is_never_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    let held = hold(&local, None).held.expect("held");
+
+    // A developer merges the branch, then puts more work on the branch
+    // itself and does not merge that.
+    merge_held(&upstream, &held.branch, "both\n");
+    upstream.push("origin", "main").unwrap();
+    let extra = commit_file(&upstream, "extra.md", "unmerged\n", "extra work");
+    upstream
+        .push_commit_to("origin", &extra, &held.branch)
+        .unwrap();
+
+    let report = hold(&local, Some(&held));
+    assert_eq!(report.held, None, "the server recovered: {report:?}");
+    assert_eq!(tip_of(&local, &held.branch), Some(extra));
+    assert!(
+        report.notices.iter().any(|n| n.contains(&held.branch)),
+        "{report:?}"
+    );
+    // Said until somebody has dealt with it: a developer merges the rest.
+    assert_eq!(hold(&local, None).notices.len(), 1);
+    upstream.fetch("origin", "main").unwrap();
+    upstream.git(&["merge", "origin/main"]).unwrap();
+    upstream.push("origin", "main").unwrap();
+    assert!(hold(&local, None).notices.is_empty());
+    assert_eq!(tip_of(&local, &held.branch), None);
+}
+
+/// An operator threw the clone's commits away while they were held: the
+/// branch on the forge is the only place left that has them.
+#[test]
+#[cfg(unix)]
+fn a_held_branch_whose_changes_never_reached_main_is_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let mine = collide(tmp.path(), &upstream, &local);
+    let held = hold(&local, None).held.expect("held");
+    local.git(&["reset", "--hard", "origin/main"]).unwrap();
+
+    let report = hold(&local, Some(&held));
+    assert_eq!(report.held, None, "{report:?}");
+    assert_eq!(tip_of(&local, &held.branch), Some(mine.clone()));
+    assert!(
+        report.notices.iter().any(|n| n.contains(&held.branch)),
+        "{report:?}"
+    );
+
+    // Somebody who deletes the branch has dealt with it.
+    upstream
+        .delete_remote_branch_at("origin", &held.branch, &mine)
+        .unwrap();
+    assert!(hold(&local, None).notices.is_empty());
+    assert_eq!(local.held_marks().unwrap(), []);
+}
+
+/// A squash or a cherry-pick makes new commits. The change arrived, so a
+/// running loop has to notice that `main` moved and try again.
+#[test]
+#[cfg(unix)]
+fn a_held_sync_tries_again_when_the_remote_moves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    let held = hold(&local, None).held.expect("held");
+    merge_held(&upstream, &held.branch, "local version\n");
+    // The same content in one ordinary commit, as a forge's squash makes it.
+    upstream.git(&["reset", "--soft", "origin/main"]).unwrap();
+    upstream.commit("squash of the held branch").unwrap();
+    upstream.push("origin", "main").unwrap();
+
+    let report = hold(&local, Some(&held));
+    assert_eq!(report.held, None, "{report:?}");
+    assert_eq!(local.head().unwrap(), upstream.head().unwrap());
+}
+
+/// The change is in main as another commit with the same patch: nothing is
+/// lost with the branch.
+#[test]
+#[cfg(unix)]
+fn a_held_branch_whose_changes_are_all_in_main_is_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    commit_file(&local, "other.md", "a second change\n", "second");
+    let held = hold(&local, None).held.expect("held");
+    // Take the colliding change back, so everything can be picked as it is.
+    commit_file(&upstream, "issue.md", "base\n", "take it back");
+    upstream.fetch("origin", &held.branch).unwrap();
+    upstream
+        .git(&["cherry-pick", "HEAD~2..FETCH_HEAD"])
+        .unwrap();
+    upstream.push("origin", "main").unwrap();
+    local.fetch("origin", "main").unwrap();
+    local.git(&["reset", "--hard", "origin/main"]).unwrap();
+
+    let report = hold(&local, Some(&held));
+    assert!(report.notices.is_empty(), "{report:?}");
+    assert_eq!(tip_of(&local, &held.branch), None);
+}
+
+/// The other side took its change back, so the clone catches up without a
+/// merge: its commits are replayed, and the old ones are only on the branch.
+#[test]
+#[cfg(unix)]
+fn a_held_branch_with_only_this_clones_commits_goes_when_it_recovers_by_itself() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    let held = hold(&local, None).held.expect("held");
+    commit_file(&upstream, "issue.md", "base\n", "take it back");
+    upstream.push("origin", "main").unwrap();
+
+    let report = hold(&local, Some(&held));
+    assert_eq!((report.held, report.pushed), (None, 1));
+    assert!(report.notices.is_empty(), "{:?}", report.notices);
+    assert_eq!(tip_of(&local, &held.branch), None);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_stopped_rebase_found_at_the_start_is_undone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let mine = collide(tmp.path(), &upstream, &local);
+    sync::sync(&local, &mut SyncOptions::default()).unwrap();
+    assert!(local.rebase_in_progress());
+
+    let report = hold(&local, None);
+    assert!(report.held.is_some(), "{report:?}");
+    assert!(report.notices.is_empty(), "nothing extra: {report:?}");
+    assert!(!local.rebase_in_progress());
+    assert!(local.is_clean().unwrap());
+    assert_eq!(local.head().unwrap(), mine);
+}
+
+/// Somebody marked the files resolved but never continued the rebase, and
+/// saves went on: those commits are only on the stopped rebase.
+#[test]
+#[cfg(unix)]
+fn a_save_on_top_of_a_stopped_rebase_is_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    sync::sync(&local, &mut SyncOptions::default()).unwrap();
+    let saved = commit_file(&local, "saved.md", "saved\n", "a save");
+
+    let report = hold(&local, None);
+    assert!(report.held.is_some(), "{report:?}");
+    let kept = format!("refs/dit/undone/{}", &saved[..12]);
+    assert_eq!(local.resolve(&kept).unwrap(), saved);
+    assert!(
+        report.notices.iter().any(|n| n.contains(&kept)),
+        "{report:?}"
+    );
+    // The forge could not be reached at that moment, or nobody looked yet:
+    // it is said again until the ref is gone.
+    assert_eq!(hold(&local, None).notices, report.notices);
+    local.git(&["update-ref", "-d", &kept]).unwrap();
+    assert!(hold(&local, None).notices.is_empty());
+}
+
+/// git killed in the middle leaves its lock on the index, and then neither
+/// the undo nor any save works. A lock is only taken for such a one when a
+/// killed writer can have left it, and never when git had filled it: then
+/// somebody may still be writing the message of a commit.
+#[test]
+#[cfg(unix)]
+fn only_what_a_killed_git_left_is_removed_and_only_where_nobody_works() {
+    let minutes = |n: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(60 * n);
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    dit_vcs::sync(&local, &mut SyncOptions::default()).unwrap();
+    assert!(local.rebase_in_progress());
+    let lock = local.root().join(".git/index.lock");
+    // The copies a merge driver works on are left as well.
+    let copy = local.root().join(".merge_file_1LvrC2");
+    let leave = |content: &str, made| {
+        for file in [&lock, &copy] {
+            std::fs::write(file, content).unwrap();
+            let file = std::fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(made).unwrap();
+        }
+    };
+    let killed = |on_conflict| SyncOptions {
+        on_conflict,
+        killed_writer: Some((minutes(6), minutes(4))),
+        ..hold_opts(None)
+    };
+
+    for (content, made, on_conflict) in [
+        ("DIRC", minutes(5), OnConflict::Hold),
+        ("", minutes(7), OnConflict::Hold),
+        ("", minutes(3), OnConflict::Hold),
+        ("", minutes(5), OnConflict::Stop),
+    ] {
+        leave(content, made);
+        assert!(dit_vcs::sync(&local, &mut killed(on_conflict)).is_err());
+        assert!(lock.exists() && copy.exists(), "{content:?} {made:?}");
+    }
+    leave("", minutes(5));
+    assert!(dit_vcs::sync(&local, &mut hold_opts(None)).is_err());
+    assert!(lock.exists(), "no writer was killed");
+
+    let report = dit_vcs::sync(&local, &mut killed(OnConflict::Hold)).unwrap();
+    assert!(report.held.is_some(), "{report:?}");
+    assert!(!lock.exists() && !copy.exists());
+}
+
+/// Some of this clone's own commits were replayed before the stop, one of
+/// them by the merge driver: they are all still on the branch, so nothing
+/// was made on top and nobody is told to look.
+#[test]
+#[cfg(unix)]
+fn a_partly_replayed_rebase_leaves_nothing_to_look_at() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    // `easy.md` is settled by the driver, everything else is not.
+    install_script_driver(
+        &local,
+        tmp.path(),
+        "#!/bin/sh\ncase $5 in *easy.md) echo settled > \"$2\"; exit 0;; esac\nexit 1\n",
+    );
+    local.git(&["reset", "--hard", "HEAD~1"]).unwrap();
+    commit_file(&local, "plain.md", "plain\n", "replays as it is");
+    commit_file(&local, "easy.md", "mine\n", "the driver settles it");
+    commit_file(&local, "issue.md", "local version\n", "stops");
+    commit_file(&upstream, "easy.md", "theirs\n", "theirs");
+    upstream.push("origin", "main").unwrap();
+    let before = local.head().unwrap();
+
+    let report = hold(&local, None);
+    assert!(report.held.is_some(), "{report:?}");
+    assert!(report.notices.is_empty(), "{report:?}");
+    assert_eq!(local.head().unwrap(), before);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_rebase_that_fails_without_a_conflict_is_undone_and_not_held() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    install_script_driver(&local, tmp.path(), "#!/bin/sh\nexit 0\n");
+    commit_file(&upstream, "theirs.md", "theirs\n", "remote edit");
+    upstream.push("origin", "main").unwrap();
+    let mine = commit_file(&local, "mine.md", "mine\n", "local edit");
+    // git stops halfway: it cannot sign the commit it makes.
+    local.git(&["config", "commit.gpgsign", "true"]).unwrap();
+    local
+        .git(&["config", "gpg.program", "/usr/bin/false"])
+        .unwrap();
+
+    let failed = sync::sync(&local, &mut hold_opts(None)).unwrap_err();
+    assert!(matches!(failed, VcsError::Git { .. }), "{failed}");
+    assert!(!local.rebase_in_progress(), "saving must go on working");
+    assert!(local.is_clean().unwrap());
+    assert_eq!(local.head().unwrap(), mine);
+    assert!(!local
+        .git(&["ls-remote", "origin"])
+        .unwrap()
+        .contains("dit-held"));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_held_branch_the_remote_refuses_is_reported_not_forced() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, bare, local, _) = workspace_with_remote(tmp.path());
+    let mine = collide(tmp.path(), &upstream, &local);
+    let first = hold(&local, None).held.expect("held");
+
+    let hook = bare.join("hooks/pre-receive");
+    write(
+        &hook,
+        "#!/bin/sh\nwhile read -r _ _ ref; do case $ref in refs/heads/dit-held/*) exit 1;; esac; done\n",
+    );
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    commit_file(&local, "other.md", "later\n", "later save");
+    let second = hold(&local, Some(&first)).held.expect("held");
+    let why = second.push_error.expect("the refusal is reported");
+    assert!(why.starts_with("the forge does not accept"), "{why}");
+    assert!(why.contains("pre-receive"), "git's own words follow: {why}");
+    // The mark is what the forge has, not what this clone has.
+    assert_eq!(tip_of(&local, &first.branch), Some(mine.clone()));
+    let id = first.branch.trim_start_matches("dit-held/").to_owned();
+    assert_eq!(local.held_marks().unwrap(), [(id, mine)]);
+
+    // The refusal ends, and the next sync sends what waited.
+    fs::remove_file(&hook).unwrap();
+    let third = hold(&local, Some(&first)).held.expect("held");
+    assert_eq!(third.push_error, None);
+    assert_eq!(tip_of(&local, &first.branch), Some(local.head().unwrap()));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_held_branch_someone_else_moved_is_not_overwritten() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    let held = hold(&local, None).held.expect("held");
+    upstream.fetch("origin", &held.branch).unwrap();
+    upstream
+        .git(&["checkout", "-b", "held", "FETCH_HEAD"])
+        .unwrap();
+    let theirs = commit_file(&upstream, "extra.md", "theirs\n", "extra work");
+    upstream
+        .push_commit_to("origin", &theirs, &held.branch)
+        .unwrap();
+
+    commit_file(&local, "other.md", "later\n", "later save");
+    let next = hold(&local, Some(&held)).held.expect("held");
+    let why = next.push_error.expect("the refusal is reported");
+    assert!(why.starts_with("someone else added changes"), "{why}");
+    assert_eq!(tip_of(&local, &held.branch), Some(theirs));
+}
+
+/// Closing a pull request can delete its branch on the forge.
+#[test]
+#[cfg(unix)]
+fn a_held_branch_deleted_before_it_was_merged_is_pushed_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let mine = collide(tmp.path(), &upstream, &local);
+    let held = hold(&local, None).held.expect("held");
+    upstream
+        .delete_remote_branch_at("origin", &held.branch, &mine)
+        .unwrap();
+
+    assert!(hold(&local, Some(&held)).held.is_some());
+    assert_eq!(tip_of(&local, &held.branch), Some(mine));
+}
+
+/// The guard is the workspace's write lock: no writer may see the rebase.
+/// The guard here also saves the moment it is let go, as a waiting writer
+/// would, and that save must reach the held branch.
+#[test]
+#[cfg(unix)]
+fn the_guard_is_held_until_the_rebase_is_undone() {
+    struct Guard<'a> {
+        repo: &'a Repo,
+        seen: &'a std::cell::RefCell<Vec<bool>>,
+    }
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) {
+            let mut seen = self.seen.borrow_mut();
+            seen.push(self.repo.rebase_in_progress());
+            let name = format!("save-{}.md", seen.len());
+            commit_file(self.repo, &name, "saved\n", "a waiting save");
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    // Both undos: of a rebase found stopped, and of the sync's own.
+    sync::sync(&local, &mut SyncOptions::default()).unwrap();
+    let seen = std::cell::RefCell::new(Vec::new());
+    let report = sync::sync_guarded(&local, &mut hold_opts(None), || {
+        Ok(Guard {
+            repo: &local,
+            seen: &seen,
+        })
+    })
+    .unwrap();
+
+    assert_eq!(*seen.borrow(), [false, false]);
+    let held = report.held.expect("held");
+    assert_eq!(held.commits, 3, "the edit and two saves");
+    assert_eq!(tip_of(&local, &held.branch), Some(local.head().unwrap()));
 }
