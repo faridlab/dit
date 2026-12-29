@@ -63,8 +63,8 @@ impl std::fmt::Display for Document {
 pub enum Value {
     Scalar(Option<String>),
     Seq(Vec<String>),
-    /// Nested block mapping — kept verbatim; DIT's own schema never emits one
-    /// inside issue frontmatter, but older/newer clients might.
+    /// Nested block mapping, kept verbatim. The one DIT writes itself is an
+    /// issue's `ai_context`; any other comes from a newer client or by hand.
     Map(Vec<String>),
 }
 
@@ -158,13 +158,7 @@ impl Document {
 
     /// The parsed value of a key.
     pub fn get(&self, key: &str) -> Option<Value> {
-        let Entry::Pair { raw, .. } = self
-            .entries
-            .iter()
-            .find(|e| matches!(e, Entry::Pair { key: k, .. } if k == key))?
-        else {
-            return None;
-        };
+        let raw = self.entry(key)?;
         let first = raw.first()?;
         let (_, value_part) = split_key_line(first)?;
         Some(parse_value(value_part, &raw[1..]))
@@ -201,24 +195,122 @@ impl Document {
                 return;
             }
         }
-        // New key: insert after the last Pair so trailing comments stay last.
-        let idx = self
+        self.insert_pair(key, vec![new_line]);
+    }
+
+    /// One entry as written: its key line, then its continuation lines.
+    pub fn entry(&self, key: &str) -> Option<&[String]> {
+        self.entries_of(key).first().copied()
+    }
+
+    /// Every entry of a key. A file should hold one; a merge done without
+    /// DIT's driver can leave two, and [`Document::get`] reads the first.
+    pub(crate) fn entries_of(&self, key: &str) -> Vec<&[String]> {
+        self.entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Pair { key: k, raw } if k == key => Some(raw.as_slice()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Set (or insert) a key whose value is the block `lines` below it, each
+    /// starting with a space or a dash; anything else would not parse and is
+    /// refused.
+    /// The key keeps its place. A comment on its line moves to its own line
+    /// above: the reader takes a block only below a bare `key:`.
+    pub fn set_block(&mut self, key: &str, lines: &[String]) -> Result<(), FrontmatterError> {
+        let bad = |line: usize, text: &str| FrontmatterError::BadEntry {
+            line,
+            text: text.to_owned(),
+        };
+        if lines.is_empty() {
+            return Err(bad(1, key));
+        }
+        if let Some(i) = lines
+            .iter()
+            .position(|l| !l.starts_with([' ', '-']) || l.contains('\n'))
+        {
+            return Err(bad(i + 1, &lines[i]));
+        }
+        let mut raw = vec![format!("{key}:")];
+        raw.extend_from_slice(lines);
+        let at = self
+            .entries
+            .iter()
+            .position(|e| matches!(e, Entry::Pair { key: k, .. } if k == key));
+        let Some(at) = at else {
+            self.insert_pair(key, raw);
+            return Ok(());
+        };
+        let comment = self
+            .entry(key)
+            .and_then(|old| split_trailing_comment(old.first()?))
+            .map(|(_, comment)| comment.to_owned());
+        self.entries[at] = Entry::Pair {
+            key: key.to_owned(),
+            raw,
+        };
+        if let Some(comment) = comment {
+            self.entries.insert(at, Entry::Loose(comment));
+        }
+        Ok(())
+    }
+
+    /// Put an unresolved conflict where a key's entry is, markers included.
+    /// What this writes does not parse until a person has settled it, which
+    /// is the point; only the merge driver has a use for it.
+    pub fn set_unresolved(&mut self, key: &str, lines: Vec<String>) {
+        for e in &mut self.entries {
+            if let Entry::Pair { key: k, raw } = e {
+                if k == key {
+                    *raw = lines;
+                    return;
+                }
+            }
+        }
+        self.insert_pair(key, lines);
+    }
+
+    /// Add a new key after the last one, so trailing comments stay last.
+    fn insert_pair(&mut self, key: &str, raw: Vec<String>) {
+        let last = self
             .entries
             .iter()
             .rposition(|e| matches!(e, Entry::Pair { .. }));
         let entry = Entry::Pair {
             key: key.to_owned(),
-            raw: vec![new_line],
+            raw,
         };
-        match idx {
-            Some(i) => self.entries.insert(i + 1, entry),
-            None => self.entries.insert(0, entry),
-        }
+        self.entries.insert(last.map_or(0, |i| i + 1), entry);
     }
 
     pub fn remove(&mut self, key: &str) {
         self.entries
             .retain(|e| !matches!(e, Entry::Pair { key: k, .. } if k == key));
+    }
+
+    /// Remove every entry of a key but the first `keep`. The comment lines
+    /// inside them stay where they are.
+    pub(crate) fn remove_but_comments(&mut self, key: &str, keep: usize) {
+        let mut seen = 0;
+        let mut entries = Vec::with_capacity(self.entries.len());
+        for entry in std::mem::take(&mut self.entries) {
+            match entry {
+                Entry::Pair { key: k, raw } if k == key => {
+                    seen += 1;
+                    if seen <= keep {
+                        entries.push(Entry::Pair { key: k, raw });
+                    } else {
+                        let comments = raw.into_iter().filter(|l| l.trim_start().starts_with('#'));
+                        entries.extend(comments.map(Entry::Loose));
+                    }
+                }
+                other => entries.push(other),
+            }
+        }
+        self.entries = entries;
     }
 
     /// True when both documents carry the same parsed value for `key`.
@@ -246,7 +338,7 @@ fn keep_trailing_comment(old: &str, new_line: &str) -> String {
 }
 
 /// Split a value from an unquoted trailing comment. Quoted `#` stays in value.
-fn split_trailing_comment(value: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_trailing_comment(value: &str) -> Option<(&str, &str)> {
     let mut scan = QuoteScan::new();
     let mut prev: Option<char> = None;
     let mut chars = value.char_indices().peekable();
@@ -394,7 +486,7 @@ fn parse_flow_seq(s: &str) -> Vec<String> {
 
 /// Strip one layer of matching quotes, if present. Inside single quotes
 /// `''` is YAML's spelling of one `'`; double quotes undo no escapes.
-fn unquote(s: &str) -> String {
+pub(crate) fn unquote(s: &str) -> String {
     let s = s.trim();
     if s.len() >= 2 {
         let bytes = s.as_bytes();
@@ -449,7 +541,9 @@ pub fn serialize_scalar(s: &str) -> String {
         && !s.contains(": ")
         && !s.contains(" #")
         && !s.contains(['\n', '\r', '\t'])
-        && !ambiguous_lookalike;
+        && !ambiguous_lookalike
+        // The reader's own rule: a bracket or quote it would wait on forever.
+        && validate_value("", s).is_ok();
     if safe {
         return s.to_owned();
     }
@@ -560,6 +654,27 @@ mod tests {
         }
     }
 
+    /// `Restore [draft` was written bare, and the reader takes the bracket for
+    /// a list that never closes: the file no longer parsed, so the issue was
+    /// gone from every command.
+    #[test]
+    fn a_value_the_reader_would_not_take_bare_is_quoted() {
+        for value in [
+            "Restore [draft",
+            "Close ] first",
+            "Save, 'then stop",
+            "Keep ['x",
+            "a:\u{a0}'b",
+        ] {
+            let written = serialize_scalar(value);
+            let doc = Document::parse(&format!("---\ntitle: {written}\n---\n"))
+                .unwrap_or_else(|e| panic!("written as {written}: {e}"));
+            assert_eq!(doc.get_str("title").unwrap().unwrap(), value);
+        }
+        // Brackets that close are read bare, so they keep their spelling.
+        assert_eq!(serialize_scalar("Fix [auth] login"), "Fix [auth] login");
+    }
+
     /// Values the old writer already spelled faithfully keep their exact
     /// bytes, so no workspace sees a diff from this fix.
     #[test]
@@ -576,6 +691,96 @@ mod tests {
         let doc = Document::parse(input).unwrap();
         assert_eq!(doc.get_str("a").unwrap().unwrap(), "x, y # not a comment");
         assert_eq!(doc.get_list("b").unwrap(), vec!["p q", "r"]);
+    }
+
+    const NESTED: &str =
+        "---\ntitle: x\nbrief:\n  a: 1\n  b:\n    - c\nstatus: todo\n# last\n---\nBody.\n";
+
+    fn lines(text: &[&str]) -> Vec<String> {
+        text.iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    #[test]
+    fn entry_returns_the_key_line_and_its_continuation() {
+        let doc = Document::parse(NESTED).unwrap();
+        assert_eq!(
+            doc.entry("brief").unwrap(),
+            lines(&["brief:", "  a: 1", "  b:", "    - c"])
+        );
+        assert_eq!(doc.entry("status").unwrap(), lines(&["status: todo"]));
+        assert_eq!(doc.entry("missing"), None);
+    }
+
+    #[test]
+    fn set_block_replaces_a_block_in_place() {
+        let mut doc = Document::parse(NESTED).unwrap();
+        doc.set_block("brief", &lines(&["  a: 2"])).unwrap();
+        assert_eq!(
+            doc.to_string(),
+            NESTED.replace("  a: 1\n  b:\n    - c\n", "  a: 2\n")
+        );
+    }
+
+    #[test]
+    fn set_block_inserts_a_new_key_after_the_last_pair() {
+        let mut doc = Document::parse("---\ntitle: x\n# last\n---\nBody.\n").unwrap();
+        doc.set_block("brief", &lines(&["  a: 1"])).unwrap();
+        assert_eq!(
+            doc.to_string(),
+            "---\ntitle: x\nbrief:\n  a: 1\n# last\n---\nBody.\n"
+        );
+    }
+
+    #[test]
+    fn set_block_writes_a_key_line_without_trailing_space() {
+        let mut doc = Document::parse("---\nbrief: \n  a: 1\n---\n").unwrap();
+        doc.set_block("brief", &lines(&["  a: 2"])).unwrap();
+        assert_eq!(doc.to_string(), "---\nbrief:\n  a: 2\n---\n");
+    }
+
+    /// The reader takes a block only below a bare `key:`. A comment left on
+    /// the key line would make the file unreadable, so it moves above it.
+    #[test]
+    fn set_block_keeps_a_comment_of_the_key_line_where_the_file_still_parses() {
+        let mut doc = Document::parse("---\nbrief: # for the pilot\nstatus: todo\n---\n").unwrap();
+        doc.set_block("brief", &lines(&["  a: 1"])).unwrap();
+        let out = doc.to_string();
+        assert_eq!(
+            out,
+            "---\n# for the pilot\nbrief:\n  a: 1\nstatus: todo\n---\n"
+        );
+        assert_eq!(Document::parse(&out).unwrap(), doc);
+    }
+
+    #[test]
+    fn set_block_refuses_a_line_that_would_not_parse() {
+        let mut doc = Document::parse(NESTED).unwrap();
+        for bad in [
+            vec![],
+            lines(&["a: 1"]),
+            lines(&["  a: 1", ""]),
+            lines(&["  a\nb"]),
+        ] {
+            assert!(
+                matches!(
+                    doc.set_block("brief", &bad),
+                    Err(FrontmatterError::BadEntry { .. })
+                ),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(doc.to_string(), NESTED, "a refusal changes nothing");
+    }
+
+    #[test]
+    fn a_document_edited_with_set_block_parses_back_to_the_same_value() {
+        let mut doc = Document::parse(NESTED).unwrap();
+        doc.set_block("brief", &lines(&["  # why", "  a: 1", "    odd: x"]))
+            .unwrap();
+        doc.set_block("other", &lines(&["  z: 1"])).unwrap();
+        let back = Document::parse(&doc.to_string()).unwrap();
+        assert_eq!(back, doc);
+        assert!(back.same_value(&doc, "brief"));
     }
 
     #[test]
