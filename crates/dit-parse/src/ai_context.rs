@@ -134,12 +134,7 @@ impl Block {
                 self.inner.set_raw(key, written);
             }
         }
-        for (field, list) in [
-            (AiField::Acceptance, &draft.acceptance),
-            (AiField::OutOfScope, &draft.out_of_scope),
-            (AiField::Docs, &draft.docs),
-            (AiField::Code, &draft.code),
-        ] {
+        for (field, list) in lists(&draft) {
             let key = field.as_str();
             if items(&self.inner, field).as_ref() == Ok(list) {
                 continue;
@@ -148,11 +143,7 @@ impl Block {
                 self.inner.remove(key);
                 continue;
             }
-            let lines: Vec<String> = list
-                .iter()
-                .map(|item| format!("  - {}", serialize_scalar(item)))
-                .collect();
-            self.inner.set_block(key, &lines)?;
+            self.inner.set_block(key, &item_lines(list))?;
         }
         Ok(())
     }
@@ -170,13 +161,6 @@ impl Block {
         let text = self.inner.serialize();
         let text = text.strip_prefix("---\n").unwrap_or(&text);
         text.strip_suffix("---\n").unwrap_or(text).to_owned()
-    }
-
-    /// The block a file without one starts from.
-    fn new(indent: &str) -> Result<Block, FrontmatterError> {
-        let mut block = Block::parse(&["version: 1"])?;
-        indent.clone_into(&mut block.indent);
-        Ok(block)
     }
 
     fn read(&self) -> AiContextRead {
@@ -224,6 +208,22 @@ fn written_version(inner: &Document) -> Result<Option<String>, AiProblemKind> {
         Some(Value::Scalar(Some(version))) => Ok(Some(version).filter(|v| !v.is_empty())),
         Some(_) => Err(AiProblemKind::NotSingleLine),
     }
+}
+
+/// The lists of a brief, in the order they are written.
+fn lists(draft: &AiContextDraft) -> [(AiField, &Vec<String>); 4] {
+    [
+        (AiField::Acceptance, &draft.acceptance),
+        (AiField::OutOfScope, &draft.out_of_scope),
+        (AiField::Docs, &draft.docs),
+        (AiField::Code, &draft.code),
+    ]
+}
+
+/// The lines below the key of a list.
+fn item_lines(items: &[String]) -> Vec<String> {
+    let line = |item: &String| format!("  - {}", serialize_scalar(item));
+    items.iter().map(line).collect()
 }
 
 fn unknown_keys(inner: &Document) -> Vec<String> {
@@ -344,7 +344,7 @@ pub fn set_ai_context(
 ) -> Result<bool, AiContextWriteError> {
     parse_rfc3339(updated_rfc3339)?;
     let mut block = match (read_ai_context(doc), doc.get(AI_CONTEXT_KEY)) {
-        (AiContextRead::Absent, _) => Block::new("  ")?,
+        (AiContextRead::Absent, _) => Block::parse(&["  version: 1"])?,
         (AiContextRead::Unsupported { version }, _) => {
             return Err(AiContextWriteError::Unsupported(version))
         }
@@ -405,10 +405,24 @@ fn joined(problems: &[AiContextProblem]) -> String {
 
 /// The six keys as text, in the form DIT writes them: what
 /// [`parse_ai_context_text`] reads.
-pub fn ai_context_text(context: &AiContext) -> Result<String, FrontmatterError> {
-    let mut block = Block::new("")?;
-    block.set(context)?;
-    Ok(block.text())
+pub fn ai_context_text(context: &AiContext) -> String {
+    let draft = context.to_draft();
+    let mut text = format!(
+        "{}: {AI_CONTEXT_VERSION}\n{}: {}\n",
+        AiField::Version.as_str(),
+        AiField::Summary.as_str(),
+        serialize_scalar(&draft.summary)
+    );
+    for (field, list) in lists(&draft) {
+        if !list.is_empty() {
+            text.push_str(&format!("{}:\n", field.as_str()));
+        }
+        for line in item_lines(list) {
+            text.push_str(&line);
+            text.push('\n');
+        }
+    }
+    text
 }
 
 /// Read what a person or a program wrote as an AI context: the keys, or the

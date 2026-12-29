@@ -487,7 +487,7 @@ fn every_string_survives_write_then_read_in_every_place() {
         // And over a block that is already there.
         let (_, file) = set(UNKNOWN_KEYS, draft.clone());
         assert_eq!(present(&file).0.to_draft(), draft, "{file}");
-        let text = ai_context_text(&checked(draft.clone())).unwrap();
+        let text = ai_context_text(&checked(draft.clone()));
         assert_eq!(parse_ai_context_text(&text).unwrap(), draft, "{text}");
     }
 }
@@ -496,7 +496,7 @@ fn every_string_survives_write_then_read_in_every_place() {
 
 #[test]
 fn the_text_form_is_the_block_without_its_key() {
-    let text = ai_context_text(&checked(indonesian())).unwrap();
+    let text = ai_context_text(&checked(indonesian()));
     assert_eq!(
         text,
         "version: 1\n\

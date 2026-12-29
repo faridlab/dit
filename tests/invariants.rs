@@ -542,7 +542,7 @@ fn i7_no_executable_fields_in_schema() {
         code: vec!["web:src/**".into()],
     };
     let context = dit_model::AiContext::new(draft.clone()).unwrap();
-    let text = dit_parse::ai_context_text(&context).unwrap();
+    let text = dit_parse::ai_context_text(&context);
     assert_eq!(
         dit_parse::Document::parse(&format!("---\n{text}---\n"))
             .unwrap()

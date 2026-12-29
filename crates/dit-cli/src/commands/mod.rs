@@ -12,6 +12,7 @@ pub(crate) mod code;
 pub(crate) mod coordination;
 pub(crate) mod docs;
 pub(crate) mod flow;
+pub(crate) mod issue_context;
 pub(crate) mod issues;
 pub(crate) mod maintenance;
 pub(crate) mod morse;

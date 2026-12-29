@@ -2241,3 +2241,154 @@ fn a_merge_of_two_ai_contexts_stops_and_either_side_can_be_kept() {
     assert!(show.status.success(), "{}", stderr(&show));
     assert!(stdout(&show).contains("Ship it"));
 }
+
+/// Run dit with a text on its standard input.
+fn dit_reading(cwd: &Path, args: &[&str], input: &str) -> Output {
+    use std::io::Write;
+    let mut child = command(cwd)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The command may refuse before it has read everything.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+const BRIEF: &str = "\
+version: 1
+summary: Draf faktur dipulihkan saat editor dibuka kembali.
+acceptance:
+  - Draf terakhir kembali.
+  - \"Batas waktu: tujuh hari.\"
+out_of_scope:
+  - Faktur yang sudah dikirim
+docs:
+  - docs/decisions/retensi.md
+";
+
+#[test]
+fn an_ai_context_is_set_shown_and_cleared_from_the_command_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    issue_with_a_comment(path);
+    let set = ["issue", "context", "set", "#1", "--file", "-"];
+
+    let none = dit(path, &["issue", "context", "show", "#1"]);
+    assert!(none.status.success());
+    assert_eq!(stdout(&none), "");
+    assert!(stderr(&none).contains("no AI context"));
+
+    let done = dit_reading(path, &set, BRIEF);
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert!(stdout(&done).starts_with("updated "), "{}", stdout(&done));
+    let shown = dit(path, &["issue", "context", "show", "#1"]);
+    assert_eq!(stdout(&shown), BRIEF);
+    // What it prints is what it reads.
+    let again = dit_reading(path, &set, &stdout(&shown));
+    assert!(
+        stdout(&again).starts_with("unchanged "),
+        "{}",
+        stdout(&again)
+    );
+
+    let issue = stdout(&dit(path, &["issue", "show", "#1"]));
+    assert!(
+        issue.contains(&format!("\n-- ai context --\n{BRIEF}")),
+        "{issue}"
+    );
+    assert!(issue.contains(" ai_context: written  ("), "{issue}");
+    let page = context_json(path, &[]);
+    assert_eq!(
+        page["sections"]["ai_context"]["content"]["acceptance"][1],
+        "Batas waktu: tujuh hari."
+    );
+
+    let gone = dit(path, &["issue", "context", "clear", "#1"]);
+    assert!(gone.status.success(), "{}", stderr(&gone));
+    let gone = dit(path, &["issue", "context", "clear", "#1"]);
+    assert!(stdout(&gone).starts_with("unchanged "), "{}", stdout(&gone));
+    let issue = stdout(&dit(path, &["issue", "show", "#1"]));
+    assert!(issue.contains(" ai_context: removed  ("), "{issue}");
+    assert!(!issue.contains("-- ai context --"), "{issue}");
+}
+
+#[test]
+fn an_ai_context_that_breaks_a_rule_is_refused_naming_the_field() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    issue_with_a_comment(path);
+    let set = ["issue", "context", "set", "#1", "--file", "-"];
+    let eleven = format!("summary: x\nacceptance:\n{}", "  - a\n".repeat(11));
+    for (input, says) in [
+        ("sumary: x\n", "unknown key `sumary`"),
+        ("summary: x\nnot a line\n", "line 2"),
+        (eleven.as_str(), "acceptance"),
+        ("summary: x\ndocs:\n  - /etc/passwd\n", "docs item 1"),
+        ("summary: x\u{1b}]0;y\u{7}\n", "summary"),
+        ("summary: ship IT\n", "repeats the title"),
+        ("", "summary"),
+    ] {
+        let out = dit_reading(path, &set, input);
+        assert_eq!(out.status.code(), Some(1), "{input}");
+        let said = stderr(&out);
+        assert!(said.contains("not saved") && said.contains(says), "{said}");
+        assert!(!said.contains('\u{1b}'), "{said:?}");
+    }
+    let shown = dit(path, &["issue", "context", "show", "#1"]);
+    assert_eq!(stdout(&shown), "");
+}
+
+#[test]
+fn a_lane_check_names_what_is_missing_and_an_invalid_block_can_be_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    assert!(dit(path, &["init"]).status.success());
+    for title in ["Briefed", "Plain", "Broken"] {
+        let new = ["issue", "new", title, "--lane", "backend"];
+        assert!(dit(path, &new).status.success());
+    }
+    let set = ["issue", "context", "set", "#1", "--file", "-"];
+    let done = dit_reading(path, &set, "summary: x\ncode:\n  - web:src/**\n");
+    assert!(done.status.success(), "{}", stderr(&done));
+    let (_, file) = git_in(path, &["grep", "-l", "-e", "^number: 3$", "--", "issues"]);
+    let file = path.join(file);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let broken = text.replace(
+        "\nstatus:",
+        "\nai_context:\n  version: 1\n  x: \u{1b}c\nstatus:",
+    );
+    std::fs::write(&file, broken).unwrap();
+    git_in(path, &["commit", "-qam", "by hand"]);
+
+    let check = dit(path, &["issue", "context", "check", "--lane", "backend"]);
+    assert!(check.status.success(), "{}", stderr(&check));
+    let said = stdout(&check);
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(
+        lines[0],
+        "lane backend: 3 open issues — 1 with an AI context, 1 without, 1 that cannot be read"
+    );
+    assert!(lines[1].starts_with("#1 "), "{said}");
+    assert!(
+        lines[1].ends_with("Briefed — no acceptance · web:src/** (not_registered)"),
+        "{said}"
+    );
+    assert!(lines[2].contains(" absent ") && lines[2].ends_with("Plain"));
+    assert!(
+        lines[3].ends_with("Broken — cannot be read: summary: missing"),
+        "{said}"
+    );
+
+    let show = dit(path, &["issue", "context", "show", "#3"]);
+    assert_eq!(show.status.code(), Some(1));
+    assert_eq!(stdout(&show), "ai_context:\n  version: 1\n  x:  c\n");
+    assert!(stderr(&show).contains("summary: missing"));
+    let issue = stdout(&dit(path, &["issue", "show", "#3"]));
+    assert!(
+        issue.contains("-- ai context --\nthis one cannot be read: summary: missing\n"),
+        "{issue}"
+    );
+}
