@@ -25,6 +25,7 @@ impl IssueContext {
         let issue = &self.issue;
         let id = Locator::Issue { id: issue.id };
         let mut body = section_json(
+            availability(Some(self.body.total), self.body.shown),
             None,
             Some(self.body.total),
             self.body.shown,
@@ -41,6 +42,8 @@ impl IssueContext {
             "conflicts".into(),
             self.conflicts.iter().map(DecisionConflict::json).collect(),
         );
+        decisions.insert("conflicts_omitted".into(), json!(self.conflicts_omitted));
+        decisions.insert("pages_unreadable".into(), json!(self.pages_unreadable));
         decisions.insert("pages_not_read".into(), json!(self.pages_not_read));
         let mut related = list_json(&self.related);
         related.insert("unresolved_links".into(), json!(self.unresolved_links));
@@ -132,11 +135,18 @@ impl IssueContext {
         for conflict in &self.conflicts {
             line(&mut out, &format!("  conflict: {}", conflict.text()));
         }
-        if self.pages_not_read > 0 {
-            out.push_str(&format!(
-                "  {} linked pages not read; a decision among them is not listed\n",
-                self.pages_not_read
-            ));
+        if self.conflicts_omitted > 0 {
+            out.push_str(&format!("  +{} more conflicts\n", self.conflicts_omitted));
+        }
+        for (count, why) in [
+            (self.pages_not_read, "not read"),
+            (self.pages_unreadable, "that do not parse"),
+        ] {
+            if count > 0 {
+                out.push_str(&format!(
+                    "  {count} linked pages {why}; a decision among them is not listed\n"
+                ));
+            }
         }
         list_text(&self.questions, &mut out, "open questions");
         list_text(&self.comments, &mut out, "comments, newest first");
@@ -293,6 +303,14 @@ fn short_commit(sha: &Option<String>) -> String {
         .map_or_else(|| "none".to_owned(), |sha| clip(sha, 12).0)
 }
 
+/// How a list cut at its limit ends.
+fn and_more(omitted: usize) -> String {
+    match omitted {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    }
+}
+
 fn first_command(more: &[FollowUp]) -> String {
     more.first()
         .map(|f| format!(": {}", f.shell()))
@@ -318,13 +336,14 @@ fn blocker_word(state: BlockerState) -> &'static str {
 }
 
 fn section_json(
+    availability: Availability,
     reason: Option<&str>,
     total: Option<usize>,
     shown: usize,
     (over_budget, over_limit): (usize, usize),
     more: &[FollowUp],
 ) -> Map<String, Value> {
-    let availability = match availability(total, shown) {
+    let availability = match availability {
         Availability::Complete => "complete",
         Availability::Partial => "partial",
         Availability::Omitted => "omitted",
@@ -345,6 +364,7 @@ fn section_json(
 
 fn list_json<T: Entry>(list: &Section<T>) -> Map<String, Value> {
     let mut out = section_json(
+        list.availability(),
         list.reason,
         list.total,
         list.items.len(),
@@ -370,6 +390,11 @@ fn list_text<T: Entry>(list: &Section<T>, out: &mut String, label: &str) {
         (Availability::Unavailable, _) | (_, None) => {
             let reason = list.reason.unwrap_or("unknown");
             out.push_str(&format!("\n{label}: unavailable ({reason})\n"));
+        }
+        (Availability::Partial, Some(0)) => {
+            out.push_str(&format!(
+                "\n{label}: none found, but not everything could be read\n"
+            ));
         }
         (_, Some(0)) => {}
         (Availability::Omitted, Some(total)) => {
@@ -543,6 +568,8 @@ impl Entry for DecisionItem {
             "state": self.state.as_str(),
             "supersedes": self.supersedes,
             "superseded_by": self.superseded_by,
+            "unread_links": self.unread_links,
+            "unread_links_omitted": self.unread_links_omitted,
         }))
     }
 
@@ -552,8 +579,16 @@ impl Entry for DecisionItem {
             ([], old) => format!(" (supersedes {})", old.join(", ")),
             (new, _) => format!(" (superseded by {})", new.join(", ")),
         };
+        let unread = match (self.unread_links.as_slice(), self.unread_links_omitted) {
+            ([], _) => String::new(),
+            (pages, more) => format!(
+                " (may be replaced by a page not read: {}{})",
+                pages.join(", "),
+                and_more(more)
+            ),
+        };
         format!(
-            "{:<10}  {} — {}{by}",
+            "{:<10}  {} — {}{by}{unread}",
             self.state.as_str(),
             self.path,
             self.title
@@ -575,6 +610,7 @@ impl DecisionState {
     fn as_str(self) -> &'static str {
         match self {
             DecisionState::Conflict => "conflict",
+            DecisionState::Unknown => "unknown",
             DecisionState::Active => "active",
             DecisionState::Superseded => "superseded",
         }
@@ -587,17 +623,23 @@ impl DecisionConflict {
             ConflictKind::CompetingSuccessors => "competing_successors",
             ConflictKind::Cycle => "cycle",
         };
-        json!({ "kind": kind, "paths": self.paths, "over": self.over })
+        json!({
+            "kind": kind,
+            "paths": self.paths,
+            "paths_omitted": self.paths_omitted,
+            "over": self.over,
+        })
     }
 
     fn text(&self) -> String {
         let what = match &self.over {
-            Some(over) => format!("each supersedes {over}"),
+            Some(over) => format!("each replace {over}"),
             None => "supersede each other".to_owned(),
         };
         format!(
-            "{} {what} — no record names a winner; ask the decider",
-            self.paths.join(", ")
+            "{}{} {what} — no record names a winner; ask the decider",
+            self.paths.join(", "),
+            and_more(self.paths_omitted)
         )
     }
 }

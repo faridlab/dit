@@ -17,10 +17,18 @@ use super::{
 };
 use crate::{Dit, DitError, IssueRelations};
 
-/// Reading a page costs a git process, so one answer reads at most this many.
-const MAX_PAGES_READ: usize = 32;
-/// The most conflicts one answer lists; every page in one is still marked.
+/// The most pages one answer reads.
+const MAX_PAGES_READ: usize = 128;
+/// Linked pages are read this many at a time, and what supersedes the
+/// decisions among them before the next ones: whether a decision stands
+/// matters more than what one more note is called.
+const PAGES_AT_A_TIME: usize = 16;
+/// The most conflicts one answer lists, and the most pages one names; every
+/// page in a conflict is still marked.
 const MAX_CONFLICTS: usize = 8;
+const MAX_CONFLICT_PATHS: usize = 16;
+/// The most unread pages one decision names.
+const MAX_UNREAD_LINKS: usize = 8;
 
 /// What a page says about itself.
 pub(super) struct PageHead {
@@ -46,6 +54,7 @@ pub(super) struct Pages<'a> {
     dit: &'a Dit,
     revision: Option<&'a str>,
     read: BTreeMap<String, PageRead>,
+    left: usize,
 }
 
 impl<'a> Pages<'a> {
@@ -55,65 +64,89 @@ impl<'a> Pages<'a> {
             dit,
             revision,
             read: BTreeMap::new(),
+            left: MAX_PAGES_READ,
         }
     }
 
-    /// The page at this path, read on first use.
-    pub fn get(&mut self, page: &str) -> &PageRead {
-        if !self.read.contains_key(page) {
-            let read = if self.read.len() < MAX_PAGES_READ {
-                self.fetch(page)
-            } else {
-                PageRead::NotRead
+    /// Read the ones not read before, in this order, up to the limit. A git
+    /// failure is an error: it must not pass for a page that is not there.
+    fn read(&mut self, wanted: &[String]) -> Result<(), DitError> {
+        let mut fresh: Vec<String> = Vec::new();
+        for page in wanted {
+            if self.read.contains_key(page) {
+                continue;
+            }
+            // Until it is read, this is what is known of it.
+            let read = match self.revision {
+                Some(_) => PageRead::NotRead,
+                None => PageRead::Unreadable,
             };
-            self.read.insert(page.to_owned(), read);
+            self.read.insert(page.clone(), read);
+            fresh.push(page.clone());
         }
+        let Some(revision) = self.revision else {
+            return Ok(());
+        };
+        fresh.truncate(self.left);
+        self.left -= fresh.len();
+        let prefix = self.dit.layout().content_prefix();
+        let paths: Vec<String> = fresh.iter().map(|p| format!("{prefix}{p}")).collect();
+        let texts = self.dit.repo.texts_at(revision, &paths)?;
+        for (page, text) in fresh.into_iter().zip(texts) {
+            let read = text.map_or(PageRead::Missing, |text| parse_head(&text));
+            self.read.insert(page, read);
+        }
+        Ok(())
+    }
+
+    /// What is known of a page.
+    pub fn get(&self, page: &str) -> &PageRead {
         self.read.get(page).unwrap_or(&PageRead::NotRead)
     }
 
     /// The page, when it was read and is a decision.
-    fn decision(&mut self, page: &str) -> Option<&PageHead> {
+    fn decision(&self, page: &str) -> Option<&PageHead> {
         match self.get(page) {
             PageRead::Read(head) if head.kind.as_deref() == Some("adr") => Some(head),
             _ => None,
         }
     }
 
-    /// How many pages were asked for past the limit.
-    pub fn not_read(&self) -> usize {
-        self.read
-            .values()
-            .filter(|p| matches!(p, PageRead::NotRead))
-            .count()
+    /// Whether the page exists and nothing is known of what it says.
+    fn is_unread(&self, page: &str) -> bool {
+        matches!(self.get(page), PageRead::NotRead | PageRead::Unreadable)
     }
 
-    fn fetch(&self, page: &str) -> PageRead {
-        let Some(revision) = self.revision else {
-            return PageRead::Unreadable;
-        };
-        let prefix = self.dit.layout().content_prefix();
-        let Some(text) = self
-            .dit
-            .repo
-            .show_text(&format!("{revision}:{prefix}{page}"))
-        else {
-            return PageRead::Missing;
-        };
-        let Ok(doc) = dit_parse::Document::parse(&text) else {
-            return PageRead::Unreadable;
-        };
-        let field = |key: &str, max: usize| doc.get_str(key).flatten().map(|v| clip(&v, max).0);
-        PageRead::Read(PageHead {
-            kind: field("kind", NAME_CHARS),
-            title: field("title", TITLE_CHARS),
-            status: field("status", NAME_CHARS),
-            supersedes: dit_parse::links_under_heading(doc.body(), "Supersedes")
-                .iter()
-                .filter_map(|target| page_path(target))
-                .collect(),
-            applies_to: dit_parse::links_under_heading(doc.body(), "Applies to"),
-        })
+    /// How many pages were asked for past the limit.
+    pub fn not_read(&self) -> usize {
+        self.count(|p| matches!(p, PageRead::NotRead))
     }
+
+    /// How many pages do not parse.
+    pub fn unreadable(&self) -> usize {
+        self.count(|p| matches!(p, PageRead::Unreadable))
+    }
+
+    fn count(&self, of: impl Fn(&PageRead) -> bool) -> usize {
+        self.read.values().filter(|p| of(p)).count()
+    }
+}
+
+fn parse_head(text: &str) -> PageRead {
+    let Ok(doc) = dit_parse::Document::parse(text) else {
+        return PageRead::Unreadable;
+    };
+    let field = |key: &str, max: usize| doc.get_str(key).flatten().map(|v| clip(&v, max).0);
+    PageRead::Read(PageHead {
+        kind: field("kind", NAME_CHARS),
+        title: field("title", TITLE_CHARS),
+        status: field("status", NAME_CHARS),
+        supersedes: dit_parse::links_under_heading(doc.body(), "Supersedes")
+            .iter()
+            .filter_map(|target| page_path(target))
+            .collect(),
+        applies_to: dit_parse::links_under_heading(doc.body(), "Applies to"),
+    })
 }
 
 /// The page a link target names. A page is written with or without `.md`; a
@@ -131,6 +164,7 @@ pub(super) fn page_path(target: &str) -> Option<String> {
 pub(super) struct Decisions {
     pub items: Vec<DecisionItem>,
     pub conflicts: Vec<DecisionConflict>,
+    pub conflicts_omitted: usize,
 }
 
 impl Dit {
@@ -149,8 +183,8 @@ impl Dit {
         pages: &mut Pages<'_>,
     ) -> Result<Decisions, DitError> {
         let mut linked: BTreeMap<String, BTreeSet<LinkedBy>> = BTreeMap::new();
-        for target in relations.links_out.iter().filter_map(|l| l.page.as_ref()) {
-            if let Some(page) = page_path(target) {
+        for link in relations.links_out.iter().filter(|l| l.issue.is_none()) {
+            if let Some(page) = page_path(&link.target) {
                 linked.entry(page).or_default().insert(LinkedBy::FromIssue);
             }
         }
@@ -159,71 +193,94 @@ impl Dit {
                 linked.entry(page).or_default().insert(LinkedBy::FromPage);
             }
         }
-        linked.retain(|page, _| pages.decision(page).is_some());
 
-        // Whoever supersedes one of these governs in its place, and may be
-        // superseded in turn.
-        let mut to_check: Vec<String> = linked.keys().cloned().collect();
-        while let Some(page) = to_check.pop() {
-            for successor in self.successors(&page, pages)? {
-                if !linked.contains_key(&successor) {
-                    linked.insert(successor.clone(), BTreeSet::from([LinkedBy::Successor]));
-                    to_check.push(successor);
+        // Every decision found, with the pages linking to it. Whoever
+        // supersedes one governs in its place, and may be superseded in turn.
+        let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let in_order: Vec<String> = linked.keys().cloned().collect();
+        for some in in_order.chunks(PAGES_AT_A_TIME) {
+            pages.read(some)?;
+            let mut fresh: Vec<String> = some.to_vec();
+            while !fresh.is_empty() {
+                let mut asked: BTreeSet<String> = BTreeSet::new();
+                for page in fresh {
+                    if pages.decision(&page).is_some() && !found.contains_key(&page) {
+                        let linking = self.pages_linking(&page)?;
+                        asked.extend(linking.iter().cloned());
+                        found.insert(page, linking);
+                    }
                 }
+                fresh = asked.into_iter().collect();
+                pages.read(&fresh)?;
+                fresh.retain(|page| {
+                    pages
+                        .decision(page)
+                        .is_some_and(|head| head.supersedes.iter().any(|p| found.contains_key(p)))
+                });
+                fresh.retain(|page| !found.contains_key(page));
             }
         }
 
-        let mut graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for page in linked.keys() {
-            graph.entry(page.clone()).or_default();
-            if let Some(head) = pages.decision(page) {
-                for old in head.supersedes.iter().filter(|p| linked.contains_key(*p)) {
-                    graph.entry(old.clone()).or_default().insert(page.clone());
+        let mut graph: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for page in found.keys() {
+            graph.entry(page).or_default();
+            for old in pages.decision(page).iter().flat_map(|h| &h.supersedes) {
+                if found.contains_key(old) {
+                    graph.entry(old).or_default().insert(page);
                 }
             }
         }
-        let (states, conflicts) = judge(&graph);
+        let (states, mut conflicts) = judge(&graph);
+        let conflicts_omitted = conflicts.len().saturating_sub(MAX_CONFLICTS);
+        conflicts.truncate(MAX_CONFLICTS);
 
         let short_ref = id.short_ref();
         let mut items = Vec::new();
-        for (page, linked) in linked {
-            let Some(head) = pages.decision(&page) else {
+        for (page, linking) in &found {
+            let Some(head) = pages.decision(page) else {
                 continue;
             };
+            let unread: Vec<&String> = linking.iter().filter(|p| pages.is_unread(p)).collect();
+            let state = match states.get(page.as_str()) {
+                Some(state) => *state,
+                // Any of these may say it has been replaced.
+                None if !unread.is_empty() => DecisionState::Unknown,
+                None => DecisionState::Active,
+            };
             items.push(DecisionItem {
+                path: page.clone(),
                 title: head.title.clone().unwrap_or_else(|| page.clone()),
                 authored_status: head.status.clone(),
-                linked: linked.into_iter().collect(),
+                linked: linked.get(page).map_or_else(
+                    || vec![LinkedBy::Successor],
+                    |how| how.iter().copied().collect(),
+                ),
                 applies_to: head.applies_to.iter().any(|t| t == short_ref.as_str()),
-                state: states.get(&page).copied().unwrap_or(DecisionState::Active),
+                state,
                 supersedes: head.supersedes.iter().cloned().collect(),
                 superseded_by: graph
-                    .get(&page)
-                    .map(|by| by.iter().cloned().collect())
+                    .get(page.as_str())
+                    .map(|by| by.iter().map(|p| (*p).to_owned()).collect())
                     .unwrap_or_default(),
-                path: page,
+                unread_links_omitted: unread.len().saturating_sub(MAX_UNREAD_LINKS),
+                unread_links: unread.into_iter().take(MAX_UNREAD_LINKS).cloned().collect(),
             });
         }
         items.sort_by(|a, b| (a.state, &a.path).cmp(&(b.state, &b.path)));
-        Ok(Decisions { items, conflicts })
+        Ok(Decisions {
+            items,
+            conflicts,
+            conflicts_omitted,
+        })
     }
 
-    /// The decision pages naming `page` under `## Supersedes`.
-    fn successors(&self, page: &str, pages: &mut Pages<'_>) -> Result<Vec<String>, DitError> {
-        let mut out = Vec::new();
+    /// The other pages that link to `page`, under either spelling.
+    fn pages_linking(&self, page: &str) -> Result<BTreeSet<String>, DitError> {
+        let mut out = BTreeSet::new();
         for spelling in [page, page.trim_end_matches(".md")] {
             for link in self.index.links_to(spelling)? {
-                if link.source_kind != LinkSource::Doc {
-                    continue;
-                }
-                let Some(source) = self.page_at(&link.source) else {
-                    continue;
-                };
-                if pages
-                    .decision(&source)
-                    .is_some_and(|head| head.supersedes.contains(page))
-                {
-                    out.push(source);
+                if link.source_kind == LinkSource::Doc {
+                    out.extend(self.page_at(&link.source).filter(|p| p != page));
                 }
             }
         }
@@ -231,57 +288,98 @@ impl Dit {
     }
 }
 
-/// Judge every page of a supersession graph, given as each page and the pages
-/// that supersede it.
-fn judge(
-    superseded_by: &BTreeMap<String, BTreeSet<String>>,
-) -> (BTreeMap<String, DecisionState>, Vec<DecisionConflict>) {
-    let direct = |page: &str| superseded_by.get(page).into_iter().flatten();
+/// Judge a supersession graph, given as each page and the pages that supersede
+/// it. A page nothing is said against has no state here.
+fn judge<'a>(
+    superseded_by: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+) -> (BTreeMap<&'a str, DecisionState>, Vec<DecisionConflict>) {
     // Everything that supersedes a page, directly or through others.
-    let above = |page: &str| {
-        let mut seen: BTreeSet<&String> = BTreeSet::new();
-        let mut stack: Vec<&String> = direct(page).collect();
-        while let Some(at) = stack.pop() {
-            if seen.insert(at) {
-                stack.extend(direct(at));
+    let above: BTreeMap<&str, BTreeSet<&str>> = superseded_by
+        .keys()
+        .map(|page| {
+            let direct = |p: &str| superseded_by.get(p).into_iter().flatten().copied();
+            let mut seen = BTreeSet::new();
+            let mut stack: Vec<&str> = direct(page).collect();
+            while let Some(at) = stack.pop() {
+                if seen.insert(at) {
+                    stack.extend(direct(at));
+                }
             }
-        }
-        seen
+            (*page, seen)
+        })
+        .collect();
+    let leads = |from: &str, to: &str| above.get(from).is_some_and(|up| up.contains(to));
+    // The pages that go round in a cycle with this one, itself included.
+    let round = |page: &'a str| -> BTreeSet<&'a str> {
+        above
+            .get(page)
+            .into_iter()
+            .flatten()
+            .filter(|p| leads(p, page))
+            .copied()
+            .collect()
     };
+    // Where the trail above a page ends: a page nothing supersedes, or a
+    // cycle nothing outside it supersedes. More than one end is a conflict,
+    // however many steps away each is.
+    let is_end = |page: &str| {
+        above
+            .get(page)
+            .is_some_and(|up| up.iter().all(|p| leads(p, page)))
+    };
+    let ends: BTreeMap<&str, BTreeSet<BTreeSet<&str>>> = above
+        .iter()
+        .map(|(page, up)| {
+            let ends = up.iter().filter(|p| is_end(p));
+            let ends = ends.map(|end| match round(end) {
+                alone if alone.is_empty() => BTreeSet::from([*end]),
+                cycle => cycle,
+            });
+            (*page, ends.collect())
+        })
+        .collect();
+
     let mut states = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
-    for (page, by) in superseded_by {
-        let above_page = above(page);
-        if above_page.contains(page) {
-            states.insert(page.clone(), DecisionState::Conflict);
-            conflicts.insert(DecisionConflict {
-                kind: ConflictKind::Cycle,
-                paths: above_page
-                    .into_iter()
-                    .filter(|other| above(other).contains(page))
-                    .cloned()
-                    .collect(),
-                over: None,
-            });
-        } else if !by.is_empty() {
-            states.insert(page.clone(), DecisionState::Superseded);
+    for (page, up) in &above {
+        if !up.is_empty() {
+            states.entry(*page).or_insert(DecisionState::Superseded);
         }
-        // Two records replacing the same one, neither replaced itself.
-        let standing: Vec<String> = by
-            .iter()
-            .filter(|p| direct(p).next().is_none())
-            .cloned()
-            .collect();
-        if standing.len() > 1 {
-            for page in &standing {
-                states.insert(page.clone(), DecisionState::Conflict);
+        let cycle = round(page);
+        if !cycle.is_empty() {
+            states.insert(page, DecisionState::Conflict);
+            conflicts.insert(conflict(ConflictKind::Cycle, &cycle, None));
+        }
+        let Some(rivals) = ends.get(page).filter(|ends| ends.len() > 1) else {
+            continue;
+        };
+        // A page further up with the same ends says it closer to where the
+        // trail splits.
+        let said_closer = |p: &&str| !leads(p, page) && ends.get(*p) == Some(rivals);
+        if !up.iter().any(said_closer) {
+            let pages: BTreeSet<&str> = rivals.iter().flatten().copied().collect();
+            for page in &pages {
+                states.insert(page, DecisionState::Conflict);
             }
-            conflicts.insert(DecisionConflict {
-                kind: ConflictKind::CompetingSuccessors,
-                paths: standing,
-                over: Some(page.clone()),
-            });
+            conflicts.insert(conflict(
+                ConflictKind::CompetingSuccessors,
+                &pages,
+                Some((*page).to_owned()),
+            ));
         }
     }
-    (states, conflicts.into_iter().take(MAX_CONFLICTS).collect())
+    (states, conflicts.into_iter().collect())
+}
+
+fn conflict(kind: ConflictKind, pages: &BTreeSet<&str>, over: Option<String>) -> DecisionConflict {
+    DecisionConflict {
+        kind,
+        paths: pages
+            .iter()
+            .take(MAX_CONFLICT_PATHS)
+            .map(|p| (*p).to_owned())
+            .collect(),
+        paths_omitted: pages.len().saturating_sub(MAX_CONFLICT_PATHS),
+        over,
+    }
 }

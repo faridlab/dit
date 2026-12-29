@@ -727,6 +727,7 @@ fn two_successors_are_a_conflict_with_no_winner() {
         serde_json::json!([{
             "kind": "competing_successors",
             "paths": ["docs/decisions/gate-alt.md", "docs/decisions/gate-v2.md"],
+            "paths_omitted": 0,
             "over": "docs/decisions/gate.md",
         }])
     );
@@ -768,6 +769,7 @@ fn a_supersession_cycle_is_a_conflict() {
         serde_json::json!([{
             "kind": "cycle",
             "paths": ["docs/decisions/a.md", "docs/decisions/b.md"],
+            "paths_omitted": 0,
             "over": null,
         }])
     );
@@ -826,24 +828,33 @@ fn a_dotdir_workspace_finds_its_decisions() {
     );
 }
 
-/// Reading a page costs a git process, so the reads are capped. What was not
-/// read is said: a page of unknown kind is never guessed to be no decision.
+/// `count` notes that link `target`, committed at once.
+fn notes_linking(path: &std::path::Path, target: &str, count: usize) {
+    std::fs::create_dir_all(path.join("notes")).unwrap();
+    for n in 0..count {
+        let page = format!("---\nkind: note\n---\n\n[[{target}]]\n");
+        std::fs::write(path.join(format!("notes/n{n:03}.md")), page).unwrap();
+    }
+    commit_outside_dit(path, "notes", None);
+}
+
+/// One answer reads a limited number of pages. What was not read is said: a
+/// page of unknown kind is never guessed to be no decision.
 #[test]
 fn pages_past_the_read_limit_are_counted_not_guessed() {
     let tmp = tempfile::tempdir().unwrap();
     let mut dit = workspace(tmp.path());
     let id = create(&mut dit, "Ship it", "Body.");
-    let mut tx = dit.transaction("farid").unwrap();
-    for n in 0..34 {
-        let page = format!("---\nkind: note\n---\n\n[[{}]]\n", id.short_ref());
-        tx.write_doc(&format!("notes/n{n:02}.md"), &page).unwrap();
-    }
-    tx.commit("notes").unwrap();
+    notes_linking(tmp.path(), id.short_ref().as_str(), 130);
+    dit.catch_up().unwrap();
 
     let page = json(&dit, &id, 20_000);
-    assert_eq!(page["sections"]["decisions"]["pages_not_read"], 2);
+    let decisions = &page["sections"]["decisions"];
+    assert_eq!(decisions["pages_not_read"], 2);
+    assert_eq!(decisions["availability"], "partial");
+    assert!(text(&dit, &id, 20_000).contains("2 linked pages not read"));
     let related = &page["sections"]["related"];
-    assert_eq!(related["total"], 34);
+    assert_eq!(related["total"], 130);
     assert_eq!(related["items"][0]["doc_kind"], "note");
 }
 
@@ -1027,4 +1038,169 @@ fn pinned_intent_comes_before_title_matches() {
     assert_eq!(matched["line"], 1);
     let search = code["more"][0]["shell"].as_str().unwrap();
     assert!(search.starts_with("dit code where "), "{search}");
+}
+
+/// B and C both replace A, then D replaces only B: C and D still compete, one
+/// step further apart.
+#[test]
+fn competing_successors_are_found_past_the_first_step() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Body.");
+    write_adr(&mut dit, "a", &applies_to(&id));
+    write_adr(&mut dit, "b", "## Supersedes\n\n[[docs/decisions/a]]");
+    write_adr(&mut dit, "c", "## Supersedes\n\n[[docs/decisions/a]]");
+    write_adr(&mut dit, "d", "## Supersedes\n\n[[docs/decisions/b]]");
+
+    let split = decisions(&dit, &id);
+    assert_eq!(
+        verdicts(&split),
+        [
+            verdict("c", "conflict"),
+            verdict("d", "conflict"),
+            verdict("a", "superseded"),
+            verdict("b", "superseded")
+        ]
+    );
+    assert_eq!(
+        split["conflicts"],
+        serde_json::json!([{
+            "kind": "competing_successors",
+            "paths": ["docs/decisions/c.md", "docs/decisions/d.md"],
+            "paths_omitted": 0,
+            "over": "docs/decisions/a.md",
+        }])
+    );
+
+    // One record that replaces both ends settles it.
+    write_adr(
+        &mut dit,
+        "e",
+        "## Supersedes\n\n[[docs/decisions/c]] and [[docs/decisions/d]]",
+    );
+    let settled = decisions(&dit, &id);
+    assert_eq!(settled["conflicts"], serde_json::json!([]));
+    assert_eq!(verdicts(&settled)[0], verdict("e", "active"));
+    assert!(verdicts(&settled)[1..]
+        .iter()
+        .all(|(_, state)| state == "superseded"));
+}
+
+#[test]
+fn an_unreadable_successor_leaves_a_decision_unknown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Body.");
+    write_adr(&mut dit, "gate", &applies_to(&id));
+    commit_outside_dit(
+        tmp.path(),
+        "docs/decisions/gate-v2.md",
+        Some("---\nkind: [adr\n---\n\n## Supersedes\n\n[[docs/decisions/gate]]\n"),
+    );
+    dit.catch_up().unwrap();
+
+    let decisions = decisions(&dit, &id);
+    assert_eq!(verdicts(&decisions), [verdict("gate", "unknown")]);
+    assert_eq!(
+        decisions["items"][0]["unread_links"],
+        serde_json::json!(["docs/decisions/gate-v2.md"])
+    );
+    assert_eq!(decisions["availability"], "partial");
+    assert_eq!(decisions["pages_unreadable"], 1);
+    let text = text(&dit, &id, 3000);
+    assert!(
+        text.contains("unknown     docs/decisions/gate.md"),
+        "{text}"
+    );
+    assert!(
+        text.contains("not read: docs/decisions/gate-v2.md"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_successor_past_the_read_limit_leaves_a_decision_unknown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Body.");
+    write_adr(&mut dit, "gate", &applies_to(&id));
+    // Sorts after every note, so the limit is reached first.
+    write_doc(
+        &mut dit,
+        "notes/z-gate-v2.md",
+        "---\nkind: adr\n---\n\n## Supersedes\n\n[[docs/decisions/gate]]\n",
+    );
+    notes_linking(tmp.path(), "docs/decisions/gate", 130);
+    dit.catch_up().unwrap();
+
+    let decisions = decisions(&dit, &id);
+    assert_eq!(verdicts(&decisions), [verdict("gate", "unknown")]);
+    let item = &decisions["items"][0];
+    assert_eq!(item["unread_links"][0], "notes/n127.md");
+    assert_eq!(item["unread_links_omitted"], 0);
+}
+
+/// Notes that link the issue do not use up the reads that tell whether its
+/// decision still stands.
+#[test]
+fn successors_are_read_before_ordinary_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Body.");
+    write_adr(&mut dit, "gate", &applies_to(&id));
+    write_adr(
+        &mut dit,
+        "gate-v2",
+        "## Supersedes\n\n[[docs/decisions/gate]]",
+    );
+    notes_linking(tmp.path(), id.short_ref().as_str(), 130);
+    dit.catch_up().unwrap();
+    assert_eq!(
+        verdicts(&decisions(&dit, &id)),
+        [verdict("gate-v2", "active"), verdict("gate", "superseded")]
+    );
+}
+
+#[test]
+fn conflicts_past_the_limit_are_counted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Body.");
+    let mut tx = dit.transaction("farid").unwrap();
+    for n in 0..10 {
+        let old = format!("---\nkind: adr\n---\n\n{}\n", applies_to(&id));
+        tx.write_doc(&format!("docs/decisions/old-{n}.md"), &old)
+            .unwrap();
+        for side in ["x", "y"] {
+            let new =
+                format!("---\nkind: adr\n---\n\n## Supersedes\n\n[[docs/decisions/old-{n}]]\n");
+            tx.write_doc(&format!("docs/decisions/new-{n}{side}.md"), &new)
+                .unwrap();
+        }
+    }
+    tx.commit("ten splits").unwrap();
+
+    let decisions = decisions(&dit, &id);
+    assert_eq!(decisions["conflicts"].as_array().unwrap().len(), 8);
+    assert_eq!(decisions["conflicts_omitted"], 2);
+    assert!(text(&dit, &id, 3000).contains("+2 more conflicts"));
+}
+
+/// git failing to read a page is not the page being absent.
+#[test]
+fn a_page_git_cannot_read_is_an_error_not_a_missing_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Per [[docs/decisions/gate]].");
+    write_adr(&mut dit, "gate", "One gate.");
+    let repo = Repo::open(tmp.path()).unwrap();
+    let sha = repo
+        .git(&["rev-parse", "HEAD:docs/decisions/gate.md"])
+        .unwrap();
+    let sha = sha.trim();
+    let object = format!(".git/objects/{}/{}", &sha[..2], &sha[2..]);
+    std::fs::remove_file(tmp.path().join(object)).unwrap();
+
+    let read = dit.issue_context(&ContextRequest::new(id.as_str(), 3000));
+    assert!(matches!(read, Err(DitError::Vcs(_))), "{read:?}");
 }

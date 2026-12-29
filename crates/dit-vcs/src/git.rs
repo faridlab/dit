@@ -711,6 +711,41 @@ impl Repo {
         Ok(files)
     }
 
+    /// The text of each file at a revision, in the order asked; `None` for a
+    /// path with no file there. Unlike [`Repo::show_text`], an unknown
+    /// revision or an object git cannot read is an error, not an absent file.
+    /// Two git processes however many files are asked for.
+    pub fn texts_at(&self, rev: &str, paths: &[String]) -> Result<Vec<Option<String>>, VcsError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut args = vec!["ls-tree", "-r", "-z", rev, "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let listing = self.run_z(&args)?;
+        // <mode> <type> <sha>\t<path>
+        let files: Vec<(&str, String)> = listing
+            .iter()
+            .filter_map(|line| {
+                let (meta, path) = line.split_once('\t')?;
+                let (_, sha) = meta.split_once(" blob ")?;
+                Some((path, sha.to_owned()))
+            })
+            .collect();
+        let shas: Vec<String> = files.iter().map(|(_, sha)| sha.clone()).collect();
+        let mut found = std::collections::HashMap::new();
+        for ((path, sha), text) in files.into_iter().zip(self.show_texts(&shas)?) {
+            let text = text.ok_or_else(|| VcsError::Git {
+                args: format!("cat-file {sha}"),
+                stderr: format!("the object of `{path}` cannot be read"),
+            })?;
+            found.insert(path, text);
+        }
+        Ok(paths
+            .iter()
+            .map(|path| found.get(path.as_str()).cloned())
+            .collect())
+    }
+
     // -- remotes --------------------------------------------------------------
 
     pub fn has_remote(&self, name: &str) -> bool {

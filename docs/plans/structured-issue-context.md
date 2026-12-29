@@ -435,7 +435,9 @@ A locator is relative to `workspace.name`.
 | `items` | array | no | Absent in `body` |
 | `more` | follow-up[] | no | Where to read the rest; at most 3 |
 
-`total = shown + omitted.budget + omitted.limit` whenever `total` is not `null`.
+`total = shown + omitted.budget + omitted.limit` whenever `total` is not `null`. `total` counts
+what could be read. When part of what a section is made from could not be, the section says how
+much in a field of its own and is `partial` even if everything counted is shown, or nothing was.
 
 ### 5.6 `sections.blockers`
 
@@ -470,18 +472,24 @@ Limit 20. `unavailable` with `reason: "no_revision"` when `index.revision` is `n
 | `authored_status` | string | yes | Frontmatter `status`, when the page has one |
 | `linked` | enum[] | no | Subset of `from_issue`, `from_page`, `successor`, in that order |
 | `applies_to` | boolean | no | The page's `## Applies to` section links this issue |
-| `state` | enum | no | `conflict`, `active`, `superseded` |
+| `state` | enum | no | `conflict`, `unknown`, `active`, `superseded` (6.2). `unknown`: nothing read replaces it, and a page linking to it could not be read |
 | `supersedes` | string[] | no | Page paths it names under `## Supersedes`, sorted |
 | `superseded_by` | string[] | no | ADR pages naming it under `## Supersedes`, sorted |
+| `unread_links` | string[] | no | Pages linking to it that were not read or do not parse, sorted, at most 8. Any of them may supersede it. Given for every `state` |
+| `unread_links_omitted` | integer | no | How many more there are |
 
-Order: `state` in the order `conflict`, `active`, `superseded`; then `path` ascending.
+Order: `state` in the order `conflict`, `unknown`, `active`, `superseded`; then `path` ascending.
 
 Extra section fields, not charged to the budget:
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `pages_not_read` | integer | Linked pages past the read limit of 6.2. A decision among them is not listed as one |
-| `conflicts` | object[] | At most 8. Each: `kind` (`cycle` or `competing_successors`), `paths` (string[], sorted), `over` (string, nullable: the superseded page two records compete over). Sorted by `kind`, then `paths` |
+| `pages_not_read` | integer | Pages past the read limit of 6.2. A decision among them is not listed as one |
+| `pages_unreadable` | integer | Pages asked for whose frontmatter does not parse |
+| `conflicts` | object[] | At most 8. Each: `kind` (`cycle` or `competing_successors`), `paths` (string[], sorted, at most 16), `paths_omitted` (integer), `over` (string, nullable: the superseded page the records compete over). Sorted by `kind`, then `paths` |
+| `conflicts_omitted` | integer | How many more there are |
+
+The section is `partial` when `pages_not_read` or `pages_unreadable` is not 0.
 
 ### 5.8 `sections.questions`
 
@@ -708,7 +716,9 @@ Pretty-printed here; the CLI prints it on one line.
       "shown": 2,
       "omitted": { "budget": 0, "limit": 0 },
       "conflicts": [],
+      "conflicts_omitted": 0,
       "pages_not_read": 0,
+      "pages_unreadable": 0,
       "items": [
         {
           "locator": { "kind": "doc", "path": "docs/decisions/draft-retention-v2.md" },
@@ -720,7 +730,9 @@ Pretty-printed here; the CLI prints it on one line.
           "applies_to": true,
           "state": "active",
           "supersedes": ["docs/decisions/draft-retention.md"],
-          "superseded_by": []
+          "superseded_by": [],
+          "unread_links": [],
+          "unread_links_omitted": 0
         },
         {
           "locator": { "kind": "doc", "path": "docs/decisions/draft-retention.md" },
@@ -732,7 +744,9 @@ Pretty-printed here; the CLI prints it on one line.
           "applies_to": true,
           "state": "superseded",
           "supersedes": [],
-          "superseded_by": ["docs/decisions/draft-retention-v2.md"]
+          "superseded_by": ["docs/decisions/draft-retention-v2.md"],
+          "unread_links": [],
+          "unread_links_omitted": 0
         }
       ],
       "more": [
@@ -921,11 +935,15 @@ enum PageRead { Read(PageHead), Missing, Unreadable, NotRead }
 struct Pages<'a> { … }
 ```
 
-`self.repo.show_text(&format!("{revision}:{repo_path}"))` (`crates/dit-vcs/src/git.rs:441`),
-then `dit_parse::Document::parse`, `get_str("kind" | "title" | "status")`, and
+`Repo::texts_at(revision, paths)`, new in `crates/dit-vcs/src/git.rs`: one `ls-tree` and one
+`cat-file --batch` for all the paths. A path with no file is `None`; an unknown revision or an
+object git cannot read is an error, which the answer passes on instead of calling the page
+missing. Then `dit_parse::Document::parse`, `get_str("kind" | "title" | "status")`, and
 `dit_parse::links_under_heading(body, "Supersedes")` / `(body, "Applies to")`. `Missing` when
 the blob is absent, `Unreadable` when its frontmatter does not parse. At most
-`MAX_PAGES_READ = 32` pages are read per call, linked pages first in ascending path order. A linked page past that cap was not read, so its kind is unknown: it is
+`MAX_PAGES_READ = 128` pages are read per call. Linked pages are read 16 at a time in ascending
+path order, and before the next 16, the pages that may supersede the decisions found so far. A
+page past that cap was not read, so its kind is unknown: it is
 listed in `related` with `doc_kind: null` and `title: null`, is never guessed to be a decision,
 and is counted in `pages_not_read`.
 
@@ -951,17 +969,23 @@ linked page goes to `related`.
 `self.index.links_to(t)` for both spellings of `P` (with and without `.md`), rows with
 `source_kind == Doc`. Read each; when its `kind` is `adr` and its `supersedes` (normalised with
 `page_path`) contains `P`, it supersedes `P`. Add it to the map with `successor` if it was not
-already there, and repeat for it, until no new page appears or the page cap is reached.
+already there, and repeat for it, until no new page appears or the page cap is reached. A page
+linking to `P` that is not read, or does not parse, is one of `P`'s `unread_links`.
 
-**State.** Let `S(P)` be the set of decisions that supersede `P`.
+**State.** Let `S(P)` be the decisions that supersede `P`, and `U(P)` all those reached from `P`
+by following "is superseded by", however many steps. An end of `P` is a page of `U(P)` that
+nothing supersedes, or a cycle in `U(P)` that nothing outside it supersedes.
 
-- `cycle`: `P` can reach itself by following "is superseded by". Every page on the cycle gets
-  `state: "conflict"`, and one conflict `{kind: "cycle", paths: [the pages], over: null}`.
-- `competing_successors`: `S(P)` holds two or more pages that are not themselves superseded
-  and are not on a cycle. `P` gets `state: "superseded"`; each of those successors gets
-  `state: "conflict"`; one conflict `{kind: "competing_successors", paths: [the successors],
-  over: P}`.
-- Otherwise `superseded` when `S(P)` is not empty, else `active`.
+- `cycle`: `P` can reach itself. Every page on the cycle gets `state: "conflict"`, and one
+  conflict `{kind: "cycle", paths: [the pages], over: null}`.
+- `competing_successors`: `P` has two or more ends. Each page of the ends gets
+  `state: "conflict"`; one conflict `{kind: "competing_successors", paths: [those pages],
+  over: P}`. Pages below `P` have the same ends; only the one closest to the split reports it.
+  Looking at `S(P)` alone is not enough: when B and C supersede A and D supersedes B, C and D
+  still compete over A. One record that supersedes every end leaves a single end and settles
+  it.
+- Otherwise `superseded` when `S(P)` is not empty.
+- Otherwise `unknown` when `unread_links` is not empty, else `active`.
 
 No date, file order, comment or authored status takes part. Two active decisions that do not
 name each other are both `active`: nothing written says they disagree.
@@ -1068,7 +1092,7 @@ in the guide text of commit 8.
   at most `4 × 20000 = 80000` bytes plus one separator per item. The envelope is bounded because
   every authored string in it is cut (a title at 240 characters; a status, lane, alias, scenario
   or root name at 80), every list in it has a limit (16 assignees, 16 scenarios, 16 roots, 8
-  conflicts of at most 32 paths of 200 bytes, 3 follow-ups per section), and each follow-up is
+  conflicts of at most 16 paths of 200 bytes, 3 follow-ups per section), and each follow-up is
   built from bounded parts. At six JSON bytes a character, the worst case, that is under 110000
   bytes. The text form prints the same fields with shorter labels. Both renderers still check
   the final length and return `DitError::Refuse` above the cap.
@@ -1122,13 +1146,17 @@ Rules:
 - Section labels, in spending order: `waits on`, `decisions that apply`, `open questions`,
   `comments, newest first`, the body with no label, `related`, `code to read`. A related page
   ends with its `doc_kind` in brackets, so a digest shows as one without a group of its own.
-- A section with `total` 0 prints nothing. A section entirely omitted prints one line with its
+- A `complete` section with `total` 0 prints nothing. A section entirely omitted prints one line with its
   counts and first follow-up. An unavailable section prints its reason.
 - A comment is named by the first 10 characters of its id, which is what
   `dit issue comment --reply` takes (`crates/dit-cli/src/commands/issues.rs:130-133`).
-- A conflict prints `  conflict: {paths} {each supersedes {over}|supersede each other} — no
-  record names a winner; ask the decider`.
-- When `pages_not_read` is not 0, one line under the decisions says so.
+- A conflict prints `  conflict: {paths} {each replace {over}|supersede each other} — no
+  record names a winner; ask the decider`. A decision with `unread_links` ends with `(may be
+  replaced by a page not read: {paths})`.
+- `conflicts_omitted`, `pages_not_read` and `pages_unreadable` each print a line under the
+  decisions when not 0.
+- A `partial` section with `total` 0 prints `{label}: none found, but not everything could be
+  read`.
 - The last line appears only when `budget.next` is set.
 
 ## 9. `dit ready --format json` (a separate change)
@@ -1405,8 +1433,14 @@ Tests in the new `crates/dit-core/tests/core/page.rs`:
   it links, a comment elsewhere naming it → relations in the order `epic`, `child`, `blocks`,
   `links_to`, `linked_from`; the digest has `doc_kind == "digest"`; a blocker it links is not
   repeated here.
-- `pages_past_the_read_limit_are_counted_not_guessed`: 34 notes link the issue →
-  `related.total == 34`, `pages_not_read == 2`.
+- `pages_past_the_read_limit_are_counted_not_guessed`: 130 notes link the issue →
+  `related.total == 130`, `pages_not_read == 2`, the section is `partial`.
+- `competing_successors_are_found_past_the_first_step`: B and C supersede A, D supersedes B →
+  C and D are `conflict` over A; E supersedes C and D → E is `active`, no conflict.
+- `an_unreadable_successor_leaves_a_decision_unknown`,
+  `a_successor_past_the_read_limit_leaves_a_decision_unknown`,
+  `successors_are_read_before_ordinary_pages`, `conflicts_past_the_limit_are_counted`,
+  `a_page_git_cannot_read_is_an_error_not_a_missing_page`.
 
 Also in this commit: in `crates/dit-core/templates/docs/adr.md`, change the `## Supersedes`
 hint to say the records are named as `[[docs/adr/<name>]]` links, because only wiki links are

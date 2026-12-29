@@ -131,7 +131,9 @@ threads, by the inbox rule of ADR 0015.
 linking to it, is listed once, with how it is linked and whether its `## Applies to` names
 the issue. A page is `superseded` when another ADR page names it under `## Supersedes`. Two
 structures are reported as `conflict`, with no winner chosen: a supersession cycle, and two
-records that both supersede the same record while neither supersedes the other. Nothing is
+records that both supersede the same record, directly or through others, with no later record
+superseding both. A decision that a page linking to it may have replaced is `unknown`, never
+`active`, when that page could not be read. Nothing is
 inferred from dates, file order or comments. A page name is accepted with or without `.md`.
 
 **Code hints rank authored evidence first.** Entries of a `dit-map` held by a page linked with
@@ -162,7 +164,8 @@ The implementation spec is `docs/plans/structured-issue-context.md`.
 - A reader can tell an empty section from one that was cut or could not be computed.
 - The page no longer shows uncommitted page edits. A decision page appears after it is
   committed.
-- Reading decisions costs one `git show` per linked page, at most 32 per call.
+- Reading decisions costs two git processes per batch of pages, at most 128 pages per call. A
+  git failure fails the read; it is not reported as a missing page.
 - `dit ai page` now fails with exit 3 when the index cannot be brought to `HEAD` within three
   attempts, for example while a rebase is stopped on a conflict. Before, it answered from
   whatever the index held.

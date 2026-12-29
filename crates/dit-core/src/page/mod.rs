@@ -155,6 +155,9 @@ pub struct Section<T> {
     /// `None` only when the section could not be computed.
     pub total: Option<usize>,
     pub items: Vec<T>,
+    /// Part of what it is made from could not be read, so something may be
+    /// missing that no count here covers.
+    pub incomplete: bool,
     pub omitted_budget: usize,
     pub omitted_limit: usize,
     /// The commands that read the rest.
@@ -168,6 +171,7 @@ impl<T> Section<T> {
             reason: Some(reason),
             total: None,
             items: Vec::new(),
+            incomplete: false,
             omitted_budget: 0,
             omitted_limit: 0,
             more,
@@ -176,7 +180,10 @@ impl<T> Section<T> {
 
     /// Whether the section is whole, cut, or could not be computed.
     pub fn availability(&self) -> Availability {
-        availability(self.total, self.items.len())
+        match availability(self.total, self.items.len()) {
+            Availability::Complete if self.incomplete => Availability::Partial,
+            other => other,
+        }
     }
 }
 
@@ -200,9 +207,12 @@ pub struct IssueContext {
     pub blockers: Section<BlockerItem>,
     pub decisions: Section<DecisionItem>,
     pub conflicts: Vec<DecisionConflict>,
+    pub conflicts_omitted: usize,
     /// Linked pages past the read limit: a decision among them is not listed
     /// as one.
     pub pages_not_read: usize,
+    /// Pages asked for that do not parse; one of them may be a decision.
+    pub pages_unreadable: usize,
     pub questions: Section<QuestionItem>,
     pub comments: Section<CommentItem>,
     pub body: BodySection,
@@ -323,6 +333,10 @@ pub struct DecisionItem {
     pub state: DecisionState,
     pub supersedes: Vec<String>,
     pub superseded_by: Vec<String>,
+    /// Pages linking to it that were not read or do not parse. Any of them
+    /// may supersede it.
+    pub unread_links: Vec<String>,
+    pub unread_links_omitted: usize,
 }
 
 /// How a decision page came to be listed.
@@ -339,6 +353,8 @@ pub enum LinkedBy {
 pub enum DecisionState {
     /// The records contradict each other here; a person has to decide.
     Conflict,
+    /// Nothing read replaces it, and a page linking to it could not be read.
+    Unknown,
     Active,
     Superseded,
 }
@@ -348,6 +364,7 @@ pub enum DecisionState {
 pub struct DecisionConflict {
     pub kind: ConflictKind,
     pub paths: Vec<String>,
+    pub paths_omitted: usize,
     /// The page two records both supersede.
     pub over: Option<String>,
 }
@@ -425,7 +442,7 @@ impl RelatedItem {
         }
     }
 
-    fn page(relation: Relation, path: String, pages: &mut Pages<'_>) -> RelatedItem {
+    fn page(relation: Relation, path: String, pages: &Pages<'_>) -> RelatedItem {
         let (unreachable, head) = match pages.get(&path) {
             PageRead::Read(head) => (None, Some(head)),
             PageRead::NotRead => (None, None),
@@ -533,6 +550,7 @@ impl Purse {
             total: Some(total),
             omitted_budget: within - shown.len(),
             items: shown,
+            incomplete: false,
             omitted_limit: total - within,
             more: if total == 0 { Vec::new() } else { more },
         }
@@ -652,9 +670,10 @@ impl Dit {
         let decisions::Decisions {
             items: decisions,
             conflicts,
+            conflicts_omitted,
         } = self.decisions_around(&id, &relations, &mut pages)?;
-        let (related, unresolved_links) = self.related_items(&relations, &decisions, &mut pages);
-        let pages_not_read = pages.not_read();
+        let (related, unresolved_links) = self.related_items(&relations, &decisions, &pages);
+        let (pages_not_read, pages_unreadable) = (pages.not_read(), pages.unreadable());
 
         let blockers = purse.fill(
             self.blocker_items(issue, request.now)?,
@@ -662,7 +681,11 @@ impl Dit {
             vec![show.clone(), around.clone()],
         );
         let decisions = match revision {
-            Some(_) => purse.fill(decisions, MAX_DECISIONS, vec![show.clone()]),
+            Some(_) => {
+                let mut section = purse.fill(decisions, MAX_DECISIONS, vec![show.clone()]);
+                section.incomplete = pages_not_read + pages_unreadable > 0;
+                section
+            }
             None => Section::unavailable("no_revision", vec![show.clone()]),
         };
         let comments = self.comments(&id)?;
@@ -707,7 +730,9 @@ impl Dit {
             blockers,
             decisions,
             conflicts,
+            conflicts_omitted,
             pages_not_read,
+            pages_unreadable,
             questions,
             comments,
             body,
@@ -823,7 +848,7 @@ impl Dit {
         &self,
         relations: &IssueRelations,
         decisions: &[DecisionItem],
-        pages: &mut Pages<'_>,
+        pages: &Pages<'_>,
     ) -> (Vec<RelatedItem>, usize) {
         let own = relations.issue.id;
         // Keyed by what makes two entries the same, in the order shown.
