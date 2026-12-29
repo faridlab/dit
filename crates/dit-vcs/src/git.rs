@@ -59,6 +59,20 @@ pub enum VcsError {
          look at `git show {0}` and put back what is missing"
     )]
     Overtaken(String),
+    /// The branch to take in has DIT's own cache folder committed. Taking it
+    /// would put files, or a link out of the workspace, where DIT keeps its
+    /// index and its locks.
+    #[error(
+        "`{branch}` on `{remote}` has DIT's own folder `{name}` committed, so nothing was taken \
+         from it. That folder is made anew on every machine and does not belong in git. In a \
+         clone of the repository, run `git pull`, then `git rm -rf {name}`, commit and push; \
+         after that this workspace syncs again."
+    )]
+    CacheOnRemote {
+        remote: String,
+        branch: String,
+        name: String,
+    },
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -128,6 +142,17 @@ impl CommitAuthor {
 fn git_drops_all_of(text: &str) -> bool {
     text.chars()
         .all(|c| c <= ' ' || matches!(c, '.' | ',' | ':' | ';' | '"' | '\\' | '\''))
+}
+
+/// The part of `tracked` that names `path` or something above it, or `None`
+/// when they are different files.
+fn spelled_like(tracked: &str, path: &str) -> Option<String> {
+    let same: Vec<&str> = tracked
+        .split('/')
+        .zip(path.split('/'))
+        .map(|(a, b)| a.eq_ignore_ascii_case(b).then_some(a))
+        .collect::<Option<_>>()?;
+    Some(same.join("/"))
 }
 
 /// What happened when a rebase ran.
@@ -395,6 +420,22 @@ impl Repo {
     pub fn is_tracked(&self, path: &str) -> bool {
         self.run(&["ls-files", "--error-unmatch", "--", path])
             .is_ok()
+    }
+
+    /// What git tracks at `path`, the way git spells it: the file, link or
+    /// folder there, or a file or link in place of a folder above it. `None`
+    /// when nothing at or below `path` is tracked. Upper and lower case count
+    /// as the same, as they are on the disks of most Macs and Windows machines.
+    pub fn tracked_at(&self, path: &str) -> Result<Option<String>, VcsError> {
+        let top = path.split('/').next().unwrap_or(path);
+        let tracked = self.run_z(&["ls-files", "-z", "--", &format!(":(icase){top}")])?;
+        Ok(tracked.iter().find_map(|name| spelled_like(name, path)))
+    }
+
+    /// [`Repo::tracked_at`] for a name at the top of the tree of `rev`.
+    pub fn top_name_in(&self, rev: &str, name: &str) -> Result<Option<String>, VcsError> {
+        let names = self.run_z(&["ls-tree", "-z", "--name-only", rev])?;
+        Ok(names.into_iter().find(|n| n.eq_ignore_ascii_case(name)))
     }
 
     /// Whether git would leave `path` out of a commit — matched by an ignore

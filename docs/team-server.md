@@ -350,12 +350,14 @@ attention** for the file or git's own words; `dit doctor` prints them too. Befor
 | Needs attention, "does not accept changes" | The key can only read, or the branch is protected | Give the key write access, or let it push to the branch |
 | Needs attention, "a reason DIT does not recognise" | git failed with words DIT has no rule for. It asks for a person rather than stay quiet; the next sync that works clears it. | `dit doctor` prints git's own message |
 | Needs attention, "the forge's host key changed" | The forge has another host key, or someone is in between | Find the new fingerprint on the forge's site. Only if it matches: `as_dit ssh-keygen -R <host>`, then add the key as in step 5. |
-| Needs attention, `dirty tree` | A file in the server's clone was changed by hand | `as_dit git -C /var/lib/dit/workspaces/plan status`, then commit the file (`commit -m`, because nothing can be saved while an editor is open) or put it back |
+| Needs attention, `dirty tree` | A file in the server's clone was changed by hand, or the server was killed in the middle of a [save](#a-save-that-was-killed) | `as_dit git -C /var/lib/dit/workspaces/plan status`, then commit the file (`commit -m`, because nothing can be saved while an editor is open) or put it back |
 | Needs attention, "changes made here wait for a developer" (`held` in `dit doctor`) | People here and on the forge changed the same lines. Saving still works; nothing arrives from the forge until this is merged | A developer [merges the held branch](#merge-what-the-server-held) |
 | Needs attention, "Branch dit-held/… stays on the forge" | The branch has changes that DIT does not find in `main` | A developer merges it as below, or deletes it on the forge when everything on it is in `main` or nobody needs it |
 | Needs attention, "They are kept on the server as refs/dit/undone/…" | Changes were saved on top of an unfinished merge, or stood alone when it was undone | [Look at them, bring them back or remove them](#look-at-changes-that-were-set-aside) |
 | Needs attention, "has kept this workspace locked for more than five minutes" | A DIT program hangs, or DIT 0.21.0 or older was killed while it wrote | `systemctl restart dit`. If it says so again and `ps -u dit -o pid,etime,args` lists nothing but `dit serve`, stop the service, remove the file it names, and start it |
 | Needs attention, "git is at work in this workspace, or was stopped in the middle" | Somebody runs git in the server's clone, for example a `git commit` with the editor open, or a git was killed | Finish that git. If there is none, [clear its lock](#clear-the-lock-of-a-git-that-was-killed) |
+| Needs attention, "has DIT's own folder `.dit-cache` committed" | Somebody committed the folder DIT keeps its index in. The server takes nothing from the forge until it is gone; reading and saving still work | In a clone: `git pull`, `git rm -rf .dit-cache`, commit, push. The server then catches up by itself |
+| Needs attention, "git tracks `.dit-cache` in this repository", and the workspace does not open | The same folder is already in the server's clone, from a `git pull` by hand or from before this version | [Remove it from the server's clone](#remove-a-cache-folder-that-came-from-git) |
 | "nothing was saved: this workspace stopped halfway through a sync" | The server was stopped in the middle of a sync | Wait two minutes: it clears by itself. If it stays, or the list says "syncing stopped", [undo it by hand](#undo-an-unfinished-sync-by-hand) |
 | 502 in the browser | Caddy runs, DIT does not | `journalctl -u dit` |
 | "Address in use" | `--init` and the service at the same time, or another program | Stop one of them |
@@ -415,8 +417,7 @@ It also clears by itself once the changes are in `main`.
 ### Clear the lock of a git that was killed
 
 While git changes a clone it keeps the file `.git/index.lock`. DIT removes one only when it can prove that its own git
-was killed. DIT's own saves do not hold it while a hook runs, so it is mostly somebody else's git. While it is there,
-nothing is saved. Never remove it while a git runs: that git's commit could then not be finished properly.
+was killed. While it is there, nothing is saved. Never remove it while a git runs: that git's commit could then not be finished properly.
 
 ```bash
 ps -e -o user,pid,etime,args | grep '[g]it '              # any git in this clone, by anybody? let it finish, stop here
@@ -431,16 +432,38 @@ If `status` says a rebase is in progress, use the next section instead of `reset
 
 ### A save that was killed
 
-Nothing to do. When the server is killed in the middle of a save, the next save or sync commits that save's files with
-its own message. If one of them cannot be committed, for example because a git hook refuses it, the journal says
-"cannot be finished", and the file stays in the folder, uncommitted; `git status` shows it and sync waits. Commit it by
-hand or put it back.
+When the server is killed in the middle of a save, the files it had written stay in the clone, uncommitted. DIT does not
+commit them by itself, and later saves of other files leave them out. If something new arrives from the forge, the
+workspace needs attention with `dirty tree`, and the message names the files.
+
+```bash
+cd /var/lib/dit/workspaces/plan
+as_dit git status                                        # which files wait
+as_dit git diff HEAD                                     # what changed in them
+as_dit git commit -a -m "finish a save that was stopped" # keep the changes; `git add` a new file first
+as_dit git restore --staged --worktree -- <file>         # or put a file back
+```
 
 ### A file that is too old to save
 
 If a save is refused because a file "is older here than in the last commit", git moved the branch without the folder.
 `dit doctor` lists the files. Look at `git diff HEAD -- <file>` first: commit the file if the text in the folder is the
 one to keep, otherwise use the `git restore` command from the message.
+
+### Remove a cache folder that came from git
+
+DIT does not open a `.dit-cache` that git tracks: whoever committed it could have put anything in it. The other
+workspaces are not affected, and the server does not need a restart.
+
+```bash
+cd /var/lib/dit/workspaces/plan
+as_dit git rm -rf .dit-cache                             # the name as DIT's message spells it
+as_dit git commit -m "remove DIT's cache folder from git"
+```
+
+DIT makes a fresh index, and the next sync pushes the commit. If somebody already removed the folder on the forge,
+`as_dit git pull --rebase` is enough. Do not use `git rm --cached`: it leaves the files on the disk, and DIT would then
+take them for its own. Look at who committed the folder; it does not happen by accident while `.gitignore` lists it.
 
 ### Undo an unfinished sync by hand
 

@@ -221,6 +221,7 @@ impl Dit {
         driver: &Path,
         layout: DataLayout,
     ) -> Result<Dit, DitError> {
+        crate::cache::refuse_before_init(path)?;
         // The guards run before `Repo::init` so a refusal leaves the
         // directory exactly as it was — not even a .git/ behind.
         let re_init = path.join(".dit").join("config.yaml").exists();
@@ -565,7 +566,10 @@ impl Dit {
                     .any(|l| l.trim().trim_end_matches('/') == ".dit-cache")
             })
             .unwrap_or(false);
-        if ignored {
+        if let Err(e) = self.refuse_tracked_cache() {
+            // An ignore rule does nothing for what git already tracks.
+            out.push(Diagnostic::error("cache-ignored", e.to_string()));
+        } else if ignored {
             out.push(Diagnostic::ok("cache-ignored", ".dit-cache is gitignored"));
         } else {
             out.push(Diagnostic::warn(
@@ -661,6 +665,7 @@ impl Dit {
         mode: ReindexMode,
         only_if_behind: bool,
     ) -> Result<IndexReport, DitError> {
+        self.guard_cache()?;
         self.reload_schema();
         let Ok(head) = self.repo.head() else {
             // No commits yet: an empty index is the truthful state.
@@ -917,6 +922,11 @@ impl Dit {
     /// a commit made outside DIT — an agent's `git commit`, a `git pull` —
     /// never needs a `dit reindex`. Cheap when current: two watermark reads.
     pub fn catch_up(&mut self) -> Result<bool, DitError> {
+        // Nearly every command finds both tiers current: one look at HEAD.
+        let head = self.repo.head().ok();
+        if self.index.watermark("state")? == head && self.index.watermark("events")? == head {
+            return Ok(false);
+        }
         let state = self.refresh_state()?;
         let history = self.refresh_history()?;
         Ok(state || history)

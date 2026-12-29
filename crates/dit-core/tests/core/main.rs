@@ -24,6 +24,7 @@ mod ai_context;
 mod arrivals;
 mod attachments;
 mod board;
+mod cache;
 mod code_map;
 mod coordination;
 mod docs;

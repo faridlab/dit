@@ -22,6 +22,7 @@ mod ai_context;
 mod arrivals;
 mod attachment;
 pub mod board;
+mod cache;
 pub mod code;
 mod coordination;
 pub mod diagnostics;
@@ -89,7 +90,8 @@ pub use dit_model::{
     ClaimLiveness, ClearableField, Comment, Config, DataLayout, DayCount, DerivedSignal, DocEntry,
     DocPath, DocPathError, FieldPatch, Gate, Issue, IssueDraft, IssueId, IssueKind, Numbering,
     Priority, ProofMode, Readiness, Release, ReleasePatch, ReleaseStatus, StatusCategory,
-    StoredFieldEvent, Workflow, WorkflowStatus, CONTENT_ROOTS, DOC_ROOTS, GENERATED_INDEX_MARKER,
+    StoredFieldEvent, Workflow, WorkflowStatus, CACHE_DIR, CONTENT_ROOTS, DOC_ROOTS,
+    GENERATED_INDEX_MARKER,
 };
 pub use dit_model::{
     is_media_type, morse_file_path_problem, InlineRequest, MultipartPart, PartContent, RawContent,
@@ -198,6 +200,9 @@ pub struct Dit {
     /// them is committed with that person as git's author. `None` leaves
     /// the author to this clone's git identity.
     team_accounts: Option<PathBuf>,
+    /// git was found to track the cache folder (`cache.rs`): nothing is read
+    /// from the index until that is repaired.
+    cache_refused: bool,
 }
 
 impl std::fmt::Debug for Dit {
@@ -215,6 +220,7 @@ impl Dit {
     /// itself may be missing or empty (the first transaction bootstraps it).
     pub fn open(workspace: &Path) -> Result<Dit, DitError> {
         let repo = Repo::open(workspace)?;
+        cache::refuse_tracked(&repo, CACHE_DIR)?;
         let store = Store::open(repo.root());
         let index = Index::open(&store.layout().cache_dir().join("index.sqlite"))?;
         let mut dit = Dit {
@@ -227,6 +233,7 @@ impl Dit {
             code_only: false,
             confined: false,
             team_accounts: None,
+            cache_refused: false,
         };
         dit.reload_schema();
         // Self-heal the cache before the first read: a version bump drops it,
@@ -278,6 +285,7 @@ impl Dit {
 
     fn open_repo_map(path: &Path) -> Result<Dit, DitError> {
         let repo = Repo::open(path)?;
+        cache::refuse_tracked(&repo, CODE_DIR)?;
         let root = repo.root().to_path_buf();
         let dir = root.join(CODE_DIR);
         let ignore = dir.join(".gitignore");
@@ -316,6 +324,7 @@ impl Dit {
             code_only: true,
             confined: false,
             team_accounts: None,
+            cache_refused: false,
         })
     }
 
@@ -463,6 +472,7 @@ impl Dit {
     /// for: its rebase is short, and failing an agent's write because a
     /// background sync was mid-tick would be a spurious error.
     pub(crate) fn lock_for_writing(&self, holder: &str) -> Result<LockGuard, DitError> {
+        self.refuse_tracked_cache()?;
         let lock_path = self.store.layout().write_lock();
         let lock = acquire_lock_waiting(&lock_path, holder, |h| h == SYNC_HOLDER)?;
         // Looked at under the lock, so a rebase the sync is in the middle of

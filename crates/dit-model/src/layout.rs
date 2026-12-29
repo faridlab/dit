@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 /// out into a tree where one of these already exists and is not DIT-shaped.
 pub const CONTENT_ROOTS: [&str; 5] = ["issues", "epics", "docs", "notes", "changelogs"];
 
+/// DIT's own folder in a workspace: the index, the sync stamp, the locks. Made
+/// on this machine and disposable, so git must never track it.
+pub const CACHE_DIR: &str = ".dit-cache";
+
 /// The issue body file inside an aggregate folder (ADR 0006). A forge renders
 /// it automatically, so browsing the repo needs zero tooling.
 pub const ISSUE_BODY_FILE: &str = "README.md";
