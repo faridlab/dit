@@ -74,6 +74,7 @@ pub struct TeamGate {
     setup: Mutex<Option<(String, Instant)>>,
     /// Held while the accounts, invites or reset links file is read, changed
     /// and written, so two admins clicking at once cannot lose one change.
+    /// Taken by [`TeamGate::edit`] only.
     editing: Mutex<()>,
 }
 
@@ -122,7 +123,7 @@ impl TeamGate {
     /// server's operator from the terminal, for an admin nobody is left to
     /// help. The account is not touched until it is used.
     pub fn operator_reset_link(&self, alias: &str) -> Result<String, dit_core::DitError> {
-        let _editing = self.editing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _editing = self.edit();
         // Not an alias anybody can have.
         Ok(self.new_reset_link(alias, "(the server)")?.0)
     }
@@ -255,6 +256,18 @@ impl TeamGate {
             role: account.role,
             session: id,
         })
+    }
+
+    /// Whoever has this is the only one changing the server's people and
+    /// links, in this process and in a `dit serve --reset-password` beside it.
+    fn edit(
+        &self,
+    ) -> (
+        std::sync::MutexGuard<'_, ()>,
+        Option<dit_core::team::EditLock>,
+    ) {
+        let here = self.editing.lock().unwrap_or_else(PoisonError::into_inner);
+        (here, dit_core::team::EditLock::take(&self.config_dir))
     }
 
     fn sessions(&self) -> std::sync::MutexGuard<'_, Sessions> {
@@ -496,10 +509,7 @@ pub async fn login(
         let account = team.verify(&checking, &body.password)?;
         // A password replaced while it was being checked opens nothing: the
         // reset has already ended the sessions this one would join.
-        let _editing = worker
-            .editing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _editing = worker.edit();
         let now = Team::load(&worker.config_dir).ok()?;
         team.same_password(&now, &checking)
             .then(|| signed_in(&worker, account))
@@ -509,7 +519,15 @@ pub async fn login(
     .flatten();
     let Some(response) = signed_in else {
         gate.record_failure(&keys);
-        tracing::warn!("failed sign-in for `{alias}`");
+        let from = client_address(&headers);
+        // Only a name somebody has: people type passwords into this field.
+        match Team::load(&gate.config_dir) {
+            Ok(team) if team.get(&alias).is_some() => {
+                tracing::warn!("failed sign-in for `{alias}` from {from}");
+            }
+            Ok(_) => tracing::warn!("failed sign-in for a name nobody has, from {from}"),
+            Err(e) => tracing::warn!("nobody can sign in: {e}"),
+        }
         // One answer for "no such person" and "wrong password".
         return refuse(
             StatusCode::UNAUTHORIZED,
@@ -652,10 +670,7 @@ pub async fn join(gate: Option<Arc<TeamGate>>, body: JoinDto) -> Response {
     };
     let worker = gate.clone();
     let joined = tokio::task::spawn_blocking(move || {
-        let _editing = worker
-            .editing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _editing = worker.edit();
         let mut team = Team::load(&worker.config_dir)?;
         let mut invites = Invites::load(&worker.config_dir)?;
         // The link first: without a working invite, nothing else is
@@ -708,7 +723,7 @@ pub async fn create_reset(gate: Option<Arc<TeamGate>>, by: Actor, alias: String)
     let Some(gate) = gate else {
         return not_a_team_server();
     };
-    let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
+    let _editing = gate.edit();
     match gate.still_admin(&by) {
         Ok(true) => {}
         Ok(false) => return no_longer_admin(),
@@ -753,10 +768,7 @@ pub async fn reset_password(
     }
     let worker = gate.clone();
     let reset = tokio::task::spawn_blocking(move || {
-        let _editing = worker
-            .editing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _editing = worker.edit();
         let mut team = Team::load(&worker.config_dir)?;
         let mut resets = Resets::load(&worker.config_dir)?;
         // The link first: a bad one gets one answer, whatever else was sent
@@ -820,10 +832,7 @@ pub async fn create_invite(gate: Option<Arc<TeamGate>>, by: Actor, body: NewInvi
     };
     let worker = gate.clone();
     let made = tokio::task::spawn_blocking(move || {
-        let _editing = worker
-            .editing
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _editing = worker.edit();
         if !worker.still_admin(&by)? {
             return Ok(None);
         }
@@ -874,7 +883,7 @@ pub async fn revoke_invite(gate: Option<Arc<TeamGate>>, id: String) -> Response 
     let Some(gate) = gate else {
         return not_a_team_server();
     };
-    let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
+    let _editing = gate.edit();
     match Invites::load(&gate.config_dir).and_then(|mut i| i.revoke(&id)) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => dit_error(e),
@@ -925,7 +934,7 @@ pub async fn set_role(
     let Some(role) = Role::parse(&body.role) else {
         return refuse(StatusCode::BAD_REQUEST, "a role is viewer, member or admin");
     };
-    let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
+    let _editing = gate.edit();
     match gate.still_admin(&by) {
         Ok(true) => {}
         Ok(false) => return no_longer_admin(),
@@ -951,7 +960,7 @@ pub async fn remove_person(gate: Option<Arc<TeamGate>>, by: Actor, alias: String
     let Some(gate) = gate else {
         return not_a_team_server();
     };
-    let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
+    let _editing = gate.edit();
     match gate.still_admin(&by) {
         Ok(true) => {}
         Ok(false) => return no_longer_admin(),
@@ -1087,6 +1096,33 @@ mod tests {
             assert!(!tmp.path().join(dit_core::team::INVITES_FILE).exists());
             let team = Team::load(tmp.path()).unwrap();
             assert_eq!(team.get("dina").unwrap().role, Role::Member);
+        }
+    }
+
+    /// `dit serve --reset-password` is another process on the same files. Two
+    /// gates share nothing in memory, as two processes do.
+    #[test]
+    fn two_processes_making_links_at_once_keep_each_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let running = gate(tmp.path());
+        let terminal = TeamGate::open("https://dit.example.com", tmp.path()).unwrap();
+        let token = |gate: &TeamGate, alias: &str| {
+            let url = gate.operator_reset_link(alias).unwrap();
+            url.rsplit('/').next().unwrap().to_owned()
+        };
+        let start = std::sync::Barrier::new(2);
+        for _ in 0..30 {
+            let (a, b) = std::thread::scope(|s| {
+                let other = s.spawn(|| {
+                    start.wait();
+                    token(&terminal, "boss")
+                });
+                start.wait();
+                (token(&running, "dina"), other.join().unwrap())
+            });
+            let open = Resets::load(tmp.path()).unwrap();
+            assert_eq!(open.peek(&a, time_now()), Some("dina"));
+            assert_eq!(open.peek(&b, time_now()), Some("boss"));
         }
     }
 

@@ -157,7 +157,7 @@ fn serve_hub(
         team: None,
         ssh_home: dit_core::home().unwrap_or_else(|| config.to_path_buf()),
     });
-    with_background_sync(config, false, || {
+    with_background_sync(config, None, || {
         serve_ui(
             dit_server::hub_app(hub),
             host,
@@ -173,14 +173,14 @@ fn serve_hub(
 /// machine switched on; the sync stops with the server.
 fn with_background_sync(
     config: &std::path::Path,
-    confined: bool,
+    team_root: Option<std::path::PathBuf>,
     serve: impl FnOnce() -> Result<ExitCode, DitError>,
 ) -> Result<ExitCode, DitError> {
     let stop_sync = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let supervisor = dit_core::sync_loop::supervise(
         config.to_path_buf(),
         std::sync::Arc::clone(&stop_sync),
-        confined,
+        team_root,
     );
     let served = serve();
     stop_sync.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -242,8 +242,10 @@ pub(crate) fn serve(
         team: Some(gate),
         ssh_home: dit_core::home().unwrap_or_else(|| config.clone()),
     });
-    // A team server's sync loops are confined like its workspaces (ADR 0037).
-    with_background_sync(&config, true, || {
+    dit_server::log_for_operators();
+    // A team server's sync loops are confined like its workspaces (ADR 0037),
+    // and hold what collides with the forge in its own clones (ADR 0040).
+    with_background_sync(&config, Some(root.to_path_buf()), || {
         run_server(dit_server::hub_app(hub), "127.0.0.1", port, move || {
             println!("DIT team server on 127.0.0.1:{port}, published at {public}");
         })

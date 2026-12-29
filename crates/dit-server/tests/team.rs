@@ -1254,7 +1254,7 @@ async fn a_sync_only_a_person_can_fix_needs_attention_and_a_network_blip_does_no
     let farid = sign_in(&f.app, "farid", "correct horse battery").await;
     let cache = f._tmp.path().join("srv/acme/.dit-cache");
     std::fs::create_dir_all(&cache).unwrap();
-    for (state, attention) in [("cannot sync", true), ("offline", false)] {
+    for (state, attention) in [("cannot sync", true), ("held", true), ("offline", false)] {
         std::fs::write(
             cache.join("sync.json"),
             json!({ "pid": 1, "at": 1_760_000_000, "state": state, "detail": "why" }).to_string(),

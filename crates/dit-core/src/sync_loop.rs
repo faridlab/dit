@@ -12,13 +12,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use dit_store::atomic;
-use dit_vcs::{Repo, SyncOptions, VcsError};
+use dit_vcs::{HeldCommits, OnConflict, Repo, SyncOptions, SyncReport, VcsError};
 use tracing::{info, warn};
 
-use crate::{Dit, DitError, Registry};
+use crate::{Dit, DitError, Registry, SYNC_HOLDER};
 
 /// How long the local HEAD must stay put after moving before the loop
 /// pushes it: a burst of commits goes out as one push.
@@ -53,6 +53,14 @@ pub enum SyncState {
     Dirty(String),
     /// A rebase stopped on these files; a person resolves them.
     NeedsHuman(Vec<PathBuf>),
+    /// This clone and the remote changed the same lines, and nobody sits at
+    /// this clone: it keeps its own commits and put them on a branch of the
+    /// remote for a developer to merge (ADR 0040).
+    /// With what else earlier syncs left for a person, as in `SetAside`.
+    Held(HeldCommits, Vec<String>),
+    /// Synced, but earlier syncs left something for a person to look at: one
+    /// sentence each. Repeated until it is dealt with (ADR 0040).
+    SetAside(Vec<String>),
     /// A writer held the workspace, or another process here already syncs.
     Deferred(String),
     /// Something that will not fix itself, such as a missing merge driver.
@@ -69,6 +77,8 @@ impl SyncState {
             SyncState::Blocked(_) => "cannot sync",
             SyncState::Dirty(_) => "dirty tree",
             SyncState::NeedsHuman(_) => "needs a human",
+            SyncState::Held(..) => "held",
+            SyncState::SetAside(_) => "set aside",
             SyncState::Deferred(_) => "deferred",
             SyncState::Failed(_) => "failed",
         }
@@ -86,13 +96,47 @@ impl SyncState {
             SyncState::Dirty(files) => format!(
                 "uncommitted changes ({files}) — commit or remove them so this machine can sync"
             ),
-            SyncState::NeedsHuman(paths) => paths
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
+            SyncState::NeedsHuman(paths) => listed(paths),
+            SyncState::Held(held, notices) => {
+                // One line for an admin; git's own words, if any, after it.
+                let held = held_detail(held);
+                let (plain, git) = held.split_once('\n').unwrap_or((&held, ""));
+                let plain = [&[plain.to_owned()], notices.as_slice()].concat().join(" ");
+                format!("{plain}\n{git}").trim_end().to_owned()
+            }
+            SyncState::SetAside(notices) => notices.join(" "),
         }
     }
+}
+
+fn listed(paths: &[PathBuf]) -> String {
+    let names: Vec<_> = paths.iter().map(|p| p.display().to_string()).collect();
+    names.join(", ")
+}
+
+/// What an admin needs to know about held changes. The first line avoids
+/// git's vocabulary (DESIGN.md §9, Risk #7); git's own words, if any, follow.
+fn held_detail(held: &HeldCommits) -> String {
+    let (branch, paths) = (&held.branch, listed(&held.paths));
+    let (changes, wait) = match held.commits {
+        1 => ("1 change".to_owned(), "waits"),
+        n => (format!("{n} changes"), "wait"),
+    };
+    let Some(error) = held.push_error.as_deref() else {
+        return format!(
+            "{changes} made on this server {wait} on the forge as branch {branch}. The same \
+             lines changed here and on the forge in: {paths}. A developer merges that branch into \
+             main from their own clone; this server then catches up by itself."
+        );
+    };
+    let (reason, git) = error.split_once('\n').unwrap_or((error, ""));
+    format!(
+        "{changes} made on this server could not be combined with the forge (the same lines \
+         changed in: {paths}) and could not be sent there as branch {branch}: {reason}. Nothing \
+         is lost and saving still works; the server tries again at every sync.\n{git}"
+    )
+    .trim_end()
+    .to_owned()
 }
 
 /// One workspace's loop. [`SyncLoop::poll`] it about once a second.
@@ -103,11 +147,18 @@ pub struct SyncLoop {
     branch: String,
     dit: Option<Dit>,
     due: Instant,
+    /// What a killed git left can only be from before.
+    started: SystemTime,
     seen_head: Option<String>,
     moved_at: Option<Instant>,
     /// On a team server: the loop's own workspace handle is confined too,
     /// so its reindex never reads a linked checkout (ADR 0037).
     confined: bool,
+    /// What a collision with the remote does: a team server holds.
+    on_conflict: OnConflict,
+    /// What the last sync held. Forgotten at a restart, which costs one more
+    /// attempt to rebase.
+    held: Option<HeldCommits>,
 }
 
 // The workspace handle has no useful debug form; the rest says which loop.
@@ -133,9 +184,12 @@ impl SyncLoop {
             branch: "main".to_owned(),
             dit: None,
             due: Instant::now(),
+            started: SystemTime::now(),
             seen_head: None,
             moved_at: None,
             confined: false,
+            on_conflict: OnConflict::Stop,
+            held: None,
         }
     }
 
@@ -143,6 +197,14 @@ impl SyncLoop {
     /// with every workspace it serves.
     pub fn confined(mut self) -> SyncLoop {
         self.confined = true;
+        self
+    }
+
+    /// Hold changes that collide with the remote on a branch there, instead
+    /// of staying stopped in the rebase (ADR 0040): for a clone nobody sits
+    /// at, where every save would fail until somebody finished it.
+    pub fn holding(mut self) -> SyncLoop {
+        self.on_conflict = OnConflict::Hold;
         self
     }
 
@@ -204,10 +266,23 @@ impl SyncLoop {
         let Some(dit) = self.dit.as_mut() else {
             return SyncState::Failed("cannot open the workspace".to_owned());
         };
-        match sync_once(dit, &self.remote, &self.branch, self.every) {
-            Ok(state) => state,
-            Err(e) => SyncState::Failed(e.to_string()),
+        let state = sync_once(
+            dit,
+            &self.remote,
+            &self.branch,
+            self.every,
+            self.on_conflict,
+            self.held.clone(),
+            self.started,
+        )
+        .unwrap_or_else(|e| SyncState::Failed(e.to_string()));
+        match &state {
+            SyncState::Held(held, _) => self.held = Some(held.clone()),
+            SyncState::Synced { .. } | SyncState::SetAside(_) => self.held = None,
+            // Offline, busy, …: nothing was learned about what is held.
+            _ => {}
         }
+        state
     }
 }
 
@@ -219,27 +294,50 @@ pub(crate) fn sync_once(
     remote: &str,
     branch: &str,
     every: Duration,
+    on_conflict: OnConflict,
+    last_held: Option<HeldCommits>,
+    started: SystemTime,
 ) -> Result<SyncState, DitError> {
     if !dit.repo.has_remote(remote) {
         return Ok(SyncState::NoRemote);
     }
-    if dit.repo.rebase_in_progress() {
+    // A person finishes a rebase stopped at their own clone; a holding sync
+    // undoes it, so there it goes on.
+    let stopped = dit.repo.rebase_in_progress();
+    if on_conflict == OnConflict::Stop && stopped {
         return Ok(SyncState::NeedsHuman(dit.repo.unmerged_paths()?));
     }
     let stamp = dit.store.layout().cache_dir().join(SYNC_STAMP);
-    if someone_else_syncs(&stamp, every) {
+    // No save works until a stopped rebase is undone, so that never waits
+    // for another process's turn to pass.
+    if !stopped && someone_else_syncs(&stamp, every) {
         return Ok(SyncState::Deferred(
             "another process is syncing this workspace".to_owned(),
         ));
     }
+    let write_lock = dit.store.layout().write_lock();
+    if atomic::locked_for(&write_lock).is_some() {
+        // Takes over a lock whose holder died, and says when that was; a
+        // sync with nothing to do under the lock would never find out.
+        drop(atomic::acquire_lock(&write_lock, SYNC_HOLDER));
+    }
     let state = match dit.sync(SyncOptions {
         remote: remote.to_owned(),
         branch: branch.to_owned(),
+        on_conflict,
+        last_held,
+        killed_writer: killed_writer(&write_lock, started),
         ..SyncOptions::default()
     }) {
+        Ok(SyncReport {
+            held: Some(held),
+            notices,
+            ..
+        }) => SyncState::Held(held, notices),
         Ok(report) if !report.needs_human.is_empty() => {
             SyncState::NeedsHuman(report.needs_human.into_iter().map(|c| c.path).collect())
         }
+        Ok(report) if !report.notices.is_empty() => SyncState::SetAside(report.notices),
         Ok(report) => SyncState::Synced {
             pulled: report.pulled,
             pushed: report.pushed,
@@ -256,8 +354,63 @@ pub(crate) fn sync_once(
         },
         Err(e) => return Err(e),
     };
+    let state = match state {
+        SyncState::Synced { .. } | SyncState::SetAside(_) | SyncState::Deferred(_) => {
+            stuck_lock(dit).unwrap_or(state)
+        }
+        other => other,
+    };
+    let state = match on_conflict {
+        OnConflict::Hold => stuck_index(dit).unwrap_or(state),
+        // The person at this clone sees git's own message.
+        OnConflict::Stop => state,
+    };
     stamp_sync(&stamp, &state);
     Ok(state)
+}
+
+/// How long after a writer was found dead a git it started may still run.
+const GIT_OUTLIVES: Duration = Duration::from_secs(60);
+
+/// Between when the last writer killed in this clone may have run git: from
+/// when it took the write lock until somebody took over, and never after this
+/// process `started`, which may since have run git itself. `None` as long as
+/// that git may still be running.
+fn killed_writer(write_lock: &Path, started: SystemTime) -> Option<(SystemTime, SystemTime)> {
+    let (from, noticed) = atomic::dead_holder(write_lock)?;
+    let over = noticed.elapsed().is_ok_and(|t| t > GIT_OUTLIVES);
+    over.then(|| (from, noticed.min(started)))
+}
+
+/// git's lock on the index, kept so long that no save and no sync works: a
+/// person's git waits in this clone, or one was killed and nothing shows
+/// that it was DIT's.
+fn stuck_index(dit: &Dit) -> Option<SyncState> {
+    let lock = dit.repo.index_lock()?;
+    atomic::locked_for(&lock).filter(|held| *held > GIT_OUTLIVES)?;
+    Some(SyncState::Blocked(format!(
+        "Nothing can be saved here for now: git is at work in this workspace, or was stopped in \
+         the middle and left {}. The guide for running a team server says how to tell.",
+        lock.display()
+    )))
+}
+
+/// How long the write lock may be held before somebody has to look. Writes
+/// and rebuilds take seconds.
+const LOCK_IS_STUCK: Duration = Duration::from_secs(5 * 60);
+
+/// A write lock that stays: whose holder hangs, or one left behind that
+/// nobody can tell from a live one. Every save fails, also when the sync
+/// itself had nothing to do under the lock.
+fn stuck_lock(dit: &Dit) -> Option<SyncState> {
+    let path = dit.store.layout().write_lock();
+    atomic::locked_for(&path).filter(|held| *held > LOCK_IS_STUCK)?;
+    Some(SyncState::Blocked(format!(
+        "Nothing can be saved here: `{}` has kept this workspace locked for more than five \
+         minutes. If that program is no longer running, remove {}.",
+        atomic::lock_holder(&path),
+        path.display()
+    )))
 }
 
 fn now_secs() -> u64 {
@@ -297,7 +450,7 @@ fn stamp_sync(path: &Path, state: &SyncState) {
 /// The last sync of a workspace, as its stamp records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastSync {
-    /// `synced`, `offline`, `cannot sync`, `dirty tree`, `needs a human`, …
+    /// `synced`, `offline`, `cannot sync`, `dirty tree`, `held`, …
     pub state: String,
     pub detail: String,
     /// Seconds since the epoch.
@@ -310,7 +463,7 @@ impl LastSync {
     pub fn needs_attention(&self) -> bool {
         matches!(
             self.state.as_str(),
-            "dirty tree" | "needs a human" | "cannot sync" | "failed"
+            "dirty tree" | "needs a human" | "held" | "set aside" | "cannot sync" | "failed"
         )
     }
 }
@@ -351,10 +504,15 @@ type Supervised = HashMap<PathBuf, (SyncLoop, Option<String>)>;
 /// Run a loop for every workspace in the list at `config_dir` that this
 /// machine syncs, until `stop` is set. The list is reread every few
 /// seconds; a state is logged when it changes.
+///
+/// `team_root` is the folder a team server keeps its workspaces in. Its loops
+/// are confined (ADR 0037), and in the clones under that folder, where nobody
+/// works by hand, they hold what collides (ADR 0040). The list may also name
+/// a person's own clone elsewhere, whose rebases are not the server's.
 pub fn supervise(
     config_dir: PathBuf,
     stop: Arc<AtomicBool>,
-    confined: bool,
+    team_root: Option<PathBuf>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("dit-sync".into())
@@ -364,7 +522,7 @@ pub fn supervise(
             while !stop.load(Ordering::Relaxed) {
                 if Instant::now() >= next_reload {
                     next_reload = Instant::now() + RELOAD_EVERY;
-                    reload_loops(&config_dir, &mut loops, confined);
+                    reload_loops(&config_dir, &mut loops, team_root.as_deref());
                 }
                 poll_loops(&mut loops);
                 std::thread::sleep(Duration::from_millis(500));
@@ -374,7 +532,7 @@ pub fn supervise(
 
 /// Bring the set of loops in line with the workspace list: start the ones
 /// switched on, drop the ones switched off, take up changed intervals.
-fn reload_loops(config_dir: &Path, loops: &mut Supervised, confined: bool) {
+fn reload_loops(config_dir: &Path, loops: &mut Supervised, team_root: Option<&Path>) {
     let registry = match Registry::load(config_dir) {
         Ok(registry) => registry,
         Err(e) => {
@@ -393,11 +551,25 @@ fn reload_loops(config_dir: &Path, loops: &mut Supervised, confined: bool) {
         loops
             .entry(path.clone())
             .or_insert_with(|| {
-                let sync = SyncLoop::new(&path, every);
-                (if confined { sync.confined() } else { sync }, None)
+                let mut sync = SyncLoop::new(&path, every);
+                if let Some(root) = team_root {
+                    sync = sync.confined();
+                    if is_under(&path, root) {
+                        sync = sync.holding();
+                    }
+                }
+                (sync, None)
             })
             .0
             .set_every(every);
+    }
+}
+
+/// Whether `path` really is inside `root`, with symbolic links followed.
+fn is_under(path: &Path, root: &Path) -> bool {
+    match (path.canonicalize(), root.canonicalize()) {
+        (Ok(path), Ok(root)) => path.starts_with(root),
+        _ => false,
     }
 }
 

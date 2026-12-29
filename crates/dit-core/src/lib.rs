@@ -104,7 +104,7 @@ pub use dit_model::{
 pub use dit_model::{FlowGroup, FlowPhase, FlowShape, PHASE_LABEL_PREFIX};
 pub use dit_parse::{ai_context_text, parse_ai_context_text, AiContextTextError};
 pub use dit_parse::{ImportReport, ImportedScenario};
-pub use dit_vcs::{SyncOptions, SyncReport};
+pub use dit_vcs::{HeldCommits, OnConflict, SyncOptions, SyncReport};
 pub use doc_templates::{DocTemplate, DOC_TEMPLATE_DIR};
 pub use flow::{
     EdgeDisposition, FlowBoard, FlowClaim, FlowEdge, FlowLane, FlowNode, FlowOutsideBlocker,
@@ -440,12 +440,12 @@ impl Dit {
     }
 
     /// Begin a write. Fails with [`DitError::Busy`] when another process
-    /// holds the workspace lock. The author is named here, not read from
+    /// holds the workspace lock, and with [`DitError::Refuse`] while a rebase
+    /// is stopped in this clone (ADR 0040). The author is named here, not read from
     /// config, because a server may commit on behalf of the person who
     /// clicked — attribution must follow the action, not the machine.
     pub fn transaction(&mut self, author: &str) -> Result<Transaction<'_>, DitError> {
-        let lock_path = self.store.layout().write_lock();
-        let lock = acquire_lock_or_busy(&lock_path, author)?;
+        let lock = self.lock_for_writing(author)?;
         let prev_head = self.repo.head().ok();
         let store_tx = self.store.transaction(OffsetDateTime::now_utc(), author);
         Ok(Transaction {
@@ -455,6 +455,28 @@ impl Dit {
             prev_head,
             number_cursor: None,
         })
+    }
+
+    /// The write lock, for everything that writes files and commits them —
+    /// a [`Transaction`] and the few writes that are not one. `holder` is
+    /// the name a refused writer reads. A sync holding the lock is waited
+    /// for: its rebase is short, and failing an agent's write because a
+    /// background sync was mid-tick would be a spurious error.
+    pub(crate) fn lock_for_writing(&self, holder: &str) -> Result<LockGuard, DitError> {
+        let lock_path = self.store.layout().write_lock();
+        let lock = acquire_lock_waiting(&lock_path, holder, |h| h == SYNC_HOLDER)?;
+        // Looked at under the lock, so a rebase the sync is in the middle of
+        // is never seen here. git would refuse the commit, or make it on a
+        // history the rebase is about to replace.
+        if self.repo.rebase_in_progress() {
+            return Err(DitError::Refuse(
+                "nothing was saved: this workspace stopped halfway through a sync, and that has \
+                 to be finished first. On a team server it clears by itself within a few minutes, \
+                 so try again; in your own clone, `git status` shows what to finish."
+                    .into(),
+            ));
+        }
+        Ok(lock)
     }
 }
 
@@ -765,15 +787,6 @@ pub(crate) const SYNC_HOLDER: &str = "dit sync";
 /// rebase by a writer, and any writer by a sync.
 const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Take the single-writer lock, or say who holds it. The lock file's content
-/// is the holder's name — the exact thing a "workspace is busy" message
-/// wants to show. A sync holding it is waited for: its rebase is short, and
-/// failing an agent's write because a background sync was mid-tick would
-/// turn the sync into a source of spurious errors.
-fn acquire_lock_or_busy(lock_path: &Path, author: &str) -> Result<LockGuard, DitError> {
-    acquire_lock_waiting(lock_path, author, |holder| holder == SYNC_HOLDER)
-}
-
 /// Take the write lock, retrying for up to [`LOCK_PATIENCE`] while
 /// `wait_for` accepts the current holder; any other holder is reported as
 /// [`DitError::Busy`] at once.
@@ -787,10 +800,7 @@ pub(crate) fn acquire_lock_waiting(
         match atomic::acquire_lock(lock_path, author) {
             Ok(guard) => return Ok(guard),
             Err(_) => {
-                let held_by = std::fs::read_to_string(lock_path)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
+                let held_by = atomic::lock_holder(lock_path);
                 // No name to read: the lock was released between the attempt
                 // and the read, or its holder has not written its name yet.
                 // Either way it is changing hands — try again, never fail as

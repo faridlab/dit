@@ -55,6 +55,20 @@ pub async fn serve(
     .await
 }
 
+/// Print what an operator needs — a sync that is held up, a failed sign-in, a
+/// password reset — to standard error, for a service whose journal is the only
+/// place to look. `RUST_LOG` changes what is printed.
+pub fn log_for_operators() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("dit_core=warn,dit_server=info"));
+    // Refused only when something here prints already.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
 /// How long a stop waits for connections that do not end on their own —
 /// the live-update WebSocket never does.
 pub const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);

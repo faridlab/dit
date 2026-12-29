@@ -1274,6 +1274,194 @@ fn serve_reset_password_prints_a_link_the_running_server_accepts_and_exits() {
     assert!(stderr(&nobody).contains("ghost"), "{}", stderr(&nobody));
 }
 
+/// The service's journal is where an operator looks when a sync is held up,
+/// and it holds only what the server prints.
+#[test]
+fn serve_prints_why_a_workspace_does_not_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let plan = tmp.path().join("srv/plan");
+    std::fs::create_dir_all(&plan).unwrap();
+    let made = Command::new("git").arg("init").arg(&plan).output();
+    assert!(made.unwrap().status.success());
+    // This one shares the config folder of `tmp`, where the server runs.
+    let here = |args: &[&str]| {
+        let out = command(tmp.path()).current_dir(&plan).args(args).output();
+        assert!(out.as_ref().unwrap().status.success(), "{args:?}: {out:?}");
+    };
+    here(&["init"]);
+    here(&["workspace", "add", ".", "--name", "plan"]);
+    here(&["workspace", "sync", "plan", "on", "--every", "1"]);
+
+    let port = free_port();
+    let mut server = command(tmp.path())
+        .args(["serve", "--public-url"])
+        .arg(format!("http://localhost:{port}"))
+        .arg("--root")
+        .arg(tmp.path().join("srv"))
+        .args(["--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let printed = std::io::BufRead::lines(std::io::BufReader::new(server.stderr.take().unwrap()));
+    let (line, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || printed.map_while(Result::ok).try_for_each(|l| line.send(l)));
+    let mut seen = Vec::new();
+    let wait = std::time::Duration::from_secs(10);
+    while !seen.iter().any(|l: &String| l.contains("no remote")) {
+        match lines.recv_timeout(wait) {
+            Ok(l) => seen.push(l),
+            Err(_) => break,
+        }
+    }
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(
+        seen.iter()
+            .any(|l| l.contains("plan") && l.contains("no remote")),
+        "{seen:?}"
+    );
+}
+
+/// Held changes and changes set aside earlier can last for days. The journal
+/// has both once, not at every sync.
+#[test]
+fn serve_prints_what_waits_for_a_person_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (forge, dev) = (tmp.path().join("forge.git"), tmp.path().join("dev"));
+    let plan = tmp.path().join("srv/plan");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git").current_dir(dir).args(args).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let here = |dir: &Path, args: &[&str]| {
+        let out = command(tmp.path()).current_dir(dir).args(args).output();
+        assert!(out.as_ref().unwrap().status.success(), "{args:?}: {out:?}");
+    };
+    let write = |dir: &Path, text: &str| {
+        std::fs::write(dir.join("plan.txt"), text).unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", text]);
+    };
+    let me = |dir: &Path| {
+        git(dir, &["config", "user.name", "test"]);
+        git(dir, &["config", "user.email", "test@test.local"]);
+    };
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::create_dir_all(tmp.path().join("srv")).unwrap();
+    let forge = forge.to_str().unwrap();
+    git(&dev, &["init", "-q", "--bare", "-b", "main", forge]);
+    git(&dev, &["init", "-q", "-b", "main"]);
+    me(&dev);
+    here(&dev, &["init"]);
+    write(&dev, "base");
+    git(&dev, &["remote", "add", "origin", forge]);
+    git(&dev, &["push", "-q", "origin", "main"]);
+    git(tmp.path(), &["clone", "-q", forge, plan.to_str().unwrap()]);
+    me(&plan);
+    here(&plan, &["install-driver"]);
+    // Something an earlier sync set aside, and a collision.
+    write(&plan, "set aside");
+    let aside = git(&plan, &["rev-parse", "HEAD"]);
+    git(&plan, &["update-ref", "refs/dit/undone/earlier", &aside]);
+    git(&plan, &["reset", "-q", "--hard", "HEAD~1"]);
+    write(&plan, "on the server");
+    write(&dev, "on the forge");
+    git(&dev, &["push", "-q", "origin", "main"]);
+    here(&plan, &["workspace", "add", ".", "--name", "plan"]);
+    here(&plan, &["workspace", "sync", "plan", "on", "--every", "1"]);
+
+    let port = free_port();
+    let mut server = command(tmp.path())
+        .args(["serve", "--public-url"])
+        .arg(format!("http://localhost:{port}"))
+        .arg("--root")
+        .arg(tmp.path().join("srv"))
+        .args(["--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Several syncs, a second apart.
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    server.kill().unwrap();
+    let out = server.wait_with_output().unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    for what in ["as branch dit-held/", "refs/dit/undone/earlier"] {
+        assert_eq!(log.matches(what).count(), 1, "{what} in: {log}");
+    }
+}
+
+/// Somebody guessing passwords shows in the journal. What was typed as the
+/// alias is named only when a person has it: people type passwords there.
+#[test]
+fn serve_prints_failed_sign_ins_without_what_a_stranger_typed() {
+    use dit_core::team::{NewAccount, Role, Team};
+    use std::io::{Read, Write};
+    let tmp = tempfile::tempdir().unwrap();
+    Team::load(&config_home(tmp.path()).join("dit"))
+        .unwrap()
+        .add(
+            NewAccount {
+                alias: "farid".into(),
+                name: "Farid".into(),
+                email: "farid@example.com".into(),
+                role: Role::Admin,
+            },
+            "the right password",
+        )
+        .unwrap();
+    let port = free_port();
+    let mut server = command(tmp.path())
+        .args(["serve", "--public-url"])
+        .arg(format!("http://localhost:{port}"))
+        .arg("--root")
+        .arg(tmp.path().join("srv"))
+        .args(["--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let sign_in = |alias: &str| {
+        let body = format!(r#"{{"alias":"{alias}","password":"wrong-guess"}}"#);
+        let request = format!(
+            "POST /api/auth/login HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\n\
+             X-Forwarded-For: 203.0.113.7\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut answer = String::new();
+        for _ in 0..100 {
+            if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                stream.write_all(request.as_bytes()).unwrap();
+                let _ = stream.read_to_string(&mut answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        answer
+    };
+    let answers = [sign_in("farid"), sign_in("my-secret-typed-here")];
+    server.kill().unwrap();
+    let mut printed = String::new();
+    let mut err = server.stderr.take().unwrap();
+    err.read_to_string(&mut printed).unwrap();
+    server.wait().unwrap();
+    for answer in &answers {
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    }
+    assert!(
+        printed.contains("failed sign-in for `farid` from 203.0.113.7"),
+        "{printed}"
+    );
+    assert!(printed.contains("a name nobody has"), "{printed}");
+    for secret in ["my-secret", "wrong-guess"] {
+        assert!(!printed.contains(secret), "{printed}");
+    }
+}
+
 #[test]
 fn serve_without_people_or_init_says_nobody_can_sign_in() {
     let tmp = tempfile::tempdir().unwrap();

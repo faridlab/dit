@@ -652,6 +652,7 @@ impl Dit {
     /// new blocks are appended textually, only when their top-level keys are
     /// absent.
     pub fn init_workflow(&mut self, lanes: &[LaneSpec]) -> Result<WorkflowInitReport, DitError> {
+        let _lock = self.lock_for_writing("dit workflow init")?;
         let mut report = WorkflowInitReport::default();
 
         // 1. workflow.yaml — create with the canonical default when absent,
@@ -786,8 +787,10 @@ impl Dit {
         // A pull moved HEAD (or a rebase rewrote it), and a conflicted
         // rebase leaves the repo mid-flight — both mean the index no longer
         // describes reality. Rebuild only when the tree is usable; during a
-        // conflict stop, the index stays at the last good point.
-        if report.pulled > 0 && report.needs_human.is_empty() {
+        // conflict stop, the index stays at the last good point. A held sync
+        // undid the stop, but a clean rebase before it may have moved HEAD.
+        let usable = report.needs_human.is_empty() || report.held.is_some();
+        if report.pulled > 0 && usable {
             let _lock = acquire_lock_waiting(&lock_path, SYNC_HOLDER, |_| true)?;
             self.reindex(ReindexMode::All)?;
         }
