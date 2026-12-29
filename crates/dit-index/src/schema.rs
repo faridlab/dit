@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS issues (
   created     TEXT NOT NULL,
   updated     TEXT NOT NULL,
   body        TEXT NOT NULL,
-  env         TEXT
+  env         TEXT,
+  ai_context  TEXT
 );
 
 CREATE TABLE IF NOT EXISTS issue_assignees (
@@ -357,4 +358,4 @@ CREATE INDEX IF NOT EXISTS idx_links_issue ON links(issue_id);
 /// Bumped whenever the schema below changes shape. The index is disposable —
 /// an on-disk file stamped with an older version is dropped and rebuilt from
 /// git rather than migrated in place (§6: SQLite is only an index).
-pub(crate) const INDEX_VERSION: i64 = 14;
+pub(crate) const INDEX_VERSION: i64 = 15;

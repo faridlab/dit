@@ -160,6 +160,11 @@ pub fn merge_documents(
             apply_value(&mut merged, key, tv.as_ref());
         } else if tv == bv {
             // Only our side moved it; ours is already in the output.
+        } else if matches!(ov, Some(Value::Map(_))) || matches!(tv, Some(Value::Map(_))) {
+            // Anything involving a nested mapping is settled by a human;
+            // merging inside it would combine two statements nobody made.
+            mark_block_conflict(&mut merged, key, &o, &b, &t);
+            conflicts.push(field_conflict(key, bv.as_ref(), ov.as_ref(), tv.as_ref()));
         } else {
             resolve_double_edit(
                 &mut merged,
@@ -217,9 +222,11 @@ fn apply_value(doc: &mut Document, key: &str, value: Option<&Value>) {
         }
         Some(Value::Map(lines)) => {
             // A nested block mapping travels as its continuation lines; the
-            // first line of the entry stays the bare key.
-            let joined = lines.join("\n");
-            doc.set_raw(key, &format!("\n{joined}"));
+            // first line of the entry stays the bare key. A line only this
+            // way of writing takes still travels: losing it is not an option.
+            if doc.set_block(key, lines).is_err() {
+                doc.set_raw(key, &format!("\n{}", lines.join("\n")));
+            }
         }
     }
 }
@@ -272,22 +279,10 @@ fn resolve_double_edit(
         return;
     }
 
-    // Anything involving a nested mapping is settled by a human for now;
-    // recursive merging is future work and guessing here loses data.
-    if matches!(ov, Some(Value::Map(_))) && matches!(tv, Some(Value::Map(_))) {
-        conflicts.push(mark_field_conflict(merged, key, bv, ov, tv));
-        return;
-    }
-
-    // One side holds a collection (a list, a nested mapping) and the other
-    // holds something of a different shape — a scalar, or a deletion.
-    // Settling that by policy would silently change what kind of field this
-    // even is, so it always goes to a human.
-    let o_shape = value_shape(ov);
-    let t_shape = value_shape(tv);
-    let involves_a_collection =
-        matches!(o_shape, Shape::Seq | Shape::Map) || matches!(t_shape, Shape::Seq | Shape::Map);
-    if involves_a_collection && o_shape != t_shape {
+    // One side holds a list and the other something else — a scalar, or a
+    // deletion. Settling that by policy would silently change what kind of
+    // field this even is, so it always goes to a human.
+    if matches!(ov, Some(Value::Seq(_))) || matches!(tv, Some(Value::Seq(_))) {
         conflicts.push(mark_field_conflict(merged, key, bv, ov, tv));
         return;
     }
@@ -322,24 +317,6 @@ fn builtin_policy(key: &str) -> Option<FieldPolicy> {
     match key {
         "claimed_by" | "claimed_at" => Some(FieldPolicy::Conflict),
         _ => None,
-    }
-}
-
-/// The coarse shape of a value, for the "did the field change kind" check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
-    Missing,
-    Scalar,
-    Seq,
-    Map,
-}
-
-fn value_shape(value: Option<&Value>) -> Shape {
-    match value {
-        None => Shape::Missing,
-        Some(Value::Scalar(_)) => Shape::Scalar,
-        Some(Value::Seq(_)) => Shape::Seq,
-        Some(Value::Map(_)) => Shape::Map,
     }
 }
 
@@ -381,6 +358,38 @@ fn mark_field_conflict(
             value_repr(tv)
         ),
     );
+    field_conflict(key, bv, ov, tv)
+}
+
+/// A conflict over an entry of several lines, written the way git writes one:
+/// each marker on its own line, and between them the whole entry of each side,
+/// or nothing where it has none. Keeping one side is a file that parses.
+fn mark_block_conflict(
+    merged: &mut Document,
+    key: &str,
+    ours: &Document,
+    base: &Document,
+    theirs: &Document,
+) {
+    let mut lines = Vec::new();
+    for (marker, side) in [
+        ("<<<<<<< ours", ours),
+        ("||||||| base", base),
+        ("=======", theirs),
+    ] {
+        lines.push(marker.to_owned());
+        lines.extend_from_slice(side.entry(key).unwrap_or_default());
+    }
+    lines.push(">>>>>>> theirs".to_owned());
+    merged.set_unresolved(key, lines);
+}
+
+fn field_conflict(
+    key: &str,
+    bv: Option<&Value>,
+    ov: Option<&Value>,
+    tv: Option<&Value>,
+) -> FieldConflict {
     FieldConflict {
         key: key.to_owned(),
         detail: format!(
@@ -1212,5 +1221,125 @@ mod tests {
         assert!(left.contains("<<<<<<< ours"));
         assert!(left.contains("ours\n"));
         assert!(left.contains("theirs\n"));
+    }
+
+    // -- nested mappings ------------------------------------------------------
+
+    const BRIEF: &str = "ai_context:\n  version: 1\n  summary: Base\n  acceptance:\n    - one\n";
+
+    fn brief(summary: &str) -> String {
+        BRIEF.replace("Base", summary)
+    }
+
+    #[test]
+    fn a_block_changed_on_one_side_is_taken_with_a_clean_key_line() {
+        let base = doc(&format!("status: todo\n{BRIEF}"), "x\n");
+        let theirs = doc(&format!("status: todo\n{}", brief("Theirs")), "x\n");
+        let out = merge_documents(&base, &base, &theirs, &ctx()).unwrap();
+        assert!(out.is_clean(), "{:?}", out.conflicts);
+        assert_eq!(out.contents, theirs);
+
+        // Also when it is new there.
+        let without = doc("status: todo\n", "x\n");
+        let out = merge_documents(&without, &without, &theirs, &ctx()).unwrap();
+        assert!(out.is_clean(), "{:?}", out.conflicts);
+        assert_eq!(out.contents, theirs);
+    }
+
+    /// Keep the sections of git's conflict markers that `keep` names.
+    fn resolved(conflicted: &str, keep: &str) -> String {
+        let mut at = "";
+        let mut out = String::new();
+        for line in conflicted.lines() {
+            at = match line {
+                "<<<<<<< ours" => "ours",
+                "||||||| base" => "base",
+                "=======" => "theirs",
+                ">>>>>>> theirs" => "",
+                _ => {
+                    if at.is_empty() || at == keep {
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                    continue;
+                }
+            };
+        }
+        out
+    }
+
+    #[test]
+    fn a_block_changed_on_both_sides_conflicts_the_way_git_writes_one() {
+        let with = |block: &str| doc(&format!("status: todo\n{block}lane: a\n"), "x\n");
+        let (ours, theirs) = (with(&brief("Ours")), with(&brief("Theirs")));
+        let out = merge_documents(&with(BRIEF), &ours, &theirs, &ctx()).unwrap();
+        assert_eq!(out.conflicts.len(), 1);
+        assert_eq!(out.conflicts[0].key, "ai_context");
+        assert!(!out.conflicts[0].detail.contains('\n'));
+        assert_eq!(
+            out.contents,
+            with(&format!(
+                "<<<<<<< ours\n{}||||||| base\n{BRIEF}=======\n{}>>>>>>> theirs\n",
+                brief("Ours"),
+                brief("Theirs")
+            ))
+        );
+        assert!(
+            Document::parse(&out.contents).is_err(),
+            "an unresolved conflict must not be read past"
+        );
+        // Keeping either side is all a person has to do.
+        assert_eq!(resolved(&out.contents, "ours"), ours);
+        assert_eq!(resolved(&out.contents, "theirs"), theirs);
+    }
+
+    #[test]
+    fn a_block_removed_on_one_side_and_edited_on_the_other_conflicts() {
+        let with = |block: &str| doc(&format!("status: todo\n{block}"), "x\n");
+        let (base, edited, gone) = (with(BRIEF), with(&brief("Edited")), with(""));
+        for (ours, theirs) in [(&gone, &edited), (&edited, &gone)] {
+            let out = merge_documents(&base, ours, theirs, &ctx()).unwrap();
+            assert_eq!(out.conflicts.len(), 1);
+            assert_eq!(&resolved(&out.contents, "ours"), ours);
+            assert_eq!(&resolved(&out.contents, "theirs"), theirs);
+        }
+    }
+
+    #[test]
+    fn a_block_against_another_shape_conflicts_and_either_side_can_be_kept() {
+        let with = |entry: &str| doc(&format!("status: todo\n{entry}"), "x\n");
+        let theirs = with("ai_context: \"no: brief\"\n");
+        let ours = with(&brief("Ours"));
+        let out = merge_documents(&with(BRIEF), &ours, &theirs, &ctx()).unwrap();
+        assert_eq!(out.conflicts.len(), 1);
+        assert_eq!(resolved(&out.contents, "ours"), ours);
+        assert_eq!(resolved(&out.contents, "theirs"), theirs);
+    }
+
+    #[test]
+    fn blocks_added_on_both_sides_merge_only_when_they_are_the_same() {
+        let with = |block: &str| doc(&format!("status: todo\n{block}"), "x\n");
+        let base = with("");
+        let same = merge_documents(&base, &with(BRIEF), &with(BRIEF), &ctx()).unwrap();
+        assert!(same.is_clean());
+        assert_eq!(same.contents, with(BRIEF));
+
+        let out = merge_documents(&base, &with(BRIEF), &with(&brief("Other")), &ctx()).unwrap();
+        assert_eq!(out.conflicts.len(), 1);
+        assert_eq!(resolved(&out.contents, "theirs"), with(&brief("Other")));
+        assert_eq!(resolved(&out.contents, "base"), base);
+    }
+
+    #[test]
+    fn a_block_edit_and_a_body_edit_merge() {
+        let base = doc(&format!("status: todo\n{BRIEF}"), "x\n");
+        let ours = doc(&format!("status: todo\n{BRIEF}"), "body\n");
+        let theirs = doc(&format!("status: review\n{}", brief("Theirs")), "x\n");
+        let out = merge_documents(&base, &ours, &theirs, &ctx()).unwrap();
+        assert!(out.is_clean(), "{:?}", out.conflicts);
+        assert_eq!(
+            out.contents,
+            doc(&format!("status: review\n{}", brief("Theirs")), "body\n")
+        );
     }
 }

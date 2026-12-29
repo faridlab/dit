@@ -9,6 +9,7 @@ use dit_core::{
 
 use super::{me_for, open, resolve, workspace_name};
 use crate::cli::{OutputFormat, WorkflowCmd};
+use crate::output::change;
 
 pub(crate) fn sync(remote: String, branch: String) -> Result<ExitCode, DitError> {
     let mut dit = open()?;
@@ -519,12 +520,17 @@ pub(crate) fn print_arrivals(arrivals: &Arrivals) {
     }
     for c in &arrivals.changes {
         println!(
-            "{} {} — {}: {} → {} {}",
+            "{} {} — {}: {} {}",
             handle(&c.issue, c.number),
             c.title,
             c.field,
-            c.old_value.as_deref().unwrap_or("(none)"),
-            c.new_value.as_deref().unwrap_or("(none)"),
+            change(
+                &c.field,
+                c.old_value.as_deref(),
+                c.new_value.as_deref(),
+                "→",
+                "(none)"
+            ),
             by(&c.author)
         );
     }

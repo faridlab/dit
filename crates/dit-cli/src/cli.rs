@@ -713,9 +713,15 @@ pub(crate) enum Issue {
         #[arg(long = "flow")]
         flows: Vec<String>,
     },
-    /// Show one issue: fields, relations both ways, body, comments, field
-    /// history.
+    /// Show one issue: fields, relations both ways, AI context, body,
+    /// comments, field history.
     Show { reference: String },
+    /// An issue's AI context: a short text for AI sessions of what done
+    /// means, what is out of scope and what to read first (ADR 0041).
+    Context {
+        #[command(subcommand)]
+        command: IssueContextCmd,
+    },
     /// The issues around one issue (ADR 0033): epic and children, what it
     /// waits on and what waits on it, what it feeds, and wiki links both
     /// ways — one hop out, or more with `--depth`.
@@ -761,6 +767,28 @@ pub(crate) enum Issue {
         /// `--template report --body-file -`.
         #[arg(long = "body-file", value_name = "PATH|-")]
         body_file: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum IssueContextCmd {
+    /// Print it, in the form `set --file` reads.
+    Show { reference: String },
+    /// Write all of it from a file, or from stdin when `-`: `summary:`, and
+    /// the lists `acceptance:`, `out_of_scope:`, `docs:` and `code:`.
+    /// A key left out is removed.
+    Set {
+        reference: String,
+        #[arg(long = "file", value_name = "PATH|-")]
+        file: String,
+    },
+    /// Remove it.
+    Clear { reference: String },
+    /// List a lane's open issues and what their AI context holds. A report:
+    /// it changes nothing, and readiness does not depend on it.
+    Check {
+        #[arg(long)]
+        lane: String,
     },
 }
 

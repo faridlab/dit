@@ -18,6 +18,7 @@
 // workspace opens, and the write pipeline every context shares.
 mod activity;
 mod agent;
+mod ai_context;
 mod arrivals;
 mod attachment;
 pub mod board;
@@ -76,6 +77,7 @@ pub use agent::{
     AgentDocOptions, AgentDocReport, CodeRepoPointer, AGENT_DOC_PATH, AGENT_TOPICS,
     PERSONAL_AGENT_FILE,
 };
+pub use ai_context::{AiContextReport, BriefedIssue};
 pub use arrivals::{
     Arrivals, ArrivedChange, ArrivedComment, ArrivedDoc, ArrivedStaleDigest, WaitFor, WaitOptions,
     WaitOutcome, WaitTick, ARRIVALS_LIST_LIMIT,
@@ -93,12 +95,14 @@ pub use dit_model::{
     is_media_type, morse_file_path_problem, InlineRequest, MultipartPart, PartContent, RawContent,
     RequestBody,
 };
+pub use dit_model::{AiContext, AiContextDraft, AiContextProblem, AiContextRead, AiField};
 pub use dit_model::{AttachmentError, ImageKind, MAX_ATTACHMENT_BYTES};
 pub use dit_model::{
     Capture, Expect, ExpectRule, JsonCheck, MorseScenario, MorseStep, MorseValue, OperationRef,
     Selector, SpecField, SpecOperation, SpecParam, SpecServer, StepTarget,
 };
 pub use dit_model::{FlowGroup, FlowPhase, FlowShape, PHASE_LABEL_PREFIX};
+pub use dit_parse::{ai_context_text, parse_ai_context_text, AiContextChange, AiContextTextError};
 pub use dit_parse::{ImportReport, ImportedScenario};
 pub use dit_vcs::{HeldCommits, OnConflict, SyncOptions, SyncReport};
 pub use doc_templates::{DocTemplate, DOC_TEMPLATE_DIR};
@@ -135,11 +139,12 @@ pub use maintenance::{
 };
 pub use numbers::{DuplicateRenumber, NumberMention, NumberMove};
 pub use page::{
-    one_line, Availability, BlockerFacts, BlockerItem, BodySection, BudgetReport, ClaimState,
-    ClaimView, CodeItem, CodeRootState, CodeRootView, CommentItem, ConflictKind, ContextIssue,
-    ContextReadiness, ContextRequest, DecisionConflict, DecisionItem, DecisionState, IssueContext,
-    LinkedBy, Locator, Pointer, QuestionItem, RelatedItem, Relation, Section, Unreachable,
-    CONTEXT_SCHEMA, CONTEXT_VERSION, DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MIN_BUDGET,
+    one_line, AiContextSection, AiContextStart, Availability, BlockerFacts, BlockerItem,
+    BodySection, BudgetReport, ClaimState, ClaimView, CodeItem, CodeRootState, CodeRootView,
+    CommentItem, ConflictKind, ContextIssue, ContextReadiness, ContextRequest, DecisionConflict,
+    DecisionItem, DecisionState, DocPointer, IssueContext, LinkedBy, Locator, Pointer,
+    QuestionItem, RelatedItem, Relation, Section, Unreachable, CONTEXT_SCHEMA, CONTEXT_VERSION,
+    DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MIN_BUDGET,
 };
 pub use ready::{
     NotPickable, ReadyItem, ReadyList, ReadyRequest, DEFAULT_READY_LIMIT, MAX_READY_LIMIT,

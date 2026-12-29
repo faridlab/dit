@@ -20,7 +20,9 @@ in_container='
 set -euo pipefail
 id dit >/dev/null 2>&1 || useradd --create-home dit
 rustup component add clippy >/dev/null 2>&1
-mkdir /src && tar -x -C /src -f -
+# Cargo rebuilds a file only when it is newer than the last build, and that build may come from
+# another branch whose files were newer, so every file counts as changed now.
+mkdir /src && tar -x --touch -C /src -f -
 chown -R dit /src /target /usr/local/cargo/registry
 cd /src
 exec setpriv --reuid=dit --regid=dit --init-groups env HOME=/home/dit bash -euc "

@@ -20,6 +20,7 @@ use dit_vcs::Repo;
 
 mod activity;
 mod agent;
+mod ai_context;
 mod arrivals;
 mod attachments;
 mod board;
