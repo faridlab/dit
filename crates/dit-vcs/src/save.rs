@@ -7,18 +7,18 @@
 //! killed at a bad moment moves the branch and leaves the index. Committing
 //! the whole index then undoes that commit without a word.
 //!
-//! So a save has an index of its own, made from HEAD, and an ordinary
-//! `git commit` runs on it: hooks, signing and author work, what a hook
-//! stages is committed, and git's own index is not locked however long a hook
-//! takes. (`git commit --only` also keeps to the paths, but throws away what a
-//! hook staged as soon as it has committed it, and holds that lock.) Then
-//! git's index catches up with what the commit changed.
+//! So a save commits git's index only when it equals the commit the save is
+//! built on, which is the usual case: hooks and people then see what an
+//! ordinary `git commit` shows them. When it holds anything else, the save
+//! commits an index of its own ([`OWN_INDEX`]), made from that commit.
+//! (`git commit --only` also keeps to the paths, but throws away what a hook
+//! staged as soon as it has committed it, and locks git's index while hooks
+//! run.)
 
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
 
 use crate::git::{CommitAuthor, Repo, VcsError};
 use crate::history::EMPTY_TREE;
@@ -33,27 +33,16 @@ const COMMAND_LINE: usize = 16_000;
 /// from standard input.
 const PATHS_AT_ONCE: usize = 100;
 
-/// The name of a save's own index in the git directory, before the process id.
-const OWN_INDEX: &str = "dit-index-";
-
-/// After this long the index of a killed save goes. No sooner: the git it
-/// started may still run, and without the file it would commit an empty tree.
-const OWN_INDEX_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
+/// A save's own index, in the git directory. After the commit it becomes a
+/// link to git's index: a hook may have left a process behind that commits
+/// later with the index it was given, and from an index that is gone or out of
+/// date that commit would remove files.
+const OWN_INDEX: &str = "dit-index";
 
 /// How far back, and for how many files, the check of a whole workspace looks.
 /// It only informs; a save looks at the whole history of its own files.
 const CHECKED_COMMITS: &str = "1000";
 const CHECKED_FILES: usize = 100;
-
-/// What [`Repo::commit_paths`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Saved {
-    /// The new commit; `None` when nothing differed from HEAD.
-    pub commit: Option<String>,
-    /// Whether git's index has what the commit changed. It does not when
-    /// another git held it; [`Repo::catch_up_index`] does it later.
-    pub index_current: bool,
-}
 
 /// A file in the working tree that is older than HEAD.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,71 +76,153 @@ impl Repo {
     /// Commit exactly `paths` as they are on disk — written, new or removed —
     /// on top of `base`, the commit the caller read them at; `None` before
     /// the first commit. Everything else that is staged stays staged and out
-    /// of the commit. [`VcsError::BranchMoved`] when the branch is no longer at
-    /// `base`. After any failure the branch and git's index are as they were.
+    /// of the commit. `Ok(None)` when nothing differed from `base`.
+    /// [`VcsError::BranchMoved`] when the branch is no longer at `base`; after
+    /// that, and any failure but [`VcsError::Overtaken`], there is no commit
+    /// and nothing of the save is staged.
     pub fn commit_paths(
         &self,
         base: Option<&str>,
         paths: &[String],
         message: &str,
         author: Option<&CommitAuthor>,
-    ) -> Result<Saved, VcsError> {
-        let own = OwnIndex::create(self)?;
+    ) -> Result<Option<String>, VcsError> {
         let from = base.unwrap_or(EMPTY_TREE);
-        // Reading a tree takes several times as long as seeing that the index
-        // has it already, as it does when nothing is staged.
-        if self
-            .on_index(&own, &["diff-index", "--cached", "--quiet", from])
-            .is_err()
-        {
-            self.on_index(&own, &["read-tree", "--reset", from])?;
+        let staged: HashSet<String> = self
+            .run_z(&[
+                "diff-index",
+                "--cached",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                "--end-of-options",
+                from,
+            ])?
+            .into_iter()
+            .collect();
+        // Staged in git's index too when the save has its own: somebody who
+        // commits while a hook of this save runs would undo it otherwise.
+        let free: Vec<String> = paths
+            .iter()
+            .filter(|path| !staged.contains(*path))
+            .cloned()
+            .collect();
+        let made = self.stage(None, &free).and_then(|()| {
+            let own = match staged.is_empty() {
+                true => None,
+                false => Some(self.own_index(from, paths)?),
+            };
+            let made = self.commit_staged(base, own.as_deref(), message, author);
+            if let Some(own) = &own {
+                link_to_the_index(own);
+            }
+            made
+        });
+        // What git's index still has to take from HEAD. Should that fail, the
+        // save itself is not affected.
+        let behind = match &made {
+            Err(_) => free,
+            Ok(_) if staged.is_empty() => return made,
+            Ok(_) => {
+                let mut behind = paths.to_vec();
+                // What a hook added, except where a person staged something.
+                behind.extend(
+                    self.run_z(&[
+                        "diff-tree",
+                        "-r",
+                        "--name-only",
+                        "--no-renames",
+                        "-z",
+                        from,
+                        "HEAD",
+                    ])
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|path| !staged.contains(path) && !paths.contains(path)),
+                );
+                behind
+            }
+        };
+        let _ = self.unstage(&behind);
+        made
+    }
+
+    /// An index with what `from` has and `paths` as they are on disk. It gets
+    /// its name when it is complete, so nobody ever finds half of it there.
+    fn own_index(&self, from: &str, paths: &[String]) -> Result<PathBuf, VcsError> {
+        let git_dir = self.git_dir()?;
+        let own = git_dir.join(OWN_INDEX);
+        let new = own.with_extension("new");
+        // A save that was killed can have left these.
+        for file in [
+            new.clone(),
+            own.with_extension("new.lock"),
+            own.with_extension("lock"),
+        ] {
+            let _ = std::fs::remove_file(file);
         }
+        // Starting from git's index, not from nothing: it knows the size and
+        // time of every file, and without them git reads each file again.
+        let shared = git_dir.join("index");
+        if shared.exists() {
+            std::fs::copy(shared, &new)?;
+        }
+        self.output_of(git_with(Some(&new)), &["read-tree", "--reset", from])?;
+        self.stage(Some(&new), paths)?;
+        std::fs::rename(&new, &own)?;
+        Ok(own)
+    }
+
+    /// Put `paths` in an index as they are on disk, or take them out of it.
+    fn stage(&self, index: Option<&Path>, paths: &[String]) -> Result<(), VcsError> {
         let (there, removed): (Vec<String>, Vec<String>) = paths
             .iter()
             .cloned()
             .partition(|path| self.root().join(path).symlink_metadata().is_ok());
-        self.change(own.git(), &["add"], &there)?;
-        self.change(own.git(), DROP, &removed)?;
-        let out = commit_command(author)
-            .env(INDEX, &own.0)
+        self.change(git_with(index), &["add"], &there)?;
+        self.change(git_with(index), DROP, &removed)
+    }
+
+    /// Commit an index, and make sure that the commit is on `base`. git
+    /// refuses to commit when the branch moves while it runs, but it may have
+    /// moved just before; the commit then undoes that change, and is taken
+    /// back.
+    fn commit_staged(
+        &self,
+        base: Option<&str>,
+        index: Option<&Path>,
+        message: &str,
+        author: Option<&CommitAuthor>,
+    ) -> Result<Option<String>, VcsError> {
+        let out = commit_as(git_with(index), author)
             .args(["commit", "-m", message])
             .current_dir(self.root())
             .output()
             .map_err(|_| VcsError::GitMissing)?;
-        let commit = match self.committed(message, &out)? {
-            true => Some(self.on_base(base, &own)?),
-            false => None,
-        };
-        let index_current = self.index_follows(base, commit.as_deref(), paths).is_ok();
-        Ok(Saved {
-            commit,
-            index_current,
-        })
-    }
-
-    /// Make sure that the commit just made is on `base`, and return it. git
-    /// refuses to commit when the branch moves while it runs, but it may have
-    /// moved just before; the commit then undoes that change, and is taken
-    /// back. HEAD may also be a commit somebody made on top since.
-    fn on_base(&self, base: Option<&str>, own: &OwnIndex) -> Result<String, VcsError> {
+        if !self.committed(message, &out)? {
+            return Ok(None);
+        }
         let (head, parent) = self.with_parent("HEAD")?;
         if parent.as_deref() == base {
-            return Ok(head);
+            return Ok(Some(head));
         }
-        let tree = self.on_index(own, &["write-tree"])?;
-        let made_from = |commit: &str| self.git(&["rev-parse", &format!("{commit}^{{tree}}")]);
-        match parent {
-            Some(moved) if made_from(&head)? == tree => {
-                self.git(&["update-ref", "HEAD", &moved, &head])?;
-                Err(VcsError::BranchMoved)
-            }
-            Some(ours)
-                if made_from(&ours)? == tree && self.with_parent(&ours)?.1.as_deref() == base =>
-            {
-                Ok(ours)
-            }
-            _ => Ok(head),
+        // Not HEAD when a hook or a person has committed on top since; git
+        // says which one it made: `[<branch> <commit>] <subject>`.
+        let said = String::from_utf8_lossy(&out.stdout);
+        let named = said
+            .split_once("] ")
+            .and_then(|(start, _)| start.rsplit(' ').next())
+            .filter(|id| id.len() >= 4 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        let (ours, parent) = self.with_parent(named.unwrap_or("HEAD"))?;
+        if parent.as_deref() == base {
+            return Ok(Some(ours));
         }
+        let taken_back =
+            parent.is_some_and(|moved| self.git(&["update-ref", "HEAD", &moved, &ours]).is_ok());
+        Err(match taken_back {
+            true => VcsError::BranchMoved,
+            false => VcsError::Overtaken(ours),
+        })
     }
 
     /// The commit a revision names, and its first parent.
@@ -161,95 +232,14 @@ impl Repo {
         Ok((ids.next().unwrap_or_default(), ids.next()))
     }
 
-    /// Bring git's index up to `commit`, the one just made: the save's own
-    /// `paths`, and what a hook added to it, except where the index had
-    /// something else than the commit before — a person staged that.
-    fn index_follows(
-        &self,
-        base: Option<&str>,
-        commit: Option<&str>,
-        paths: &[String],
-    ) -> Result<(), VcsError> {
-        let Some(commit) = commit else {
-            // Nothing to commit. A removed file that was only ever staged is
-            // still in the index.
-            let gone = |path: &&String| self.root().join(path).symlink_metadata().is_err();
-            return self.unstage(&paths.iter().filter(gone).cloned().collect::<Vec<_>>());
-        };
-        // In one step, unless one of the paths it changed was staged: git then
-        // refuses the whole step.
-        let step = ["read-tree", "-i", "-m", base.unwrap_or(EMPTY_TREE), commit];
-        if self.git(&step).is_ok() {
-            return Ok(());
-        }
-        let mut behind = paths.to_vec();
-        let lagging = self.lagging(base, commit)?;
-        behind.extend(
-            lagging
-                .into_iter()
-                .map(|(path, _)| path)
-                .filter(|path| !paths.contains(path)),
-        );
-        self.unstage(&behind)
-    }
-
-    /// Bring git's index up to HEAD for what changed since `from` and is the
-    /// same here as in HEAD, where the index still has what `from` had: a save
-    /// that was killed after its commit leaves it so. Nothing a person staged
-    /// or edited fits that.
-    pub fn catch_up_index(&self, from: Option<&str>) -> Result<(), VcsError> {
-        let Ok(head) = self.head() else {
-            return Ok(());
-        };
-        let mut behind = Vec::new();
-        for (path, committed) in self.lagging(from, &head)? {
-            if self.blob_on_disk(&path)? == committed {
-                behind.push(path);
-            }
-        }
-        self.unstage(&behind)
-    }
-
-    /// The paths that differ between two commits and that the index has as in
-    /// the first, each with its blob in the second.
-    fn lagging(
-        &self,
-        from: Option<&str>,
-        to: &str,
-    ) -> Result<Vec<(String, Option<String>)>, VcsError> {
-        let from = from.unwrap_or(EMPTY_TREE);
-        let staged: HashSet<String> = self
-            .changes(&["diff-index", "--cached", from])?
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect();
-        let mut changed = self.changes(&["diff-tree", "-r", from, to])?;
-        changed.retain(|(path, _)| !staged.contains(path));
-        Ok(changed)
-    }
-
-    /// The paths a plumbing diff lists, each with its blob on the second side.
-    fn changes(&self, diff: &[&str]) -> Result<Vec<(String, Option<String>)>, VcsError> {
-        let mut args = diff.to_vec();
-        args.extend(["--raw", "--no-abbrev", "--no-renames", "-z"]);
-        let mut fields = self.run_z(&args)?.into_iter();
-        let mut found = Vec::new();
-        // `:<mode> <mode> <blob> <blob> <status>`, then the path.
-        while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
-            found.push((path, change.split(' ').nth(3).and_then(blob)));
-        }
-        Ok(found)
-    }
-
     /// Take paths back out of git's index, to what HEAD has. On a repository
     /// with no commit yet there is no HEAD to reset to, so the paths are
     /// simply dropped from the index.
     pub fn unstage(&self, paths: &[String]) -> Result<(), VcsError> {
-        let git = || Command::new("git");
-        self.change(git(), &["reset", "-q"], paths)
+        self.change(git_with(None), &["reset", "-q"], paths)
             .or_else(|e| match self.head() {
                 Ok(_) => Err(e),
-                Err(_) => self.change(git(), DROP, paths),
+                Err(_) => self.change(git_with(None), DROP, paths),
             })
     }
 
@@ -266,11 +256,6 @@ impl Repo {
                 stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
             }),
         }
-    }
-
-    fn on_index(&self, own: &OwnIndex, args: &[&str]) -> Result<String, VcsError> {
-        let out = self.output_of(own.git(), args)?;
-        Ok(String::from_utf8_lossy(&out).trim().to_owned())
     }
 
     /// The blob git would store for the file on disk; `None` without a file.
@@ -474,13 +459,35 @@ impl Repo {
 }
 
 /// `git`, set up to commit as `author`; the committer stays this clone's.
-pub(crate) fn commit_command(author: Option<&CommitAuthor>) -> Command {
-    let mut git = Command::new("git");
+pub(crate) fn commit_as(mut git: Command, author: Option<&CommitAuthor>) -> Command {
     if let Some(author) = author {
         git.env("GIT_AUTHOR_NAME", author.name())
             .env("GIT_AUTHOR_EMAIL", author.email());
     }
     git
+}
+
+/// `git` on an index other than its own, for itself and every hook it runs.
+fn git_with(index: Option<&Path>) -> Command {
+    let mut git = Command::new("git");
+    if let Some(index) = index {
+        git.env("GIT_INDEX_FILE", index);
+    }
+    git
+}
+
+/// Make `own` another name of git's index, in one step. git follows the link,
+/// also for its lock. Where links are not to be had the file stays as it is.
+fn link_to_the_index(own: &Path) {
+    #[cfg(unix)]
+    {
+        let new = own.with_extension("new");
+        if std::os::unix::fs::symlink("index", &new).is_ok() {
+            let _ = std::fs::rename(new, own);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = own;
 }
 
 /// A pathspec that means this one path from the top of the tree, also when
@@ -494,55 +501,5 @@ fn blob(id: &str) -> Option<String> {
     (!id.bytes().all(|b| b == b'0')).then(|| id.to_owned())
 }
 
-/// The variable that tells git, and every hook it runs, which index to use.
-const INDEX: &str = "GIT_INDEX_FILE";
-
 /// Drop paths from an index, whether or not it has them.
 const DROP: &[&str] = &["rm", "-q", "--cached", "--ignore-unmatch"];
-
-/// An index only one save uses, beside git's own, where nothing tracks it.
-/// Removed with git's lock on it when this is dropped.
-struct OwnIndex(PathBuf);
-
-impl OwnIndex {
-    fn create(repo: &Repo) -> Result<OwnIndex, VcsError> {
-        let git_dir = repo.git_dir()?;
-        for entry in std::fs::read_dir(&git_dir)?.flatten() {
-            let ours = entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(OWN_INDEX));
-            let made = entry.metadata().and_then(|m| m.modified());
-            let age = made.ok().and_then(|made| made.elapsed().ok());
-            if ours && age.is_some_and(|age| age > OWN_INDEX_KEPT) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-        let own = OwnIndex(git_dir.join(format!("{OWN_INDEX}{}", std::process::id())));
-        own.remove();
-        // Starting from git's index, not from nothing: it knows the size and
-        // time of every file, and without them git reads each file again.
-        let shared = git_dir.join("index");
-        if shared.exists() {
-            std::fs::copy(shared, &own.0)?;
-        }
-        Ok(own)
-    }
-
-    fn git(&self) -> Command {
-        let mut git = Command::new("git");
-        git.env(INDEX, &self.0);
-        git
-    }
-
-    fn remove(&self) {
-        let _ = std::fs::remove_file(&self.0);
-        let _ = std::fs::remove_file(Path::new(&self.0).with_extension("lock"));
-    }
-}
-
-impl Drop for OwnIndex {
-    fn drop(&mut self) {
-        self.remove();
-    }
-}

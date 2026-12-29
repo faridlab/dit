@@ -42,7 +42,6 @@ mod relations;
 mod releases;
 pub mod sync_loop;
 pub mod team;
-mod unfinished;
 pub mod watch;
 
 pub use code::{
@@ -62,7 +61,6 @@ use dit_store::{Changeset, Store};
 use dit_vcs::{Repo, EMPTY_TREE};
 use flow::is_doc_path;
 use time::OffsetDateTime;
-use unfinished::Unfinished;
 
 /// The sanctioned disk writer (invariant I1): every write outside a
 /// `Transaction` — scaffolding, drafts — goes through here, never a direct
@@ -470,7 +468,6 @@ impl Dit {
         // Looked at under the lock, so a rebase the sync is in the middle of
         // is never seen here.
         refuse_midway(&self.repo)?;
-        self.finish_killed_save();
         Ok(lock)
     }
 }
@@ -514,31 +511,14 @@ impl<'a> Transaction<'a> {
             number_cursor: _,
         } = self;
         let root = dit.repo.root();
-        let rel_paths: Vec<String> = store_tx
-            .writes()
-            .map(|(p, _)| rel_to_root(root, p))
-            .collect();
+        let rel_paths: Vec<String> = store_tx.paths().map(|p| rel_to_root(root, p)).collect();
         if rel_paths.is_empty() {
             return Ok(None);
         }
         refuse_unsafe_save(&dit.repo, &rel_paths)?;
-        dit.note_save(&Unfinished::new(
-            prev_head.as_deref(),
-            store_tx.author(),
-            message,
-            store_tx
-                .writes()
-                .map(|(p, new)| (rel_to_root(root, p), new)),
-        ));
-        let result = match store_tx.finish() {
-            Ok(changeset) => {
-                Self::commit_and_absorb(dit, changeset, &rel_paths, prev_head.as_deref(), message)
-            }
-            Err(e) => {
-                dit.forget_save();
-                Err(e.into())
-            }
-        };
+        let changeset = store_tx.finish()?;
+        let result =
+            Self::commit_and_absorb(dit, changeset, &rel_paths, prev_head.as_deref(), message);
         drop(lock);
         result
     }
@@ -555,14 +535,8 @@ impl<'a> Transaction<'a> {
         message: &str,
     ) -> Result<Option<String>, DitError> {
         match dit.commit_as(prev_head, &changeset.author, message, rel_paths) {
-            Ok(saved) => {
-                // Kept while git's index is behind: the next writer sees to it.
-                if saved.index_current {
-                    dit.forget_save();
-                }
-                let Some(head) = saved.commit else {
-                    return Ok(None);
-                };
+            Ok(None) => Ok(None),
+            Ok(Some(head)) => {
                 if let Err(e) = dit.absorb_commit(prev_head, &head) {
                     // The commit itself succeeded. Git is the source of truth
                     // and the index is a rebuildable cache, so a failed absorb
@@ -574,8 +548,9 @@ impl<'a> Transaction<'a> {
                 Ok(Some(head))
             }
             Err(e) => {
-                changeset.rollback();
-                dit.forget_save();
+                if !is_committed(&e) {
+                    changeset.rollback();
+                }
                 Err(e)
             }
         }
@@ -600,7 +575,7 @@ impl Dit {
         author: &str,
         message: &str,
         paths: &[String],
-    ) -> Result<dit_vcs::Saved, DitError> {
+    ) -> Result<Option<String>, DitError> {
         let (message, by) = self.attributed(author, message);
         self.repo
             .commit_paths(base, paths, &message, by.as_ref())
@@ -643,14 +618,6 @@ impl Dit {
         let base = self.repo.head().ok();
         let paths: Vec<String> = files.iter().map(|(rel, _)| rel.clone()).collect();
         refuse_unsafe_save(&self.repo, &paths)?;
-        self.note_save(&Unfinished::new(
-            base.as_deref(),
-            author,
-            message,
-            files
-                .iter()
-                .map(|(rel, text)| (rel.clone(), Some(text.as_bytes()))),
-        ));
         let mut before = Vec::new();
         let result = files
             .iter()
@@ -660,16 +627,13 @@ impl Dit {
                 atomic::write(&file, text).map_err(DitError::from)
             })
             .and_then(|()| self.commit_as(base.as_deref(), author, message, &paths));
-        if result.is_err() {
+        if result.as_ref().is_err_and(|e| !is_committed(e)) {
             for (file, previous) in before {
                 let _ = match previous {
                     Some(bytes) => atomic::write_bytes(&file, &bytes),
                     None => atomic::remove_file(&file),
                 };
             }
-        }
-        if !result.as_ref().is_ok_and(|saved| !saved.index_current) {
-            self.forget_save();
         }
         result.map(drop)
     }
@@ -805,6 +769,12 @@ pub(crate) fn issue_owning(
         .map(|(issue, _)| issue.id)
 }
 
+/// Whether a save that failed is in the history all the same: its files then
+/// stay as they are.
+fn is_committed(error: &DitError) -> bool {
+    matches!(error, DitError::Vcs(dit_vcs::VcsError::Overtaken(_)))
+}
+
 /// Refuse to write while git is in the middle of something: the save's commit
 /// would finish it, with whatever it has staged, or be made on a history that
 /// is about to be replaced.
@@ -829,22 +799,16 @@ pub(crate) fn refuse_midway(repo: &Repo) -> Result<(), DitError> {
 /// status` holds it for a moment, a commit with an open editor for minutes.
 const GIT_IS_BRIEF: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Wait for a git that has the index for a moment; the lock it still holds
-/// after [`GIT_IS_BRIEF`].
-pub(crate) fn wait_for_git(repo: &Repo) -> Option<PathBuf> {
-    let deadline = std::time::Instant::now() + GIT_IS_BRIEF;
-    while std::time::Instant::now() < deadline {
-        repo.index_lock()?;
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    repo.index_lock()
-}
-
 /// Refuse a save that would undo somebody's work: a file here is older than
 /// the last commit, or a git is at work. That git may be a commit somebody is
 /// still writing, and a save in between would make it fail.
 pub(crate) fn refuse_unsafe_save(repo: &Repo, paths: &[String]) -> Result<(), DitError> {
-    if let Some(lock) = wait_for_git(repo) {
+    let deadline = std::time::Instant::now() + GIT_IS_BRIEF;
+    while let Some(lock) = repo.index_lock() {
+        if std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
+        }
         return Err(DitError::Refuse(format!(
             "nothing was saved: another git is at work in this workspace, or was stopped in the \
              middle and left {}. Try again when it has finished. On a team server, ask whoever \

@@ -52,6 +52,13 @@ pub enum VcsError {
     /// The branch moved between reading the files and committing them.
     #[error("another commit was made here at the same moment")]
     BranchMoved,
+    /// The same, found too late: something is committed on top already.
+    #[error(
+        "your change is committed as {0}, but another commit was made here at the same moment and \
+         this one undoes a part of it. DIT cannot take it back, because a later commit is on top: \
+         look at `git show {0}` and put back what is missing"
+    )]
+    Overtaken(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -326,7 +333,7 @@ impl Repo {
         message: &str,
         author: Option<&CommitAuthor>,
     ) -> Result<Option<String>, VcsError> {
-        let out = crate::save::commit_command(author)
+        let out = crate::save::commit_as(Command::new("git"), author)
             .args(["commit", "-m", message])
             .current_dir(&self.root)
             .output()
@@ -458,7 +465,13 @@ impl Repo {
         path: &str,
     ) -> Result<usize, VcsError> {
         let range = format!("{since}..{until}");
-        let out = self.run(&["rev-list", "--count", &range, "--", path])?;
+        let out = self.run(&[
+            "rev-list",
+            "--count",
+            &range,
+            "--",
+            path,
+        ])?;
         out.parse::<usize>().map_err(|_| VcsError::Git {
             args: format!("rev-list --count {range} -- {path}"),
             stderr: format!("unexpected output: {out:?}"),
@@ -1124,14 +1137,7 @@ impl Repo {
     /// human (or the UI) to finish.
     pub fn rebase(&self, onto: &str) -> Result<RebaseOutcome, VcsError> {
         if !self.is_clean()? {
-            return Err(VcsError::DirtyWorktree(
-                self.run(&["status", "--porcelain"])
-                    .unwrap_or_default()
-                    .lines()
-                    .next()
-                    .unwrap_or("uncommitted changes")
-                    .to_owned(),
-            ));
+            return Err(VcsError::DirtyWorktree(self.uncommitted()));
         }
         let out = Command::new("git")
             .args(["rebase", onto])
@@ -1149,6 +1155,17 @@ impl Repo {
             args: format!("rebase {onto}"),
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         })
+    }
+
+    /// The files that are not as in HEAD, for a person: the first ten.
+    fn uncommitted(&self) -> String {
+        let status = self.run(&["status", "--porcelain"]).unwrap_or_default();
+        let files: Vec<&str> = status.lines().map(str::trim).collect();
+        let more = match files.len().saturating_sub(10) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        format!("{}{more}", files[..files.len().min(10)].join(", "))
     }
 
     /// Undo a stopped rebase: back on the branch, at the commit it had, with

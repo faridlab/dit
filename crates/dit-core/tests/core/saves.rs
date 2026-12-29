@@ -587,12 +587,6 @@ fn a_refused_save_keeps_what_was_staged_of_the_same_file() {
     hook(&repo, "pre-commit", "exit 1");
     assert!(save(&mut dit, NOTES, "# Notes\n\nmine\n").is_err());
     assert_eq!(status(&repo), format!("M  {NOTES}"));
-    let left: Vec<_> = std::fs::read_dir(root.join(".git"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with("dit-"))
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]
@@ -682,59 +676,8 @@ fn kill_a_save_in(name: &str, root: &Path, repo: &Repo) {
 }
 
 #[cfg(unix)]
-fn assert_finished(repo: &Repo, rev: &str) {
-    let mut files = repo.changed_paths(&format!("{rev}~1"), rev).unwrap();
-    files.sort();
-    assert_eq!(files, vec!["docs/gone.md", NOTES]);
-    let message = repo.git(&["log", "-1", "--format=%B", rev]).unwrap();
-    assert_eq!(message, "the killed save\n\nDit-Author: farid");
-    assert_eq!(at_head(repo, NOTES), "# Notes\n\nfrom the killed save");
-    assert_eq!(status(repo), format!("A  code.rs\n M {PLAN}"));
-}
-
-#[cfg(unix)]
 #[test]
-fn a_save_killed_before_its_commit_is_finished_by_the_next_writer() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("w");
-    let (mut dit, repo, _) = seeded(&root);
-    kill_a_save_in("pre-commit", &root, &repo);
-
-    save(&mut dit, "docs/mine.md", "# Mine\n").unwrap().unwrap();
-    assert_eq!(changed(&repo), vec!["docs/mine.md"]);
-    assert_finished(&repo, "HEAD~1");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_save_killed_after_its_commit_needs_only_the_index() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("w");
-    let (mut dit, repo, _) = seeded(&root);
-    kill_a_save_in("post-commit", &root, &repo);
-
-    save(&mut dit, "docs/mine.md", "# Mine\n").unwrap().unwrap();
-    assert_finished(&repo, "HEAD~1");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_file_changed_since_the_save_was_killed_is_left_to_its_person() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("w");
-    let (mut dit, repo, _) = seeded(&root);
-    kill_a_save_in("pre-commit", &root, &repo);
-    write(&root, NOTES, "# Notes\n\nedited since\n");
-
-    save(&mut dit, "docs/mine.md", "# Mine\n").unwrap().unwrap();
-    assert_eq!(at_head(&repo, NOTES), "# Notes\n\nold");
-    let text = std::fs::read_to_string(root.join(NOTES)).unwrap();
-    assert!(text.contains("edited since"), "{text}");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_killed_save_does_not_stop_the_sync() {
+fn a_save_killed_before_its_commit_leaves_its_files_to_a_person() {
     let tmp = tempfile::tempdir().unwrap();
     let (_mac, mut pc) = crate::two_machines(tmp.path());
     let root = tmp.path().join("pc");
@@ -746,14 +689,185 @@ fn a_killed_save_does_not_stop_the_sync() {
     mac.add("theirs.md").unwrap();
     mac.commit("theirs").unwrap().unwrap();
     mac.push("origin", "main").unwrap();
-
     let repo = Repo::open(&root).unwrap();
     kill_a_save_in("pre-commit", &root, &repo);
-    repo.git(&["rm", "-q", "--cached", "code.rs"]).unwrap();
-    std::fs::remove_file(root.join("code.rs")).unwrap();
     std::fs::remove_file(root.join(PLAN)).unwrap();
 
-    let report = pc.sync(Default::default()).unwrap();
-    assert!(report.pulled == 1 && report.pushed == 2, "{report:?}");
-    assert!(at_head(&repo, NOTES).contains("from the killed save"));
+    // Nobody finishes it, and the next save does not take it in.
+    save(&mut pc, "docs/mine.md", "# Mine\n").unwrap().unwrap();
+    assert_eq!(changed(&repo), vec!["docs/mine.md"]);
+    assert_eq!(at_head(&repo, NOTES), "# Notes\n\nold");
+    let text = std::fs::read_to_string(root.join(NOTES)).unwrap();
+    assert!(text.contains("from the killed save"), "{text}");
+    assert!(!root.join("docs/gone.md").exists());
+
+    // The sync says which files it waits for.
+    let waits = pc.sync(Default::default()).unwrap_err();
+    let DitError::Vcs(dit_vcs::VcsError::DirtyWorktree(files)) = waits else {
+        panic!("not a dirty tree: {waits}");
+    };
+    assert!(
+        files.contains(NOTES) && files.contains("docs/gone.md"),
+        "{files}"
+    );
+    repo.git(&["commit", "-qam", "by a person"]).unwrap();
+    assert_eq!(pc.sync(Default::default()).unwrap().pulled, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_killed_after_its_commit_leaves_nothing_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (_dit, repo, _) = seeded(&root);
+    kill_a_save_in("post-commit", &root, &repo);
+    assert_eq!(changed(&repo), vec!["docs/gone.md", NOTES]);
+    assert_eq!(status(&repo), format!("A  code.rs\n M {PLAN}"));
+}
+
+/// A hook that does something the first time only: a commit it makes runs it
+/// again.
+#[cfg(unix)]
+fn hook_once(repo: &Repo, name: &str, script: &str) {
+    let mark = repo.root().join(".git/ran");
+    let mark = mark.display();
+    hook(
+        repo,
+        name,
+        &format!("[ -e '{mark}' ] && exit 0\ntouch '{mark}'\n{script}"),
+    );
+}
+
+/// The commit with this message, once there is one.
+#[cfg(unix)]
+fn wait_for_commit(repo: &Repo, message: &str) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let found = repo
+            .git(&["log", "--format=%H", "--grep", message])
+            .unwrap();
+        if !found.is_empty() {
+            return found;
+        }
+        assert!(std::time::Instant::now() < deadline, "no `{message}`");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The paths `commit` changed, with git's letter for how.
+#[cfg(unix)]
+fn changes(repo: &Repo, commit: &str) -> Vec<(char, String)> {
+    repo.name_status(&format!("{commit}~1"), commit, &["."])
+        .unwrap()
+}
+
+/// A hook may commit in the background, long after the save. It inherits the
+/// index the save used, which must then be neither gone nor out of date.
+#[cfg(unix)]
+#[test]
+fn a_commit_a_hook_makes_in_the_background_removes_nothing() {
+    for staged in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("w");
+        let (mut dit, repo, _) = seeded(&root);
+        if staged {
+            write(&root, "code.rs", "fn main() {}\n");
+            repo.add("code.rs").unwrap();
+        }
+        hook_once(
+            &repo,
+            "post-commit",
+            "(sleep 2; echo log > log.txt; git add log.txt; git commit -qm background) \
+             >/dev/null 2>&1 &",
+        );
+        save(&mut dit, NOTES, "# Notes\n\none\n").unwrap().unwrap();
+        // Commits by a person and by DIT come in between.
+        if staged {
+            repo.commit("code").unwrap().unwrap();
+        }
+        save(&mut dit, PLAN, "# Plan\n\ntwo\n").unwrap().unwrap();
+
+        let background = wait_for_commit(&repo, "background");
+        assert_eq!(
+            changes(&repo, &background),
+            vec![('A', "log.txt".to_owned())],
+            "with something staged: {staged}"
+        );
+        assert_eq!(at_head(&repo, NOTES), "# Notes\n\none");
+        assert_eq!(at_head(&repo, PLAN), "# Plan\n\ntwo");
+        assert_eq!(status(&repo), "");
+    }
+}
+
+/// The same with a hook that the save waits for.
+#[cfg(unix)]
+#[test]
+fn a_commit_a_hook_makes_on_top_of_the_save_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (mut dit, repo, _) = seeded(&root);
+    write(&root, "code.rs", "fn main() {}\n");
+    repo.add("code.rs").unwrap();
+    hook_once(
+        &repo,
+        "post-commit",
+        "echo log > log.txt; git add log.txt; git commit -qm on-top",
+    );
+    save(&mut dit, NOTES, "# Notes\n\nmine\n").unwrap().unwrap();
+    assert_eq!(changed(&repo), vec!["log.txt"]);
+    assert_eq!(status(&repo), "A  code.rs");
+}
+
+/// A person's git uses git's own index, also while a hook of the save runs.
+#[cfg(unix)]
+#[test]
+fn a_person_who_commits_during_a_hook_does_not_undo_the_save() {
+    for staged in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("w");
+        let (mut dit, repo, _) = seeded(&root);
+        if staged {
+            write(&root, "code.rs", "fn main() {}\n");
+            repo.add("code.rs").unwrap();
+        }
+        hook_once(
+            &repo,
+            "post-commit",
+            "unset GIT_INDEX_FILE\necho x > x.txt; git add x.txt; git commit -qm person",
+        );
+        save(&mut dit, NOTES, "# Notes\n\nmine\n").unwrap().unwrap();
+        let person = wait_for_commit(&repo, "person");
+        assert!(
+            changes(&repo, &person).iter().all(|(how, _)| *how == 'A'),
+            "with something staged: {staged}"
+        );
+        assert_eq!(at_head(&repo, NOTES), "# Notes\n\nmine");
+        assert_eq!(status(&repo), "");
+    }
+}
+
+/// The branch moved just before the save's commit, and again just after it:
+/// the save cannot be taken back, and must not be reported as fine.
+#[cfg(unix)]
+#[test]
+fn a_save_that_undid_a_commit_and_cannot_be_taken_back_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (mut dit, repo, _) = seeded(&root);
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.write_doc(NOTES, "# Notes\n\nmine\n").unwrap();
+    write(&root, PLAN, "# Plan\n\nnew\n");
+    repo.add(PLAN).unwrap();
+    repo.commit("meanwhile").unwrap().unwrap();
+    hook_once(
+        &repo,
+        "post-commit",
+        "unset GIT_INDEX_FILE\ngit commit -q --allow-empty -m on-top",
+    );
+    let error = tx.commit("save").unwrap_err().to_string();
+    let ours = repo.git(&["rev-parse", "HEAD~1"]).unwrap();
+    assert!(error.contains(&ours), "{error}");
+    // It is committed, so the file here does not go back to the text before.
+    let text = std::fs::read_to_string(root.join(NOTES)).unwrap();
+    assert!(text.contains("mine"), "{text}");
 }

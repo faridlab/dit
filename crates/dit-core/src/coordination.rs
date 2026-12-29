@@ -764,13 +764,6 @@ impl Dit {
                 other => VcsError::Busy(other.to_string()),
             })
         };
-        // Files a killed save left would stop the rebase. A stopped rebase
-        // goes first: a commit now would land on top of it.
-        if self.has_noted_save() && self.repo.in_progress().is_none() {
-            if let Ok(_lock) = take_lock() {
-                self.finish_killed_save();
-            }
-        }
         let report =
             dit_vcs::sync_guarded(&self.repo, &mut opts, take_lock).map_err(|e| match e {
                 VcsError::Busy(held_by) => DitError::Busy { held_by },
