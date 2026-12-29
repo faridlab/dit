@@ -524,13 +524,15 @@ when `sections.comments.unreadable` is not 0: the question may be in a file nobo
 | `reply_to` | string | yes | The id of the comment it answers |
 | `excerpt` | string | yes | The start of the whole comment, every run of whitespace as one space, at most 160 characters; `null` when the budget did not allow it |
 | `excerpt_truncated` | boolean | no | The comment goes on past the excerpt |
+| `text` | string | yes | The whole comment as written, when the excerpt is cut and the budget that every other section left had room for it (ADR 0043); `null` otherwise |
 
 Extra section fields: `order`, always `"newest_first"`; `unreadable` (integer), the comment
 files of this issue that do not parse. The section is `partial` when that is not 0.
 Order: `at` descending, then `id` descending (the reverse of `Index::comments_for`).
 
 `availability` counts comments, not excerpts: a comment shown without its excerpt is still shown.
-An excerpt the budget dropped sets `budget.next`, like any other cut.
+An excerpt or a whole comment the budget dropped sets `budget.next`, like any other cut. A
+comment that costs more than the largest budget does not: asking for more would not show it.
 
 A comment is discussion. It is never treated as a decision.
 
@@ -797,7 +799,8 @@ Pretty-printed here; the CLI prints it on one line.
           "at": "2026-12-28T09:55:00Z",
           "reply_to": null,
           "excerpt": "Changed requirement: the draft now expires after seven days, not on submit.",
-          "excerpt_truncated": false
+          "excerpt_truncated": false,
+          "text": null
         }
       ],
       "more": [
@@ -1099,9 +1102,12 @@ in the guide text of commit 8.
 - **Order of spending.** `blockers`, `decisions`, `questions`, `comments`, `body`, `related`,
   `code`. Within a section, items are taken in the section's order until one does not fit;
   that one and all after it count in `omitted.budget`. The next section then spends what is
-  left. So the shown items are always the first `shown` of the ranked list.
+  left. So the shown items are always the first `shown` of the ranked list. What is left after
+  `code` goes to whole comments.
 - **Comments.** An item is first costed with its excerpt. If that does not fit, it is costed
-  with `excerpt: null`. If that does not fit, the section stops.
+  with `excerpt: null`. If that does not fit, the section stops. In the last step each shown
+  comment whose excerpt is cut, newest first, is costed as its `text`; one that does not fit is
+  skipped and the next is tried.
 - **Body.** Lines in order until one does not fit.
 - **Arithmetic.** `remaining` starts at `budget` and only decreases:
   `if cost <= remaining { remaining -= cost }`. `used = budget - remaining`. Counts use
@@ -1113,7 +1119,10 @@ in the guide text of commit 8.
   or root name at 80), every list in it has a limit (16 assignees, 16 scenarios, 16 roots, 8
   conflicts of at most 16 paths of 200 bytes, 3 follow-ups per section), and each follow-up is
   built from bounded parts. At six JSON bytes a character, the worst case, that is under 110000
-  bytes. The text form prints the same fields with shorter labels. Both renderers still check
+  bytes. The text form prints the same fields with shorter labels, but starts each line of the
+  body and of a whole comment with a bar: a line break is 2 bytes of JSON and 5 of text, so
+  charged content is at most `2.5 × 80000 = 200000` bytes there. With an envelope of about 52000
+  that still fits; a larger maximum budget or a longer bar would not. Both renderers still check
   the final length and return `DitError::Refuse` above the cap.
 - **Reading what was cut.** Every section with anything omitted lists `more`. `budget.retry`
   asks for the same page with `budget.next`.
@@ -1141,7 +1150,11 @@ decisions that apply (2):
 
 comments, newest first (5 of 7):
   2026-12-28T09:55:00Z pm-1 01MB0KJZKY: Changed requirement: the draft now expires after seven days, not on submit.
+  2026-12-28T09:12:00Z farid 01MB0KGQ2T -> 01MB0KFM5C:
+  | After the call with support:
+  | …
   +2 more (0 over budget, 2 over the limit): dit -W acme issue show 01MB0KJCS4MH855CXQ2R7VN8AB
+  1 comment cut short: dit -W acme issue show 01MB0KJCS4MH855CXQ2R7VN8AB
 
   | ## Ringkasan
   | …

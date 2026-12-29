@@ -395,8 +395,8 @@ pub struct QuestionItem {
     pub replies: usize,
 }
 
-/// One comment on the issue: who, when and how it begins. A comment is
-/// discussion — what was decided is in the decisions.
+/// One comment on the issue: who, when, how it begins, and the whole of it
+/// when the budget has room. A comment is discussion — what was decided is in the decisions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommentItem {
     pub issue: IssueId,
@@ -408,6 +408,9 @@ pub struct CommentItem {
     /// for it.
     pub excerpt: Option<String>,
     pub excerpt_truncated: bool,
+    /// The whole comment as written, when the excerpt is cut and the budget
+    /// had room for all of it.
+    pub text: Option<String>,
 }
 
 /// How a related thing relates to the issue.
@@ -511,6 +514,10 @@ trait Entry: Sized {
     }
     /// One line, without its indentation or line ending.
     fn text(&self) -> String;
+    /// Authored text of several lines to show below that line.
+    fn whole(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// A token is four bytes of compact JSON, rounded up, so nothing is free —
@@ -536,6 +543,22 @@ impl Purse {
             self.cut = true;
         }
         fits
+    }
+
+    /// Show each comment whose excerpt is cut in full, newest first, where it
+    /// fits. One that is too long does not keep an older one out, and one no
+    /// budget can hold does not count as cut by this one.
+    fn fill_comments(&mut self, shown: &mut [CommentItem], comments: &[Comment]) {
+        for item in shown.iter_mut().filter(|item| item.excerpt_truncated) {
+            let whole = comments.iter().find(|c| c.id == item.id);
+            item.text = whole
+                .map(|c| c.body.trim())
+                .filter(|text| {
+                    let text = Value::from(*text);
+                    token_cost(&text) <= MAX_BUDGET && self.pay(&text)
+                })
+                .map(str::to_owned);
+        }
     }
 
     /// Show `items` in order until one does not fit; that one and all after
@@ -644,6 +667,7 @@ fn comment_items(issue: &IssueId, comments: &[Comment]) -> Vec<CommentItem> {
                 reply_to: c.reply_to,
                 excerpt: Some(excerpt),
                 excerpt_truncated,
+                text: None,
             }
         })
         .collect()
@@ -741,17 +765,17 @@ impl Dit {
             }
             None => Section::unavailable("no_revision", vec![show.clone()]),
         };
-        let comments = self.comments(&id)?;
+        let discussion = self.comments(&id)?;
         let comments_unreadable = broken.comments_of(&hit.path);
         // `reindex` names each file it skips, and why.
         let find_broken = (comments_unreadable > 0).then(|| command(&["reindex"]));
         let mut questions = purse.fill(
-            self.question_items(issue, &comments),
+            self.question_items(issue, &discussion),
             MAX_QUESTIONS,
             vec![show.clone()],
         );
         let mut comments = purse.fill(
-            comment_items(&id, &comments),
+            comment_items(&id, &discussion),
             MAX_COMMENTS,
             vec![show.clone()],
         );
@@ -767,6 +791,8 @@ impl Dit {
             roots_omitted: code_roots_omitted,
             maps_unreadable: code_maps_unreadable,
         } = self.code_section(roots, &issue.title, &relations, &mut purse, command)?;
+        // Last, so a long comment never takes the room of another section.
+        purse.fill_comments(&mut comments.items, &discussion);
 
         let next = request
             .budget
