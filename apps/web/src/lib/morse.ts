@@ -365,7 +365,7 @@ export function pathSegments(
 }
 
 /** True when every one of the spec's servers is a path — `servers: - url: /`
- *  — which names no host at all. acme's 45 generated documents all do. */
+ *  — which names no host at all. A real workspace's 45 generated documents all do. */
 export function relativeOnly(spec: MorseSpecDto): boolean {
   return spec.servers.length > 0 && spec.servers.every((s) => !s.url.includes("://"));
 }

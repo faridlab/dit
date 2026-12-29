@@ -320,7 +320,7 @@ paths:
     }
 
     /// The shape a generated document has: parameters and bodies reached
-    /// through `$ref`, which is how acme's 45 documents are all written.
+    /// through `$ref`, which is how a real workspace's 45 documents are all written.
     const WITH_REFS: &str = r#"openapi: 3.0.3
 paths:
   /api/v1/party/parties/{id}:

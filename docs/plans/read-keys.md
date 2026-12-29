@@ -869,7 +869,7 @@ Each has a recommendation, and the plan proceeds on it.
 - The names `ReadyRequest`, `ready_list` and `ReadyList::to_json` come from
   `docs/plans/structured-issue-context.md` section 9.3; the change that adds them is not merged.
 - How long a reader's request holds a workspace's lock on a large workspace (a context page reads up to 128
-  committed pages through git). The limits bound the count, not the duration. Measure on Acme's 1,320 issues.
+  committed pages through git). The limits bound the count, not the duration. Measure on a workspace of 1,320 issues.
 - That every `DitError::Refuse` a read function can return is safe to show when it has no `/` in it. The rule is
   a filter, not a proof.
 - The staging run through the reverse proxy that the acceptance asks for. To run and record: the `curl` example of

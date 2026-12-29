@@ -177,7 +177,7 @@ fn opening_self_heals_an_empty_or_version_bumped_index() {
 
     // The upgrade scenario: the version bump (or a lost clone cache) leaves
     // a dropped database. Opening must rebuild it before the first read —
-    // found live when acme-dit moved to the index-v5 binary and every read
+    // found live when a workspace moved to the index-v5 binary and every read
     // answered empty until an explicit `dit reindex`.
     drop(dit);
     std::fs::remove_file(tmp.path().join(".dit-cache/index.sqlite")).unwrap();

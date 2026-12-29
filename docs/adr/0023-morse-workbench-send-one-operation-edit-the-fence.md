@@ -11,7 +11,7 @@ supersedes: null
 ADR 0022 built Morse as a read model with one control that reaches the
 network: Run, which fires a whole scenario. The screen that came out of it is
 a grid of spec cards and a list of scenarios. Pointed at a real workspace —
-acme's 45 OpenAPI documents, 6,647 operations — it is a catalogue, not a
+the pilot's 45 OpenAPI documents, 6,647 operations — it is a catalogue, not a
 tool. Everyone who opens it arrives from Postman, and Postman's working loop
 is: pick an endpoint, fill it in, press Send, read what came back, save it
 into a collection. Morse had none of that loop. The only way to try an
@@ -32,12 +32,12 @@ redesign could not simply copy the layout:
 - **Postman's Scripts tab** is where its tests and chaining live. ADR 0022
   forbids that outright.
 
-Building the prototype against acme turned up a fifth thing, and it is a
+Building the prototype against the pilot turned up a fifth thing, and it is a
 defect rather than a design question: **a path parameter in the spec was
 never filled.** `dit-core` hands the spec's path to `dit-morse` exactly as
 the document writes it, and `dit-morse` substitutes only `{{name}}`. A step
 calling `GET /parties/{id}` sent the literal `{id}`. The fence grammar had no
-way to say what `id` should be. Nothing tested it. 1,955 of acme's 6,647
+way to say what `id` should be. Nothing tested it. 1,955 of the pilot's 6,647
 operations — 29% — have a path parameter.
 
 ## Options considered
@@ -167,7 +167,7 @@ sends `/parties/{id}` to a local server and asserts the request line the
 server received.
 
 **The size of it.** Counting operations whose path contains `{` across
-acme-service's 45 documents at `e358a9f`: 1,955 of 6,647.
+The pilot service's 45 documents: 1,955 of 6,647.
 
 **Send adds no reach an injection lacked.** `PUT /api/docs/{path}` accepts a
 body containing a `dit-morse` fence from the same token the page holds, and

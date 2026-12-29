@@ -16,7 +16,7 @@ never meet. Readiness asks whether the *issue* upstream is done; nothing asks
 whether the *thing it promised* answers.
 
 Two lanes working one product in parallel (the frontend and backend sessions
-of acme, coordinated through a `hr-completion` flow) produced a week of
+of the pilot, coordinated through a `hr-completion` flow) produced a week of
 evidence about where that gap costs. Every item below was a backend issue at
 `done` or `review`, a frontend issue that therefore turned ready, and a
 screen that was built against a seam that did not answer:
@@ -259,13 +259,13 @@ nothing, but it touches §20.7's line on what a run leaves behind.
 To be produced by running, as ADR 0022 requires, before this moves to
 `accepted`:
 
-- [ ] Against acme-dit: write `payslip-pdf`, `announcements-list` and
+- [ ] Against the pilot workspace: write `payslip-pdf`, `announcements-list` and
       `auth-refresh-cookie`; `sync` each on `local` and `local-hrperf`; show
       the two pins disagree where the table above says they should.
-- [ ] Turn on `proof: required` in a copy of acme-dit's workflow and show
+- [ ] Turn on `proof: required` in a copy of the pilot workspace's workflow and show
       that the frontend issue for the payslip download is not ready while
       `payslip-pdf` is unproven on `local-hrperf`.
-- [ ] Run the literal matcher over acme-webapp against acme's 45
+- [ ] Run the literal matcher over the pilot webapp against the pilot's 45
       registered specs; report counts of covered, unproven and orphan, and
       check that `lifecycle/discipline_records` appears as an operation with a
       caller and no mounted route proof.
