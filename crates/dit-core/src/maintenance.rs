@@ -472,7 +472,10 @@ impl Dit {
         if !self.repo.is_clean().unwrap_or(false) {
             out.push(Diagnostic::warn(
                 "dirty",
-                "uncommitted changes — the index reflects HEAD, not the working tree",
+                "uncommitted changes — the index reflects HEAD, not the working tree, and sync \
+                 waits when something new arrives. `git status` lists them: edits by hand, or a \
+                 save that was stopped halfway. Commit them with git, or put them back with \
+                 `git restore --staged --worktree -- <file>`",
             ));
         }
         // The branch moved and these files did not: a commit from another

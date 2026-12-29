@@ -94,7 +94,9 @@ impl SyncState {
             | SyncState::Deferred(why)
             | SyncState::Failed(why) => why.clone(),
             SyncState::Dirty(files) => format!(
-                "uncommitted changes ({files}) — commit or remove them so this machine can sync"
+                "files here are not committed ({files}) — edits by hand, or a save that was \
+                 stopped halfway. Sync waits: commit them with git, or put them back with \
+                 `git restore --staged --worktree -- <file>`"
             ),
             SyncState::NeedsHuman(paths) => listed(paths),
             SyncState::Held(held, notices) => {
