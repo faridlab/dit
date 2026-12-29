@@ -204,6 +204,10 @@ pub(crate) enum Command {
         /// Override the gate for this call: this status "or later".
         #[arg(long)]
         until: Option<String>,
+        /// `text` for people; `json` is one line in a versioned shape
+        /// (`dit.ready`) for programs, with whether you can claim each one.
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
     },
     /// The lane's inbox (ADR 0015): threads on its issues whose latest
     /// comment is not from the lane's own voice — the questions still

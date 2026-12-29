@@ -3,12 +3,12 @@
 use std::process::ExitCode;
 
 use dit_core::{
-    one_line, shell_quote, Arrivals, ClaimOptions, DitError, LaneSpec, WaitFor, WaitOptions,
-    WaitOutcome, WaitTick,
+    one_line, shell_quote, Arrivals, ClaimOptions, DitError, LaneSpec, ReadyRequest, WaitFor,
+    WaitOptions, WaitOutcome, WaitTick,
 };
 
-use super::{me_for, open, resolve};
-use crate::cli::WorkflowCmd;
+use super::{me_for, open, resolve, workspace_name};
+use crate::cli::{OutputFormat, WorkflowCmd};
 
 pub(crate) fn sync(remote: String, branch: String) -> Result<ExitCode, DitError> {
     let mut dit = open()?;
@@ -175,8 +175,23 @@ pub(crate) fn claim(
     }
 }
 
-pub(crate) fn ready(lane: Option<String>, until: Option<String>) -> Result<ExitCode, DitError> {
-    let dit = open()?;
+pub(crate) fn ready(
+    lane: Option<String>,
+    until: Option<String>,
+    format: OutputFormat,
+    explicit: Option<&str>,
+) -> Result<ExitCode, DitError> {
+    let mut dit = open()?;
+    if let OutputFormat::Json = format {
+        let request = ReadyRequest {
+            lane,
+            until,
+            workspace: workspace_name(&dit),
+            ..ReadyRequest::new(&me_for(&dit, explicit))
+        };
+        println!("{}", dit.ready_list_current(&request)?.to_json());
+        return Ok(ExitCode::SUCCESS);
+    }
     let ready = dit.ready(lane.as_deref(), until.as_deref())?;
     // Held back for proof (ADR 0024): blockers are through, but a
     // scenario the issue needs does not hold for its env. Named,

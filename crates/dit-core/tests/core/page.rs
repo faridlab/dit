@@ -9,8 +9,8 @@ use dit_vcs::Repo;
 use serde_json::Value;
 
 use crate::{
-    commit_outside_dit, draft, draft_with, force_number, issue_with, stop_a_rebase, workspace,
-    write_doc,
+    commit_outside_dit, draft, draft_with, file_holding, force_number, issue_with, numbered_id,
+    stop_a_rebase, workspace, write_doc, write_issues, BROKEN,
 };
 
 fn context(dit: &Dit, reference: &str, budget: usize) -> IssueContext {
@@ -478,30 +478,17 @@ fn a_permalink_survives_a_renumber() {
 fn an_issue_past_five_hundred_is_reachable() {
     let tmp = tempfile::tempdir().unwrap();
     drop(workspace(tmp.path()));
-    let id_of = |n: u32| IssueId::parse(&format!("01K3M5QQQQ{n:07}000000000")).unwrap();
-    let last = id_of(501);
-    for n in 1..=501 {
-        let folder = tmp.path().join(format!("issues/2026/01/issue-{n}"));
-        std::fs::create_dir_all(&folder).unwrap();
-        let blocked_by = if n == 1 { last.as_str() } else { "" };
-        std::fs::write(
-            folder.join("README.md"),
-            format!(
-                "---\nid: {}\nnumber: {n}\ntitle: Issue {n}\ntype: task\nstatus: todo\n\
-                 blocked_by: [{blocked_by}]\ncreated: 2026-01-01T00:00:00Z\n\
-                 updated: 2026-01-01T00:00:00Z\n---\n",
-                id_of(n).as_str()
-            ),
-        )
-        .unwrap();
-    }
-    commit_outside_dit(tmp.path(), "issues", None);
+    let last = numbered_id(501);
+    write_issues(tmp.path(), 501, |n| match n {
+        1 => format!("blocked_by: [{}]\n", last.as_str()),
+        _ => String::new(),
+    });
     let dit = Dit::open(tmp.path()).unwrap();
 
     let found = dit.query("number = 501", None).unwrap();
     assert_eq!(found[0].issue.id, last);
     assert_eq!(context(&dit, last.as_str(), 3000).issue.number, Some(501));
-    let page = json(&dit, &id_of(1), 3000);
+    let page = json(&dit, &numbered_id(1), 3000);
     assert_eq!(page["sections"]["blockers"]["items"][0]["number"], 501);
 }
 
@@ -1204,15 +1191,6 @@ fn a_page_git_cannot_read_is_an_error_not_a_missing_page() {
     let read = dit.issue_context(&ContextRequest::new(id.as_str(), 3000));
     assert!(matches!(read, Err(DitError::Vcs(_))), "{read:?}");
 }
-
-/// The file of an issue or a comment, by a line its text holds.
-fn file_holding(path: &std::path::Path, text: &str) -> String {
-    let repo = Repo::open(path).unwrap();
-    let found = repo.git(&["grep", "-l", "-F", text, "--", "issues"]);
-    found.unwrap().trim().to_owned()
-}
-
-const BROKEN: &str = "---\nid: [unclosed\n---\n\nText.\n";
 
 /// A comment that does not parse is not a comment that does not exist.
 #[test]

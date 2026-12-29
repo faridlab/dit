@@ -200,6 +200,25 @@ pub struct ReadyIssue {
     pub readiness: Readiness,
 }
 
+/// One issue, the readiness judged for it and what it was judged from, so
+/// nobody has to look the blockers up again one issue at a time.
+pub(crate) struct Judged {
+    pub(crate) issue: IndexedIssue,
+    pub(crate) readiness: Readiness,
+    /// Each `blocked_by` entry with its status, `None` when it is not in the
+    /// index.
+    pub(crate) blockers: Vec<(IssueId, Option<String>)>,
+}
+
+impl Judged {
+    fn into_ready(self) -> ReadyIssue {
+        ReadyIssue {
+            issue: self.issue,
+            readiness: self.readiness,
+        }
+    }
+}
+
 /// What kind of claim operation to run (ADR 0015). The flags are mutually
 /// exclusive at the CLI edge; the facade treats `release` first, then
 /// `renew`, as the plain claim.
@@ -224,7 +243,7 @@ pub struct ClaimReport {
 
 /// Why a claim is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum ClaimRefusal {
+pub(crate) enum ClaimRefusal {
     /// The issue is finished.
     Terminal { status: String },
     /// A blocker is not through the configured gate, or never will be.
@@ -360,6 +379,7 @@ impl Dit {
             .judge_readiness(lane, until)?
             .into_iter()
             .filter(|r| matches!(r.readiness, Readiness::Ready))
+            .map(Judged::into_ready)
             .collect())
     }
 
@@ -377,17 +397,18 @@ impl Dit {
             .judge_readiness(lane, until)?
             .into_iter()
             .filter(|r| matches!(r.readiness, Readiness::Unproven { .. }))
+            .map(Judged::into_ready)
             .collect())
     }
 
     /// Readiness for every issue in the lane, with proof applied when the
     /// workflow asks for it. Reads the index only (I2): proofs were judged
     /// at reindex, so nothing here reaches the network or the spec's repo.
-    fn judge_readiness(
+    pub(crate) fn judge_readiness(
         &self,
         lane: Option<&str>,
         until: Option<&str>,
-    ) -> Result<Vec<ReadyIssue>, DitError> {
+    ) -> Result<Vec<Judged>, DitError> {
         let gate = match until {
             Some(s) => {
                 if !self.workflow.contains_status(s) {
@@ -421,9 +442,10 @@ impl Dit {
             let r =
                 dit_model::readiness(&hit.issue.status, &blockers, &self.workflow, gate.as_ref());
             let r = self.apply_proof(r, &hit.issue, &holding);
-            out.push(ReadyIssue {
+            out.push(Judged {
                 issue: hit.clone(),
                 readiness: r,
+                blockers,
             });
         }
         Ok(out)
@@ -570,7 +592,7 @@ impl Dit {
     /// this up", so the two cannot disagree. `blockers` pairs each
     /// `blocked_by` entry with its status, `None` when it is not in the index.
     /// Releasing a claim has its own rule.
-    fn claim_refusal(
+    pub(crate) fn claim_refusal(
         &self,
         issue: &Issue,
         blockers: &[(IssueId, Option<String>)],

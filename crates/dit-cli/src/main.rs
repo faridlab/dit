@@ -124,7 +124,11 @@ fn run(cli: Cli) -> Result<ExitCode, DitError> {
             force,
             explicit.as_deref(),
         ),
-        Command::Ready { lane, until } => coordination::ready(lane, until),
+        Command::Ready {
+            lane,
+            until,
+            format,
+        } => coordination::ready(lane, until, format, explicit.as_deref()),
         Command::Inbox { lane } => coordination::inbox(lane),
         Command::Wait {
             target,

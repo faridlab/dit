@@ -1224,8 +1224,9 @@ Two facts the JSON has to report honestly, because the guard and the list differ
 - The claim guard does not look at proof. An issue held for proof can be claimed.
 
 So: `pickable = (readiness under the effective gate is ready) && claim_refusal(default options)
-is None`. `not_pickable_reason` is `unproven`, `blocked_at_configured_gate`, `claimed_by_other`
-or `null`, checked in that order. An issue the caller already holds live is `pickable: true`.
+is None`. `not_pickable_reason` is `unproven`, `terminal_status` (a workflow may pick from a
+status it also counts as finished), `blocked_at_configured_gate`, `claimed_by_other` or `null`,
+checked in that order. `unproven` is the one reason `dit claim` does not refuse for. An issue the caller already holds live is `pickable: true`.
 
 ### 9.3 The projection
 
@@ -1258,6 +1259,9 @@ from 9.1.
 | `pick_from` | enum | no | `todo`, `doing`, `done` |
 | `proof` | enum | no | `off`, `required` |
 | `claim_ttl_minutes` | integer | no | |
+| `availability` | enum | no | `complete`, or `partial` when `unreadable_issues` is not 0 |
+| `unreadable_issues` | integer | no | Issue files in the workspace that do not parse, whatever `lane` is: the lane is in the file |
+| `more` | follow-up[] | no | `reindex`, which names those files; empty when there are none |
 | `ready` | item[] | no | |
 | `held` | item[] | no | Blockers through the effective gate, a needed scenario not proven |
 
@@ -1269,16 +1273,18 @@ Item:
 | `short_ref` | string | no | |
 | `number` | integer | yes | |
 | `title` | string | no | At most 240 characters |
+| `title_truncated` | boolean | no | |
 | `status` | string | no | |
 | `priority` | enum | yes | |
 | `lane` | string | yes | |
 | `readiness` | enum | no | `ready` or `unproven` |
-| `unproven_scenarios` | string[] | no | |
+| `unproven_scenarios` | string[] | no | Sorted, at most 16 |
+| `unproven_omitted` | integer | no | How many more there are |
 | `env` | string | yes | |
 | `claim` | claim | yes | As in 5.5 |
 | `pickable` | boolean | no | |
-| `not_pickable_reason` | enum | yes | `unproven`, `blocked_at_configured_gate`, `claimed_by_other` |
-| `claim_command` | follow-up | yes | `claim <id>`; `null` unless `pickable` |
+| `not_pickable_reason` | enum | yes | `unproven`, `terminal_status`, `blocked_at_configured_gate`, `claimed_by_other` |
+| `claim_command` | follow-up | yes | `--me=<actor> claim <id>`, so it claims for the actor it was judged for; `null` unless `pickable` |
 
 Order of both arrays: `priority` ascending with `null` last; then `number` ascending with
 `null` last; then `id` ascending.

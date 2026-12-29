@@ -1,5 +1,14 @@
 # What an agent can pick up, for programs: `dit ready --format json`
 
+- `dit ready --format json` prints one line of JSON in a versioned shape (`dit.ready`, version 1):
+  the issues that are ready, and those held for proof, by priority and then number. Text stays the
+  default.
+- Each issue says whether `dit claim` by you would go through (`pickable`), why not, who holds it
+  and until when, and the command that claims it. An issue that is ready only because of `--until`
+  is `pickable: false`, because a claim uses the configured gate. The rules of `dit claim` did not
+  change, and it still decides.
+- The answer names the commit it describes, or fails with exit code 3. Issue files that cannot be
+  read are counted, and the answer is then marked `partial`.
 - `dit ready --until <status>` names the issues held for proof at the gate you asked for. They were
   judged at the configured gate, so an issue behind a blocker in review was in neither list.
 - The list `dit ready` prints cannot be changed by what someone wrote in a title, lane, scenario or

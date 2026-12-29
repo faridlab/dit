@@ -1,9 +1,13 @@
 //! Coordination (ADR 0015): claims, readiness, lanes, the inbox and `workflow init`.
 
-use dit_core::{ClaimOptions, Dit, LaneSpec};
+use dit_core::{ClaimOptions, Dit, DitError, IndexState, IssueId, LaneSpec, ReadyRequest};
 use dit_model::FieldPatch;
+use serde_json::Value;
 
-use crate::{draft, issue_with, workspace};
+use crate::{
+    commit_outside_dit, draft, file_holding, issue_with, numbered_id, stop_a_rebase, workspace,
+    write_issues, BROKEN,
+};
 
 #[test]
 fn claim_guards_readiness_exclusivity_and_renewal() {
@@ -436,7 +440,7 @@ fn with_workflow(path: &std::path::Path, text: &str) -> Dit {
 }
 
 /// An issue behind a blocker in review, needing a scenario nobody proved.
-fn held_behind_a_review(dit: &mut Dit) -> dit_core::IssueId {
+fn held_behind_a_review(dit: &mut Dit) -> IssueId {
     let blocker = issue_with(
         dit,
         "Backend in review",
@@ -471,4 +475,364 @@ fn held_issues_are_judged_at_the_requested_gate() {
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0].issue.issue.id, waiter);
     assert!(dit.unproven(None, None).unwrap().is_empty());
+}
+
+/// What `actor` is told at `now`, as a program reads it.
+fn ready_json(dit: &Dit, actor: &str, until: Option<&str>, now: &str) -> Value {
+    let request = ReadyRequest {
+        now: dit_model::parse_rfc3339(now).unwrap(),
+        ..ready_request(actor, until)
+    };
+    dit.ready_list(&request).unwrap().to_json()
+}
+
+fn ready_request(actor: &str, until: Option<&str>) -> ReadyRequest {
+    ReadyRequest {
+        until: until.map(str::to_owned),
+        ..ReadyRequest::new(actor)
+    }
+}
+
+fn ids(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["locator"]["id"].as_str().unwrap())
+        .collect()
+}
+
+const NOON: &str = "2026-06-01T12:00:00Z";
+
+fn claimed_by(actor: &str, at: &str) -> FieldPatch {
+    FieldPatch {
+        claimed_by: Some(actor.into()),
+        claimed_at: Some(at.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_ready_list_orders_by_priority_then_number_then_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    drop(workspace(tmp.path()));
+    write_issues(tmp.path(), 6, |n| match n {
+        1 => "priority: p2\n".to_owned(),
+        2 => "priority: p0\n".to_owned(),
+        4 | 5 => "priority: p1\n".to_owned(),
+        _ => String::new(),
+    });
+    // Two clones gave both the same number.
+    let fifth = "issues/2026/01/issue-5/README.md";
+    let text = std::fs::read_to_string(tmp.path().join(fifth)).unwrap();
+    let text = text.replace("number: 5", "number: 4");
+    commit_outside_dit(tmp.path(), fifth, Some(&text));
+    let dit = Dit::open(tmp.path()).unwrap();
+    let list = ready_json(&dit, "fe-1", None, NOON);
+    let expected: Vec<IssueId> = [2, 4, 5, 1, 3, 6].map(numbered_id).to_vec();
+    let expected: Vec<&str> = expected.iter().map(IssueId::as_str).collect();
+    assert_eq!(ids(&list["ready"]), expected);
+}
+
+#[test]
+fn the_ready_list_names_what_it_was_judged_by() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let lane = |lane: &str| FieldPatch {
+        lane: Some(lane.into()),
+        ..Default::default()
+    };
+    let id = issue_with(&mut dit, "Mine", lane("backend"));
+    issue_with(&mut dit, &"é".repeat(241), lane("frontend"));
+
+    let all = ready_json(&dit, "be-1", None, NOON);
+    assert_eq!(all["schema"], "dit.ready");
+    assert_eq!(all["version"], 1);
+    assert_eq!(all["index"]["state"], "current");
+    assert_eq!(all["index"]["revision"], all["index"]["head"]);
+    assert_eq!(all["actor"], "be-1");
+    assert_eq!(all["lane"], Value::Null);
+    assert_eq!(all["pick_from"], "todo");
+    assert_eq!(all["proof"], "off");
+    assert_eq!(all["claim_ttl_minutes"], 15);
+    assert_eq!(all["availability"], "complete");
+    assert_eq!(all["unreadable_issues"], 0);
+    assert_eq!(all["more"], serde_json::json!([]));
+    assert_eq!(all["held"], serde_json::json!([]));
+    assert_eq!(
+        all["gate"],
+        serde_json::json!({ "effective": "terminal", "configured": "terminal", "overridden": false })
+    );
+    let long = &all["ready"][1];
+    assert_eq!(long["title"], "é".repeat(240));
+    assert_eq!(long["title_truncated"], true);
+
+    let request = ReadyRequest {
+        lane: Some("backend".into()),
+        workspace: Some("my shop".into()),
+        ..ready_request("be 1", None)
+    };
+    let mine = dit.ready_list(&request).unwrap().to_json();
+    assert_eq!(ids(&mine["ready"]), [id.as_str()]);
+    assert_eq!(mine["workspace"]["name"], "my shop");
+    // The command claims for the actor this was judged for, whatever alias
+    // the shell running it has.
+    assert_eq!(
+        mine["ready"][0]["claim_command"]["shell"],
+        format!("dit -W 'my shop' '--me=be 1' claim {}", id.as_str())
+    );
+
+    let unknown = dit.ready_list(&ready_request("be-1", Some("shipping")));
+    assert!(matches!(unknown, Err(DitError::Refuse(_))), "{unknown:?}");
+}
+
+#[test]
+fn a_live_claim_by_another_actor_is_not_pickable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = issue_with(&mut dit, "Held", claimed_by("be-1", NOON));
+
+    let soon = "2026-06-01T12:05:00Z";
+    let other = &ready_json(&dit, "fe-1", None, soon)["ready"][0];
+    assert_eq!(other["claim"]["state"], "live");
+    assert_eq!(other["claim"]["by"], "be-1");
+    assert_eq!(other["claim"]["expires_at"], "2026-06-01T12:15:00Z");
+    assert_eq!(other["pickable"], false);
+    assert_eq!(other["not_pickable_reason"], "claimed_by_other");
+    assert_eq!(other["claim_command"], Value::Null);
+
+    // The holder's own claim stands in nobody's way but the others'.
+    let own = &ready_json(&dit, "be-1", None, soon)["ready"][0];
+    assert_eq!(own["claim"]["state"], "live");
+    assert_eq!(own["pickable"], true);
+    assert_eq!(own["not_pickable_reason"], Value::Null);
+
+    // Expired: anybody's again.
+    let expired = &ready_json(&dit, "fe-1", None, "2026-06-01T12:20:00Z")["ready"][0];
+    assert_eq!(expired["claim"]["state"], "stale");
+    assert_eq!(expired["pickable"], true);
+    assert_eq!(expired["claim_command"]["argv"][3], id.as_str());
+}
+
+/// `dit claim` uses the configured gate, whatever gate a listing asked for.
+#[test]
+fn an_issue_ready_only_under_until_is_not_pickable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let waiter = held_behind_a_review(&mut dit);
+
+    let list = ready_json(&dit, "fe-1", Some("review"), NOON);
+    assert_eq!(
+        list["gate"],
+        serde_json::json!({ "effective": "review", "configured": "terminal", "overridden": true })
+    );
+    let item = &list["ready"][0];
+    assert_eq!(item["locator"]["id"], waiter.as_str());
+    assert_eq!(item["readiness"], "ready");
+    assert_eq!(item["pickable"], false);
+    assert_eq!(item["not_pickable_reason"], "blocked_at_configured_gate");
+    assert_eq!(item["claim_command"], Value::Null);
+}
+
+#[test]
+fn a_proof_held_issue_is_listed_under_the_override() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dit = workspace(tmp.path());
+    let mut dit = proof_required(dit, tmp.path());
+    let waiter = held_behind_a_review(&mut dit);
+
+    let list = ready_json(&dit, "fe-1", Some("review"), NOON);
+    assert_eq!(list["proof"], "required");
+    assert!(ids(&list["ready"]).is_empty());
+    assert_eq!(ids(&list["held"]), [waiter.as_str()]);
+    let item = &list["held"][0];
+    assert_eq!(item["readiness"], "unproven");
+    assert_eq!(item["env"], "staging");
+    assert_eq!(item["unproven_scenarios"], serde_json::json!(["register"]));
+    assert_eq!(item["unproven_omitted"], 0);
+    assert_eq!(item["pickable"], false);
+    assert_eq!(item["not_pickable_reason"], "unproven");
+    assert_eq!(item["claim_command"], Value::Null);
+    let configured = ready_json(&dit, "fe-1", None, NOON);
+    assert!(ids(&configured["held"]).is_empty());
+}
+
+/// Every row's `pickable` against what a claim does a moment later: the list
+/// may not promise an issue the claim refuses, nor hide one it grants.
+#[test]
+fn every_row_agrees_with_what_a_claim_does() {
+    for until in [None, Some("review")] {
+        let tmp = tempfile::tempdir().unwrap();
+        drop(workspace(tmp.path()));
+        let mut workflow = dit_model::Workflow::default_workflow();
+        workflow.coordination.readiness.proof = dit_model::ProofMode::Required;
+        // Picked from, and finished: the claim refuses it at any gate.
+        workflow.statuses.insert(
+            0,
+            dit_model::WorkflowStatus {
+                id: "parked".into(),
+                label: "Parked".into(),
+                terminal: true,
+                ..workflow.status("todo").unwrap().clone()
+            },
+        );
+        let mut dit = with_workflow(tmp.path(), &dit_parse::write_workflow(&workflow));
+        let now = dit_model::format_rfc3339(time::OffsetDateTime::now_utc());
+        let review = issue_with(
+            &mut dit,
+            "In review",
+            FieldPatch {
+                status: Some("review".into()),
+                ..Default::default()
+            },
+        );
+        let behind = |blocker: IssueId| FieldPatch {
+            blocked_by: Some(vec![blocker]),
+            ..Default::default()
+        };
+        issue_with(&mut dit, "Free", FieldPatch::default());
+        issue_with(&mut dit, "Own", claimed_by("fe-1", &now));
+        issue_with(&mut dit, "Theirs", claimed_by("be-1", &now));
+        issue_with(&mut dit, "Expired", claimed_by("be-1", NOON));
+        issue_with(
+            &mut dit,
+            "No time on it",
+            FieldPatch {
+                claimed_at: None,
+                ..claimed_by("be-1", NOON)
+            },
+        );
+        issue_with(&mut dit, "Behind a review", behind(review));
+        issue_with(
+            &mut dit,
+            "Behind a review, theirs",
+            FieldPatch {
+                blocked_by: Some(vec![review]),
+                ..claimed_by("be-1", &now)
+            },
+        );
+        issue_with(
+            &mut dit,
+            "Finished",
+            FieldPatch {
+                status: Some("parked".into()),
+                ..Default::default()
+            },
+        );
+        issue_with(
+            &mut dit,
+            "Not proven",
+            FieldPatch {
+                needs_scenarios: Some(vec!["register".into()]),
+                ..Default::default()
+            },
+        );
+
+        let list = dit.ready_list(&ready_request("fe-1", until)).unwrap();
+        let mut seen = Vec::new();
+        for item in &list.ready {
+            let claimed = dit.claim(&item.id, "fe-1", ClaimOptions::default());
+            assert_eq!(item.pickable(), claimed.is_ok(), "{item:?}: {claimed:?}");
+            let why = item.not_pickable.map_or("pickable", |why| why.as_str());
+            if let Err(refused) = claimed {
+                let says = match why {
+                    "terminal_status" => "is a terminal status",
+                    "blocked_at_configured_gate" => "blockers not through the gate",
+                    _ => "claimed live by `be-1`",
+                };
+                assert!(refused.to_string().contains(says), "{why}: {refused}");
+            }
+            seen.push((item.title.as_str(), why));
+        }
+        seen.sort();
+        let mut expected = vec![
+            ("Expired", "pickable"),
+            ("Finished", "terminal_status"),
+            ("Free", "pickable"),
+            ("No time on it", "pickable"),
+            ("Own", "pickable"),
+            ("Theirs", "claimed_by_other"),
+        ];
+        if until.is_some() {
+            expected.push(("Behind a review", "blocked_at_configured_gate"));
+            expected.push(("Behind a review, theirs", "blocked_at_configured_gate"));
+        }
+        expected.sort();
+        assert_eq!(seen, expected, "--until {until:?}");
+
+        // The one difference, on purpose: a claim does not check proof, so
+        // the list advises against what the claim would grant.
+        assert_eq!(list.held.len(), 1);
+        assert!(!list.held[0].pickable());
+        dit.claim(&list.held[0].id, "fe-1", ClaimOptions::default())
+            .unwrap();
+    }
+}
+
+/// An issue nobody can read may be the one to start: the list says it is not
+/// whole, in every lane, because the lane is in the file.
+#[test]
+fn an_unreadable_issue_makes_the_ready_list_partial() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let fine = issue_with(&mut dit, "Fine", FieldPatch::default());
+    let broken = issue_with(&mut dit, "The broken one", FieldPatch::default());
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.comment(&broken, "farid", None, "A comment on it")
+        .unwrap();
+    tx.commit("comment").unwrap();
+    for text in ["title: The broken one", "A comment on it"] {
+        let file = file_holding(tmp.path(), text);
+        commit_outside_dit(tmp.path(), &file, Some(BROKEN));
+    }
+    dit.catch_up().unwrap();
+
+    for lane in [None, Some("backend".to_owned())] {
+        let request = ReadyRequest {
+            lane: lane.clone(),
+            workspace: Some("acme".into()),
+            ..ready_request("fe-1", None)
+        };
+        let list = dit.ready_list(&request).unwrap().to_json();
+        assert_eq!(list["availability"], "partial");
+        assert_eq!(list["unreadable_issues"], 1, "a comment is not an issue");
+        assert_eq!(list["more"][0]["shell"], "dit -W acme reindex");
+        let expected = if lane.is_none() {
+            vec![fine.as_str()]
+        } else {
+            vec![]
+        };
+        assert_eq!(ids(&list["ready"]), expected);
+    }
+}
+
+#[test]
+fn a_settled_ready_list_matches_head_or_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    issue_with(&mut dit, "Any", FieldPatch::default());
+    let request = ready_request("fe-1", None);
+    commit_outside_dit(tmp.path(), "notes.txt", Some("someone else's work\n"));
+    let stale = dit.ready_list(&request).unwrap();
+    assert_eq!(stale.index.state, IndexState::Behind);
+    let settled = dit.ready_list_current(&request).unwrap();
+    assert_eq!(settled.index.state, IndexState::Current);
+
+    stop_a_rebase(tmp.path());
+    let refused = dit.ready_list_current(&request);
+    assert!(
+        matches!(refused, Err(DitError::NotCurrent { .. })),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn an_issue_past_five_hundred_is_in_the_ready_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    drop(workspace(tmp.path()));
+    write_issues(tmp.path(), 501, |_| String::new());
+    let dit = Dit::open(tmp.path()).unwrap();
+    let list = ready_json(&dit, "fe-1", None, NOON);
+    assert_eq!(ids(&list["ready"]).len(), 501);
+    assert_eq!(ids(&list["ready"])[500], numbered_id(501).as_str());
+    assert_eq!(list["ready"][500]["priority"], Value::Null);
 }

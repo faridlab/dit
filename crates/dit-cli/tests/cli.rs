@@ -2053,3 +2053,48 @@ fn authored_text_cannot_forge_a_line_of_the_ready_list() {
     assert!(out.contains("needs reg ister"), "{out:?}");
     assert!(out.contains("--env 'staging; rm x'"), "{out:?}");
 }
+
+#[test]
+fn ready_prints_json_on_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    issue_with_a_comment(path);
+    dit(
+        path,
+        &["--me", "farid", "issue", "set", "#1", "status=todo"],
+    );
+    let text = stdout(&dit(path, &["ready"]));
+    assert_eq!(text, "#1         (unlaned) Ship it\n");
+    assert_eq!(stdout(&dit(path, &["ready", "--format", "text"])), text);
+
+    let args = ["--me", "fe-1", "ready", "--format", "json"];
+    let out = stdout(&dit(path, &args));
+    assert_eq!(out.lines().count(), 1, "one line for a program: {out}");
+    let list: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(list["schema"], "dit.ready");
+    assert_eq!(list["actor"], "fe-1");
+    assert_eq!(list["index"]["state"], "current");
+    let name = list["workspace"]["name"].as_str().unwrap();
+    let item = &list["ready"][0];
+    assert_eq!(item["number"], 1);
+
+    // The command it names claims the issue for that actor, from anywhere.
+    let argv: Vec<&str> = item["claim_command"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert_eq!(argv[..3], ["dit", "-W", name]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let claimed = command(elsewhere.path())
+        .args(&argv[1..])
+        .env("XDG_CONFIG_HOME", config_home(path))
+        .output()
+        .unwrap();
+    assert!(claimed.status.success(), "{}", stderr(&claimed));
+    let taken = stdout(&dit(path, &["--me", "be-1", "ready", "--format", "json"]));
+    let taken: serde_json::Value = serde_json::from_str(&taken).unwrap();
+    assert_eq!(taken["ready"][0]["claim"]["by"], "fe-1");
+    assert_eq!(taken["ready"][0]["pickable"], false);
+}

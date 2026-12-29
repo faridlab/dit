@@ -1,6 +1,7 @@
 //! Commands a reader can run next. A follow-up is an argument list DIT
-//! builds from constants, workspace names and ids — never from text someone
-//! wrote in the workspace, which a reader's shell would then run.
+//! builds from constants, workspace names, ids and the reader's own alias —
+//! never from text someone wrote in the workspace, which a reader's shell
+//! would then run.
 
 /// A command a reader can run next, as an argument list.
 #[derive(Debug, Clone, PartialEq, Eq)]

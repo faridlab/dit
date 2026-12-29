@@ -483,7 +483,10 @@ on `issues`, `flow`, `morse`, `code` and `docs`.
   `dit issue show '#<n>'`. Then shape it: `dit issue set '#<n>' labels=<a>,<b> lane=<lane>`.
 - **Do the work:** `dit ready --lane <lane>` → `dit claim '#<n>'` →
   `dit issue set <issue> status=in_progress` → the change → `status=review` while a gate is
-  pending → `dit issue comment '#<n>' "<evidence>"` → `status=done`.
+  pending → `dit issue comment '#<n>' "<evidence>"` → `status=done`. For a program,
+  `dit ready --lane <lane> --format json` says of each issue whether you can claim it now
+  (`pickable`), why not, and the command that does. The claim still decides: when it is refused,
+  read the list again. `availability: partial` means some issue files could not be read.
 - **Depend on someone:** `dit issue set <yours> blocked_by=<theirs>` when yours cannot start
   until theirs is through the gate; `fed_by=` when theirs only feeds yours.
 - **Join an orchestration:** `dit issue set <issue> flows=<flow>`, then `dit flow show <flow>`.
@@ -1489,6 +1492,19 @@ mod tests {
             "`dit issue related '#<n>'",
             "index.state",
             "no record settles",
+        ] {
+            assert!(doc.contains(needle), "missing {needle}: {doc}");
+        }
+    }
+
+    /// An agent learns from the guide that the list for programs is advice.
+    #[test]
+    fn the_spec_teaches_the_ready_list_for_programs() {
+        let doc = agent_spec("9.9.9", &[], &[], &AgentContext::default());
+        for needle in [
+            "dit ready --lane <lane> --format json",
+            "`pickable`",
+            "The claim still decides",
         ] {
             assert!(doc.contains(needle), "missing {needle}: {doc}");
         }

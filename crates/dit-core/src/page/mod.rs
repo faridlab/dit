@@ -26,6 +26,7 @@ mod render;
 use code::CodeSection;
 pub use code::{CodeRootState, CodeRootView};
 use decisions::{PageRead, Pages};
+pub(crate) use render::unproven_names;
 pub use render::{one_line, CONTEXT_SCHEMA, CONTEXT_VERSION};
 
 /// The budgets an answer accepts, in tokens (see [`token_cost`]).
@@ -37,8 +38,8 @@ pub const MAX_CONTEXT_BYTES: usize = 262_144;
 
 /// Authored text the answer always carries is cut, so no workspace can make
 /// it unbounded: sentences to the first, names to the second.
-const TITLE_CHARS: usize = 240;
-const NAME_CHARS: usize = 80;
+pub(crate) const TITLE_CHARS: usize = 240;
+pub(crate) const NAME_CHARS: usize = 80;
 const EXCERPT_CHARS: usize = 160;
 /// The most names in one always-present list.
 const MAX_NAMES: usize = 16;
@@ -272,7 +273,7 @@ pub enum ClaimState {
 }
 
 impl ClaimView {
-    fn of(issue: &Issue, now: OffsetDateTime, ttl_minutes: u32) -> Option<ClaimView> {
+    pub(crate) fn of(issue: &Issue, now: OffsetDateTime, ttl_minutes: u32) -> Option<ClaimView> {
         let by = issue.claimed_by.as_deref()?;
         let at = issue.claimed_at.as_deref();
         let expires_at = at
@@ -582,12 +583,20 @@ impl Purse {
 
 /// The issue and comment files at HEAD that do not parse. The index holds
 /// nothing of them, which must not read as there being nothing.
-struct BrokenFiles {
+pub(crate) struct BrokenFiles {
     paths: Vec<String>,
     layout: DataLayout,
 }
 
 impl BrokenFiles {
+    /// How many of them are issues.
+    pub(crate) fn issues(&self) -> usize {
+        self.paths
+            .iter()
+            .filter(|path| dit_model::looks_like_issue_body(path, self.layout))
+            .count()
+    }
+
     /// Whether this issue's own file is one of them.
     fn holds_issue(&self, id: &IssueId) -> bool {
         let prefix = dit_store::Layout::issue_folder_prefix(id);
@@ -612,7 +621,7 @@ impl BrokenFiles {
 }
 
 /// The first `max` characters, and whether any were cut.
-fn clip(text: &str, max: usize) -> (String, bool) {
+pub(crate) fn clip(text: &str, max: usize) -> (String, bool) {
     let mut chars = text.chars();
     let kept: String = chars.by_ref().take(max).collect();
     (kept, chars.next().is_some())
@@ -702,14 +711,7 @@ impl Dit {
             conflicts,
             conflicts_omitted,
         } = self.decisions_around(&id, &relations, &mut pages)?;
-        let broken = BrokenFiles {
-            paths: self
-                .unreadable_files()?
-                .into_iter()
-                .map(|f| f.path)
-                .collect(),
-            layout: self.layout(),
-        };
+        let broken = self.broken_files()?;
         let (related, unresolved_links) =
             self.related_items(&relations, &decisions, &pages, &broken);
         let (pages_not_read, pages_unreadable) = (pages.not_read(), pages.unreadable());
@@ -790,6 +792,18 @@ impl Dit {
             code_roots,
             code_roots_omitted,
             code_maps_unreadable,
+        })
+    }
+
+    /// What the index had to leave out.
+    pub(crate) fn broken_files(&self) -> Result<BrokenFiles, DitError> {
+        Ok(BrokenFiles {
+            paths: self
+                .unreadable_files()?
+                .into_iter()
+                .map(|f| f.path)
+                .collect(),
+            layout: self.layout(),
         })
     }
 
