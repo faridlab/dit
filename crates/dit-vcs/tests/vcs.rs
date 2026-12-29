@@ -1149,17 +1149,12 @@ fn a_held_branch_whose_changes_never_reached_main_is_kept() {
         "{report:?}"
     );
 
-    // Even when somebody then deletes the branch, this clone keeps them.
+    // Somebody who deletes the branch has dealt with it.
     upstream
         .delete_remote_branch_at("origin", &held.branch, &mine)
         .unwrap();
-    let report = hold(&local, None);
-    let kept = format!("refs/dit/undone/{}", &mine[..12]);
-    assert_eq!(local.resolve(&kept).unwrap(), mine);
-    assert!(
-        report.notices.iter().any(|n| n.contains(&kept)),
-        "{report:?}"
-    );
+    assert!(hold(&local, None).notices.is_empty());
+    assert_eq!(local.held_marks().unwrap(), []);
 }
 
 /// A squash or a cherry-pick makes new commits. The change arrived, so a
@@ -1266,6 +1261,33 @@ fn a_save_on_top_of_a_stopped_rebase_is_kept() {
     assert_eq!(hold(&local, None).notices, report.notices);
     local.git(&["update-ref", "-d", &kept]).unwrap();
     assert!(hold(&local, None).notices.is_empty());
+}
+
+/// git killed in the middle leaves its lock on the index, and then neither
+/// the undo nor any save works. A fresh one may belong to a running git.
+#[test]
+#[cfg(unix)]
+fn an_index_lock_a_killed_git_left_is_removed_where_nobody_works() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    dit_vcs::sync(&local, &mut SyncOptions::default()).unwrap();
+    assert!(local.rebase_in_progress());
+    let lock = local.root().join(".git/index.lock");
+    let file = std::fs::File::create(&lock).unwrap();
+    assert!(
+        dit_vcs::sync(&local, &mut hold_opts(None)).is_err(),
+        "just made"
+    );
+
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
+        .unwrap();
+    assert!(dit_vcs::sync(&local, &mut SyncOptions::default()).is_err());
+    assert!(lock.exists(), "a person's own clone is left alone");
+    // The copies a merge driver works on are left as well.
+    std::fs::write(local.root().join(".merge_file_1LvrC2"), "").unwrap();
+    assert!(hold(&local, None).held.is_some());
+    assert!(!lock.exists());
 }
 
 /// Some of this clone's own commits were replayed before the stop, one of

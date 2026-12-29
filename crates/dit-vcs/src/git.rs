@@ -1029,6 +1029,15 @@ impl Repo {
             || self.root.join(&git_dir).join("rebase-apply").exists()
     }
 
+    /// The lock git keeps on the index while it changes it, when it is older
+    /// than `age`: then the git that made it was killed.
+    pub fn index_lock_older_than(&self, age: std::time::Duration) -> Option<PathBuf> {
+        let git_dir = self.run(&["rev-parse", "--git-dir"]).ok()?;
+        let lock = self.root.join(git_dir).join("index.lock");
+        let made = std::fs::metadata(&lock).ok()?.modified().ok()?;
+        (made.elapsed().ok()? > age).then_some(lock)
+    }
+
     /// MERGE_HEAD while a merge is in progress.
     pub fn merge_head(&self) -> Option<String> {
         self.run(&["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])

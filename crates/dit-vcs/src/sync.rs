@@ -143,9 +143,14 @@ pub fn sync_guarded<G>(
     }
 
     let hold = opts.on_conflict == OnConflict::Hold;
-    if hold && repo.rebase_in_progress() {
+    if hold && (repo.rebase_in_progress() || repo.index_lock_older_than(ABANDONED).is_some()) {
         let _held = guard()?;
+        // Without this neither the undo nor any save could change the index.
+        if let Some(lock) = repo.index_lock_older_than(ABANDONED) {
+            std::fs::remove_file(lock)?;
+        }
         undo_rebase(repo, opts, false)?;
+        remove_merge_copies(repo)?;
     }
 
     let mut attempts = 0usize;
@@ -221,6 +226,11 @@ pub fn sync_guarded<G>(
     }
 }
 
+/// How old git's lock on the index has to be before a `Hold` sync, which
+/// itself keeps every writer out, takes it for one a killed git left. git
+/// needs seconds at most.
+const ABANDONED: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Undo a stopped rebase, if there is one. The caller holds the guard.
 ///
 /// Commits made on top of it — a save after somebody marked the files
@@ -294,6 +304,20 @@ fn known_collision(repo: &Repo, opts: &SyncOptions) -> Result<Option<Vec<PathBuf
     Ok(oldest
         .is_some_and(|c| last.branch == format!("{HELD_PREFIX}{}", short(&c)))
         .then(|| last.paths.clone()))
+}
+
+/// git copies what a merge driver reads into `.merge_file_XXXXXX` at the top
+/// of the tree. A killed git leaves them, and an untracked file stops every
+/// sync.
+fn remove_merge_copies(repo: &Repo) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(repo.root())?.flatten() {
+        let name = entry.file_name();
+        let copy = name.to_str().and_then(|n| n.strip_prefix(".merge_file_"));
+        if copy.is_some_and(|x| x.len() == 6 && x.bytes().all(|b| b.is_ascii_alphanumeric())) {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Put the unpushed commits on their held branch and report them as held. A
@@ -379,7 +403,7 @@ fn why_not_pushed(error: &VcsError) -> String {
 /// the remote refuse. A branch that stays is named at every sync until
 /// somebody merges or deletes it.
 fn release_held(repo: &Repo, opts: &SyncOptions, report: &mut SyncReport) {
-    for (id, pushed) in repo.held_marks().unwrap_or_default() {
+    for (id, _) in repo.held_marks().unwrap_or_default() {
         let branch = format!("{HELD_PREFIX}{id}");
         let done = match repo.remote_tip(&opts.remote, &branch) {
             Ok(Some(tip)) if is_on_the_remote(repo, opts, &tip) => {
@@ -393,9 +417,7 @@ fn release_held(repo: &Repo, opts: &SyncOptions, report: &mut SyncReport) {
                 ));
                 continue;
             }
-            // Deleted on the forge, by a person or when its pull request was
-            // closed. The commits are only here now.
-            Ok(None) if !is_on_the_remote(repo, opts, &pushed) => repo.set_aside(&pushed).map(drop),
+            // Deleted on the forge: somebody has dealt with it.
             Ok(None) => Ok(()),
             // Not reachable: look again next time.
             Err(_) => continue,
