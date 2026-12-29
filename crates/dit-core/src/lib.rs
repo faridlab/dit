@@ -462,8 +462,8 @@ impl Dit {
         if self.repo.rebase_in_progress() {
             return Err(DitError::Refuse(
                 "nothing was saved: this workspace stopped halfway through a sync, and that has \
-                 to be finished first. On a team server it clears by itself within a minute, so \
-                 try again; in your own clone, `git status` shows what to finish."
+                 to be finished first. On a team server it clears by itself within a few minutes, \
+                 so try again; in your own clone, `git status` shows what to finish."
                     .into(),
             ));
         }

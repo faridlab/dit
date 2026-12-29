@@ -9,6 +9,9 @@ in a rebase. The server undoes the rebase, keeps working on its own commits, pus
 `main` from their clone, and the server's next sync succeeds with the code that exists today.
 A developer's own `dit sync`, `dit sync --watch` and local `dit ui` behave as before.
 
+A review of the finished code found ways to lose or block work; what changed is marked "after review"
+below, and the reasons are in the decision record.
+
 Line numbers are those of commit `38e508c`; the sync state `cannot sync` and the fetch and push
 failure classes (`dit_vcs::RemoteFailure`) were added after it.
 
@@ -19,14 +22,17 @@ failure classes (`dit_vcs::RemoteFailure`) were added after it.
 ### One sync in `Hold` mode (`dit_vcs::sync_guarded`)
 
 1. If a rebase is in progress: take the guard (the write lock), look again, `git rebase --abort`,
-   release. If `HEAD` has commits that are not in `origin/main`, a save may be among them, so
-   `refs/dit/undone/<id>` keeps them first and `report.notices` says so. An error here is returned;
-   the next sync tries again.
+   release. If `HEAD` has changes that neither `main` nor `origin/main` has, a save may be among
+   them, so `refs/dit/undone/<id>` keeps them first. An error here is returned; the next sync tries
+   again. After review: an `index.lock` older than a minute and git's `.merge_file_…` copies are
+   removed, and every sync names what is under `refs/dit/undone/` in `report.notices` until the ref
+   is gone or its changes are in `origin/main`.
 2. Fetch. Count `behind` (`HEAD..origin/main`).
 3. If `behind > 0`, after the merge driver check:
    - Find the oldest unpushed commit (`git rev-list --reverse origin/main..HEAD`, first line). The
      held branch name is `dit-held/` + its first 12 characters.
-   - If `opts.last_held` names that same branch: do not rebase. Go to step 5 with
+   - If `opts.last_held` names that same branch and `origin/main` is where it was then (after
+     review): do not rebase. Go to step 5 with
      `last_held.paths`.
    - Otherwise take the guard and rebase. On `Conflicted(paths)`: `git rebase --abort` **before**
      the guard is dropped, then step 5. On an error that left the rebase stopped (for example a
@@ -45,12 +51,13 @@ failure classes (`dit_vcs::RemoteFailure`) were added after it.
    refs/heads/dit-held/<id>` for its tip:
    - no answer (offline): keep the local ref for the next sync;
    - no such branch: remove the local ref;
-   - the tip is an ancestor of `origin/main`, or is exactly the commit in `refs/dit/held/<id>`:
+   - every change on it is in `origin/main` (after review): the tip is an ancestor, or
+     `git cherry` finds each commit's patch there and no merge commit is missing:
      `git push --force-with-lease=refs/heads/dit-held/<id>:<tip> origin :refs/heads/dit-held/<id>`,
      then remove the local ref. If someone pushed in between, the forge refuses; the local ref
      stays and the next sync looks again;
-   - any other tip: someone else's commits. Keep the branch, remove the local ref, and say so once
-     in `report.notices`, which the loop writes to the log.
+   - any other tip: keep the branch and the local ref, and say so in `report.notices` at every sync
+     until a developer merges or deletes the branch (after review).
 
    Never an `Err` for the sync.
 
@@ -65,11 +72,14 @@ failure classes (`dit_vcs::RemoteFailure`) were added after it.
 | Held, the forge refuses or cannot take the branch | As above; the push is tried at every sync | `held`, with the reason | Works; the commits are only on the server |
 | Held, a developer pushed onto the held branch itself | The server's next push is refused (not a fast-forward) and is not forced | `held`, with the reason | Works |
 | Held, and the held branch was deleted on the forge before it was merged | Pushes it again | `held` | Works |
-| Level with the forge again, and the held branch has a commit that is not in `main` | The branch stays on the forge; the log names it | `synced` | Works |
+| Level with the forge again, and the held branch has a commit that is not in `main` | The branch stays on the forge and is named at every sync | `set aside` | Works |
+| Level with the forge, and `refs/dit/undone/` has changes that are not in `main` | They stay; the ref is named at every sync | `set aside` | Works |
+| The write lock is older than five minutes and not recognised as abandoned | Names the holder and the file | `cannot sync` | Refused as busy |
+| A registered clone outside the server's `--root` | `Stop` mode | as on a developer's machine | As there |
 | The rebase fails without a conflict | Undoes it, returns git's error | `failed` | Works |
 | Held, `main` on the forge now contains the held branch (a merge) | Rebase: a fast-forward, or a replay of only the later commits; push; delete the held branch | `synced` | Works |
-| Held, a developer resolved by rebase, squash or cherry-pick | The oldest unpushed commit did not change, so no new attempt; after a restart the attempt collides again | `held` | Works. Cure: merge the held branch into `main` |
-| Stopped in a rebase at start (crash, kill, or stuck before the upgrade) | Step 1, then as "diverged" | `held` or `synced` | Refused with 409 until the first sync has run (seconds) |
+| Held, a developer resolved by rebase, squash or cherry-pick | `main` moved, so one new attempt (after review). The same text: it succeeds, and the branch goes, or stays with a notice when its patches differ. Edited text: collides again | `synced`, `set aside` or `held` | Works. Cure: merge the held branch into `main` |
+| Stopped in a rebase at start (crash, kill, or stuck before the upgrade) | Step 1, then as "diverged" | `held` or `synced` | Refused with 409 until the first sync has run (seconds; about a minute when git was killed too) |
 | Stopped in a rebase and the abort fails | Returns the git error | `failed` | Refused with 409 |
 | A stray file in the clone | Unchanged: no rebase | `dirty tree` | Works |
 | Offline | Unchanged. `last_held` is kept in memory | `offline` | Works |
@@ -88,7 +98,7 @@ collision in a retry goes to step 5 like any other.
 | `ConflictInfo::detail` when held | `changed here and on the remote; this clone keeps its own version until the held branch is merged` |
 | Settings → Workspaces (`ATTENTION_WORDS`) | `held`: `changes made here wait for a developer to combine them with the forge` |
 | Settings → Workspaces, under a held workspace | The `detail` sentence as visible text (today it is only a tooltip) |
-| `Dit::transaction` while a rebase is in progress (`DitError::Refuse`, HTTP 409) | ``nothing was saved: this workspace stopped halfway through a sync, and that has to be finished first. On a team server it clears by itself within a minute, so try again; in your own clone, `git status` shows what to finish.`` |
+| `Dit::transaction` while a rebase is in progress (`DitError::Refuse`, HTTP 409) | ``nothing was saved: this workspace stopped halfway through a sync, and that has to be finished first. On a team server it clears by itself within a few minutes, so try again; in your own clone, `git status` shows what to finish.`` |
 
 `{n} change(s)` is written out as "1 change" or "3 changes"; `{reason}` is the plain sentence for
 the kind of failure (`RemoteFailure::explain`) or, when the branch moved on, that someone else added

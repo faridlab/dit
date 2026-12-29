@@ -6,12 +6,20 @@
 - The server puts its waiting changes on a branch of the forge, `dit-held/…`. **Settings →
   Workspaces** shows an admin "Needs attention" with the branch, the files and what to do: a
   developer merges that branch into `main` from their own clone. The server then catches up by
-  itself and removes the branch, unless somebody else's commits are on it.
+  itself and removes the branch once every change on it is in `main`. A branch with anything else
+  stays, and the page says so.
 - Until that merge, the workspace takes in nothing new from the forge.
 - A write while a sync is stopped halfway is refused with a sentence that says what to do,
   instead of git's own error. This is also so in your own clone.
 - `dit serve` prints sync warnings, so `journalctl -u dit` shows why a workspace does not sync.
+- A server that was killed in the middle of a write or a sync recovers by itself after the
+  restart. Before, the workspace stayed "busy" until somebody removed `write.lock` by hand. This
+  works for every DIT command, once the DIT that was killed is this version too.
+- Building DIT from source needs Rust 1.89.
 - `dit sync`, `dit sync --watch` and `dit ui` still leave a collision for you to finish.
+
+- Only clones under the server's `--root` are handled this way. Your own clone elsewhere on that
+  machine is left alone.
 
 **Before you upgrade a server** that shows `needs a human`: the new version undoes the
 unfinished merge at its first sync. Edits somebody had half finished by hand in those files on

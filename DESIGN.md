@@ -1300,7 +1300,7 @@ dit doctor                            # git version, merge driver, repo link, wa
 
 `dit doctor` is not an accessory. It checks the things that, when wrong, cause silent data loss: minimum git version, `merge.dit-md.driver` configured with an absolute path that actually exists, `fs.inotify.max_user_watches`, D/F conflicts in branch names, and FTS5 integrity. It also asks GitHub whether this binary is the latest release — a warning when behind, a note when the check cannot run (doctor must stay useful offline).
 
-`dit upgrade` (alias `update`) downloads the latest release — or an exact one, `dit upgrade 0.1.9` — verifies the tarball against the release's `.sha256` asset, and renames the staged binary over the running executable. A release without a checksum asset is refused outright: the first verifiable release is the first one built after checksums landed in CI, and `scripts/install.sh` stays as the unverified bootstrap path. New `dit-cli` deps, recorded here per the no-silent-dependency rule (§9): `ureq` (pinned `=3.2.1`, the newest release honoring the workspace's rust-version 1.82; rustls, no native TLS), `tar` (`=0.4.46`), `flate2` (`=1.1.9`), `sha2` (`=0.10.9`) — one HTTP client and the archive/digest machinery a verified self-update needs, visible only to the delivery layer. The update URL is a constant of the project's own repo; no workspace file is ever consulted (that would be invariant 7's RCE-via-pull-request).
+`dit upgrade` (alias `update`) downloads the latest release — or an exact one, `dit upgrade 0.1.9` — verifies the tarball against the release's `.sha256` asset, and renames the staged binary over the running executable. A release without a checksum asset is refused outright: the first verifiable release is the first one built after checksums landed in CI, and `scripts/install.sh` stays as the unverified bootstrap path. New `dit-cli` deps, recorded here per the no-silent-dependency rule (§9): `ureq` (pinned `=3.2.1`, the newest release honoring rust-version 1.82, the workspace's when it was chosen; rustls, no native TLS), `tar` (`=0.4.46`), `flate2` (`=1.1.9`), `sha2` (`=0.10.9`) — one HTTP client and the archive/digest machinery a verified self-update needs, visible only to the delivery layer. The update URL is a constant of the project's own repo; no workspace file is ever consulted (that would be invariant 7's RCE-via-pull-request).
 
 ---
 
@@ -1564,8 +1564,9 @@ This is the section that usually gets skipped in a design doc and becomes the re
 | 14 | The editor's license changes tier (core features become paid) | Low | **TipTap decided** (§12.4), MIT core, and its Pro features are irrelevant because git already provides them. The bridge lives on the Rust side, so swapping the editor library does not touch the data format. |
 | 15 | Mode A doubles the contributor setup steps (two clones, two links) | Medium | `dit init --track` is idempotent; `dit doctor` detects a missing link and walks you through fixing it; a `README.md` at the root of the DIT repo explains the structure. |
 | 16 | The code map (ADR 0025) takes a C-backed, pre-1.0 parser: `tree-sitter` `=0.25.10`, `tree-sitter-language` `=0.1.5`, `tree-sitter-typescript` `=0.23.2`, `tree-sitter-rust` `=0.24.2`, `tree-sitter-kotlin-ng` `=1.1.0`, `tree-sitter-python` `=0.25.0`, `tree-sitter-dart` `=0.1.0` (all MIT) | Medium | Pinned exactly — 0.25.10 is the newest tree-sitter honoring the workspace's rust-version (0.26+ needs 1.90), and `tree-sitter-language` is pinned below the grammars' own range for the same reason. Confined to the `dit-code` adapter, so the wasm-clean core never links it (I4). A grammar that stops building costs that language its symbols and edges, not the index: files stay indexed. |
-| 17 | The menu bar app (ADR 0029) takes two pre-1.0 GUI crates: `tray-icon` `=0.24.2` (MIT OR Apache-2.0) and `tao` `=0.36.0` (Apache-2.0) | Low | Pinned exactly — the newest releases honoring the workspace's rust-version 1.82 (`tray-icon` 0.25+ needs 1.90, `tao` 0.37 needs 1.85). macOS-only dependencies of `dit-tray`, a delivery crate nothing depends on: a release that breaks costs the menu bar icon, never the CLI, the server or a workspace. |
-| 18 | A team server (ADR 0037) stores password hashes with a pre-1.0 crate: `argon2` `=0.5.3` (MIT OR Apache-2.0, RustCrypto), with its `password-hash` 0.5, `blake2` and `base64ct` | Low | Pinned exactly — the newest honoring rust-version 1.82 (0.6 needs 1.85). Default features off, so salts come from the `getrandom` already in the tree and no second RNG stack enters. Argon2id with the crate's default parameters, stored as a PHC string that names its own algorithm and parameters, so a later change can still verify the hashes already stored. Only `dit-core::team` sees it. |
+| 17 | The menu bar app (ADR 0029) takes two pre-1.0 GUI crates: `tray-icon` `=0.24.2` (MIT OR Apache-2.0) and `tao` `=0.36.0` (Apache-2.0) | Low | Pinned exactly — the newest releases honoring rust-version 1.82, the workspace's when they were chosen (`tray-icon` 0.25+ needs 1.90, `tao` 0.37 needs 1.85). macOS-only dependencies of `dit-tray`, a delivery crate nothing depends on: a release that breaks costs the menu bar icon, never the CLI, the server or a workspace. |
+| 18 | A team server (ADR 0037) stores password hashes with a pre-1.0 crate: `argon2` `=0.5.3` (MIT OR Apache-2.0, RustCrypto), with its `password-hash` 0.5, `blake2` and `base64ct` | Low | Pinned exactly — the newest honoring rust-version 1.82, the workspace's when it was chosen (0.6 needs 1.85). Default features off, so salts come from the `getrandom` already in the tree and no second RNG stack enters. Argon2id with the crate's default parameters, stored as a PHC string that names its own algorithm and parameters, so a later change can still verify the hashes already stored. Only `dit-core::team` sees it. |
+| 19 | The minimum Rust version is 1.89, raised from 1.82 for `File::try_lock` in the standard library | Low | The alternative was a dependency for one system call. Whoever builds DIT from source with an older toolchain needs `rustup update`; released binaries are not affected. |
 
 Risk #0 is the only one that can destroy user data. Risk #7 and #9 are the ones most likely to kill this project, and neither is a technical problem.
 
@@ -2425,6 +2426,8 @@ Readers : SQLite in WAL mode → may run in parallel, never block each other
 Writer  : ONE per workspace, guarded by a file lock at .dit-cache/write.lock
 ```
 
+The file names the holder; an operating system lock on `write.lock.os` beside it ends with the process, so a lock whose holder was killed is recognised and taken over (ADR 0040). A file without the mark that its holder uses that lock is an older DIT's and is never taken over.
+
 `Dit::transaction()` takes `&mut self`, so the compiler already prevents two transactions inside a single process. Across processes (the CLI running alongside `dit-server`) a lock file guards it, and the loser gets `DitError::Busy` with information about who holds it — rather than waiting indefinitely.
 
 In team mode, the server serializes all writes through a single actor. That sounds like a limitation, but it actually **eliminates an entire class of intra-team conflicts** (§6.5).
@@ -2448,7 +2451,7 @@ pub struct SyncReport {
     pub auto_resolved: Vec<FieldResolution>,
     pub needs_human: Vec<ConflictInfo>,   // ← state, not a failure
     pub held: Option<HeldCommits>,        // set aside on a branch of the remote (ADR 0040)
-    pub notices: Vec<String>,             // what a holding sync did, for the log
+    pub notices: Vec<String>,             // what earlier holding syncs left for a person to deal with
 }
 ```
 

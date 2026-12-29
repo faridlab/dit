@@ -53,8 +53,12 @@ with the ordinary rebase.**
    `git rebase --abort` before the write lock is released. The clone is back on `main` at the commit
    it had, with a clean tree, so the next save commits as usual. A stopped rebase found at the start
    of a sync (a crash or a kill midway, or a server that was already stuck before it was upgraded)
-   is undone the same way; if commits were made on top of the stopped rebase, they are kept under a
-   local ref `refs/dit/undone/…` first and the log names it. A rebase that fails for another reason
+   is undone the same way, before the loop looks whether another process already syncs. If commits
+   were made on top of the stopped rebase, they are kept under a local ref `refs/dit/undone/…` first.
+   **What is kept there is reported at every sync** (state `set aside`, "Needs attention") until the
+   ref is removed or its changes are in the forge's `main`. A git that was killed also leaves
+   `.git/index.lock` and `.merge_file_…` copies; the loop removes them once the lock is a minute old,
+   because with them neither the undo nor any save works. A rebase that fails for another reason
    than a conflict is undone too, but it is not held: it is reported as the failure it is.
 2. **Publish what is held.** The server's unpushed commits are pushed to
    `dit-held/<first 12 characters of the oldest unpushed commit's id>` on the forge, with a plain
@@ -70,29 +74,53 @@ with the ordinary rebase.**
    forge), the state is still `held`, the commits stay safe in the clone, and the push is tried again
    at every sync.
 4. **Recover with the ordinary rebase.** While held, the loop still fetches at every tick but does
-   not rebase again until the oldest unpushed commit changes, which is what happens when `main` on
-   the forge takes in the held branch (or part of it). Then the existing code path runs: commits
+   not rebase again until the oldest unpushed commit changes or the forge's `main` moves. Then the existing code path runs: commits
    already in `main` are not replayed, later ones are replayed on top, and the result is pushed.
    Nothing is special-cased, so nothing can be lost or applied twice by DIT.
-   A restart also allows one new attempt.
+   While others push to `main` this costs one short rebase per push; in exchange a squash merge, or
+   a change that takes the collision away, frees the server without a restart.
    After a sync that leaves nothing unpushed, the server deletes a `dit-held/…` branch it made, but
-   **only when no one else's commits go with it**: the branch's tip on the forge must be in the
-   forge's `main`, or be exactly the commit the local ref records. The deletion names that tip
-   (`--force-with-lease=<ref>:<tip>`), so the forge refuses it if someone pushes in between. A
-   branch that holds other commits stays, the log says so, and from then on it is the developer's.
-5. **The developer merges; they do not rebase, squash or cherry-pick.** The server recognises its
-   commits by their ids. A merge keeps them; the other three make new commits, and the server's
-   rebase then collides again (Verification, 4). The cure is always the same and can be repeated:
-   merge the held branch into `main`.
+   **only when every change on it is provably in the forge's `main`**: the branch's tip is in
+   `main`'s history, or each of its commits has a commit with the same patch there
+   (`git cherry`; a merge commit has no patch to compare and counts as missing). Who pushed the tip
+   proves nothing: an operator may have reset the clone while it was held, and then the branch is
+   the only place left with the changes. The deletion names that tip
+   (`--force-with-lease=<ref>:<tip>`), so the forge refuses it if someone pushes in between. Any
+   other branch stays and is named at every sync (`set aside`) until a developer merges it or
+   deletes it. A replay settled by the merge driver, or a squash of a merge with edits, has another
+   patch, so its branch stays although nothing is missing: a leftover branch with a notice is better
+   than a lost change.
+5. **The developer merges.** A merge keeps the commits' ids, so the server's next sync has nothing
+   left to replay. A squash, rebase or cherry-pick makes new commits; the server then replays its
+   own onto them, which succeeds when the text is the same and collides again when it was edited
+   (Verification, 4). The cure can always be repeated: merge the held branch into `main`.
 6. **A developer's own `dit sync`, `dit sync --watch` and local `dit ui` do not change.** They still
    leave the rebase stopped. The person who must resolve it is at that clone, and the stopped rebase
    is where they do it; undoing it would hide the files from the only person who can fix them, and
    pushing a branch for "someone else" has no one to go to. Holding is switched on by the caller
-   (`SyncOptions::on_conflict`), and only `dit serve` switches it on.
+   (`SyncOptions::on_conflict`), and only `dit serve` switches it on, **only for clones under its
+   own `--root`**. The list of workspaces may also name a person's clone elsewhere on the machine; a
+   rebase stopped there, also one of their own `git rebase -i`, is not the server's to undo.
 7. **A write never fails with git's text because of a stopped rebase.** `Dit::transaction` refuses
    to begin while a rebase is in progress, in every mode, with `DitError::Refuse`: HTTP 409 and a
-   sentence that says nothing was saved and what to do. On a team server this can only be seen for
-   the seconds between a start after a crash and the first sync, or when the undo itself fails.
+   sentence that says nothing was saved and what to do. The check is part of taking the write lock,
+   so every write that commits has it, not only a transaction. On a team server this can only be seen
+   between a start after a crash and the first sync that works (seconds, or about a minute when git
+   was killed too), or when the undo itself fails.
+8. **A write lock ends with its process.** `write.lock` is a file, and a killed server left it
+   behind: after the restart every save and every rebase found the workspace "busy" for ever. The
+   holder now also has the operating system's lock on `write.lock.os` (`File::try_lock`, Rust 1.89,
+   no new dependency) and writes a mark into `write.lock` that says so. Whoever gets the operating
+   system's lock and finds a marked `write.lock` knows that its holder is dead, and takes over.
+   - The operating system's lock is on a second file that is never removed. On `write.lock` itself,
+     which is removed at every release, two processes could each hold "the" lock on different files.
+     On Windows a locked file also could not be read for the holder's name.
+   - Without the mark the holder is an older DIT, which may be alive: nothing is taken over.
+   - A process id proves nothing: ids are reused, and a container starts at 1 again.
+   - A `write.lock` that is empty for more than ten seconds was cut off by a power failure; a holder
+     writes its name at once. It is taken over too.
+   - What still cannot be recognised (an older DIT's file, a file system without such locks, a
+     holder that hangs) is reported as "Needs attention" when a lock is older than five minutes.
 
 What people see on a team server: a **viewer** and a **member** see no change, and saving works. They
 do not get what developers and AI sessions push until the branch is merged. An **admin** sees
@@ -132,6 +160,11 @@ and says who does what. None of it uses the words commit, rebase or conflict (Ri
 - A server that was stuck before the upgrade frees itself at the first sync. Edits an operator had
   half made in the stopped files are discarded by the abort (Verification, 2). The release notes
   must say: finish or copy them before upgrading.
+- The operating system's lock is per machine. A clone on a shared folder that two machines, or a Mac
+  and a container on it, write to at the same time could see a live lock as abandoned. DIT never
+  supported that (SQLite in the same folder does not either).
+- Only the DIT process holds the lock. If it alone is killed, a git it started may run on for a
+  moment; git's own lock on the index still keeps the two apart. A service manager kills both.
 - If the process dies between pushing a held branch and recording it, and the workspace recovers
   before the next push, the server does not know the branch is its own and leaves it on the forge.
 - The forge gets branches named `dit-held/…`. A branch rule that blocks them, or CI that runs on
@@ -226,6 +259,19 @@ b3b4f60be566e44ff977426f1fd8f3061e994af2	refs/heads/dit-held/x
 $ git push --force-with-lease=refs/heads/dit-held/x:b3b4f60… origin :refs/heads/dit-held/x
  - [deleted]         dit-held/x
 ```
+
+**7. After the review: reset while held, a kill in a rebase, a rebase elsewhere.** With the built
+`dit serve` on macOS, in temporary directories:
+
+- While held, `git reset --hard origin/main` on the server: the state became `set aside`, the forge
+  kept `dit-held/16e12d952909` with both changes; after a developer merged it, `synced`, branch gone.
+- `kill -9` of the server and its git inside the merge driver left `write.lock`, `index.lock` and
+  the stopped rebase. A save was refused with a sentence; 61 s after the restart (sync every 2 s) the
+  workspace was `synced` and saving worked.
+- A paused `git rebase -i` with an uncommitted edit in a registered clone outside `--root` was
+  untouched.
+- With `head-name` missing from `.git/rebase-merge`, `git rebase --abort` fails and the state is
+  `failed`. The steps in the runbook brought the workspace back.
 
 Not run when this was decided: the new code. Its tests are listed in
 `docs/plans/team-server-held-changes.md`; the container run of `docs/team-server-verification.md`
