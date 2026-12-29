@@ -222,6 +222,61 @@ pub struct ClaimReport {
     pub note: String,
 }
 
+/// Why a claim is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ClaimRefusal {
+    /// The issue is finished.
+    Terminal { status: String },
+    /// A blocker is not through the configured gate, or never will be.
+    Blocked {
+        unsatisfied: Vec<IssueId>,
+        broken: Vec<IssueId>,
+    },
+    /// Another actor's claim is still live.
+    HeldLive { by: String, ttl: u32 },
+    /// Another actor's claim expired, and `--renew` is not how to take it.
+    StaleRenew { by: String },
+}
+
+impl ClaimRefusal {
+    /// The refusal as a person reads it, with the way out named.
+    fn message(&self) -> String {
+        match self {
+            ClaimRefusal::Terminal { status } => {
+                format!("`{status}` is a terminal status — a finished issue cannot be claimed")
+            }
+            ClaimRefusal::Blocked {
+                unsatisfied,
+                broken,
+            } => {
+                let why: Vec<String> = [
+                    ("blockers not through the gate", unsatisfied),
+                    ("broken dependencies (cancelled or gone)", broken),
+                ]
+                .into_iter()
+                .filter(|(_, ids)| !ids.is_empty())
+                .map(|(what, ids)| {
+                    let refs: Vec<String> = ids.iter().map(|b| b.short_ref().to_string()).collect();
+                    format!("{what}: {}", refs.join(", "))
+                })
+                .collect();
+                format!(
+                    "blocked — {}. Clear the blockers, or pass --force to claim anyway",
+                    why.join("; ")
+                )
+            }
+            ClaimRefusal::HeldLive { by, ttl } => format!(
+                "claimed live by `{by}` (within the last {ttl} min) — pass --takeover to take it \
+                 over"
+            ),
+            ClaimRefusal::StaleRenew { by } => format!(
+                "`{by}`'s claim is stale — claim it plainly (no --renew), or --takeover if you \
+                 want the intent recorded as a takeover"
+            ),
+        }
+    }
+}
+
 /// One lane for `init_workflow` to register: id (charset-checked like a
 /// status id), display label, and the advisory owner aliases.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -443,10 +498,11 @@ impl Dit {
             .ok_or_else(|| DitError::NotFound(id.as_str().to_owned()))?;
         let issue = &target.issue;
         let ttl = self.workflow.coordination.claim_ttl_minutes;
+        let now = OffsetDateTime::now_utc();
         let liveness = claim_liveness(
             issue.claimed_by.as_deref(),
             issue.claimed_at.as_deref(),
-            OffsetDateTime::now_utc(),
+            now,
             ttl,
         );
         let holder = issue.claimed_by.clone();
@@ -476,93 +532,29 @@ impl Dit {
             });
         }
 
-        // The readiness guard: no claiming work that cannot be picked up.
-        // `--renew` refreshes an existing claim and skips it (the issue may
-        // legitimately have moved on since).
-        if !opts.renew {
-            if self.workflow.is_terminal(&issue.status) {
-                return Err(DitError::Refuse(format!(
-                    "`{}` is a terminal status — a finished issue cannot be claimed",
-                    issue.status
-                )));
-            }
-            let blockers = self.blocker_statuses(issue)?;
-            if let Readiness::Blocked {
-                unsatisfied,
-                broken,
-            } = dit_model::readiness(&issue.status, &blockers, &self.workflow, None)
-            {
-                if !opts.force {
-                    let unsatisfied_list: Vec<String> = unsatisfied
-                        .iter()
-                        .map(|b| b.short_ref().as_str().to_owned())
-                        .collect();
-                    let broken_list: Vec<String> = broken
-                        .iter()
-                        .map(|b| b.short_ref().as_str().to_owned())
-                        .collect();
-                    let mut why = String::new();
-                    if !unsatisfied_list.is_empty() {
-                        why.push_str(&format!(
-                            "blockers not through the gate: {}",
-                            unsatisfied_list.join(", ")
-                        ));
-                    }
-                    if !broken_list.is_empty() {
-                        if !why.is_empty() {
-                            why.push_str("; ");
-                        }
-                        why.push_str(&format!(
-                            "broken dependencies (cancelled or gone): {}",
-                            broken_list.join(", ")
-                        ));
-                    }
-                    return Err(DitError::Refuse(format!(
-                        "blocked — {why}. Clear the blockers, or pass --force to claim anyway"
-                    )));
-                }
-            }
+        let blockers = self.blocker_statuses(issue)?;
+        if let Some(refusal) = self.claim_refusal(issue, &blockers, actor, opts, now) {
+            return Err(DitError::Refuse(refusal.message()));
+        }
+        if holder.as_deref() == Some(actor)
+            && liveness == ClaimLiveness::Live
+            && !opts.renew
+            && !opts.force
+        {
+            return Ok(ClaimReport {
+                wrote: false,
+                note: format!(
+                    "already claimed by you (live, TTL {ttl} min) — --renew refreshes it"
+                ),
+            });
         }
 
-        // The exclusivity guard.
-        match (&holder, liveness) {
-            (Some(other), ClaimLiveness::Live) if other != actor => {
-                if !opts.takeover && !opts.force {
-                    return Err(DitError::Refuse(format!(
-                        "claimed live by `{other}` (within the last {ttl} min) — pass \
-                         --takeover to take it over"
-                    )));
-                }
-            }
-            (Some(other), ClaimLiveness::Stale) if other != actor => {
-                // A stale claim is takable by plain `claim`; reaching for
-                // `--renew` on someone else's claim reads like a mistake, so
-                // name the right move.
-                if opts.renew && !opts.takeover && !opts.force {
-                    return Err(DitError::Refuse(format!(
-                        "`{other}`'s claim is stale — claim it plainly (no --renew), or \
-                         --takeover if you want the intent recorded as a takeover"
-                    )));
-                }
-            }
-            (Some(own), ClaimLiveness::Live) if own == actor && !opts.renew && !opts.force => {
-                return Ok(ClaimReport {
-                    wrote: false,
-                    note: format!(
-                        "already claimed by you (live, TTL {ttl} min) — --renew refreshes it"
-                    ),
-                });
-            }
-            _ => {}
-        }
-
-        let now = dit_model::format_rfc3339(OffsetDateTime::now_utc());
         let mut tx = self.transaction(actor)?;
         tx.set_fields(
             id,
             FieldPatch {
                 claimed_by: Some(actor.to_owned()),
-                claimed_at: Some(now),
+                claimed_at: Some(dit_model::format_rfc3339(now)),
                 ..FieldPatch::default()
             },
         )?;
@@ -571,6 +563,64 @@ impl Dit {
             wrote: true,
             note: format!("claimed as {actor}"),
         })
+    }
+
+    /// Why claiming `issue` would be refused, or `None` when it would not —
+    /// the one guard behind [`Dit::claim`] and every answer to "can I pick
+    /// this up", so the two cannot disagree. `blockers` pairs each
+    /// `blocked_by` entry with its status, `None` when it is not in the index.
+    /// Releasing a claim has its own rule.
+    fn claim_refusal(
+        &self,
+        issue: &Issue,
+        blockers: &[(IssueId, Option<String>)],
+        actor: &str,
+        opts: ClaimOptions,
+        now: OffsetDateTime,
+    ) -> Option<ClaimRefusal> {
+        // No claiming work that cannot be picked up. `--renew` refreshes an
+        // existing claim and skips this (the issue may legitimately have
+        // moved on since).
+        if !opts.renew {
+            if self.workflow.is_terminal(&issue.status) {
+                return Some(ClaimRefusal::Terminal {
+                    status: issue.status.clone(),
+                });
+            }
+            let judged = dit_model::readiness(&issue.status, blockers, &self.workflow, None);
+            if let Readiness::Blocked {
+                unsatisfied,
+                broken,
+            } = judged
+            {
+                if !opts.force {
+                    return Some(ClaimRefusal::Blocked {
+                        unsatisfied,
+                        broken,
+                    });
+                }
+            }
+        }
+
+        // Exclusivity: only another actor's claim stands in the way.
+        let holder = issue.claimed_by.as_deref().filter(|by| *by != actor)?;
+        if opts.takeover || opts.force {
+            return None;
+        }
+        let ttl = self.workflow.coordination.claim_ttl_minutes;
+        match claim_liveness(Some(holder), issue.claimed_at.as_deref(), now, ttl) {
+            ClaimLiveness::Live => Some(ClaimRefusal::HeldLive {
+                by: holder.to_owned(),
+                ttl,
+            }),
+            // A stale claim is takable by plain `claim`; reaching for
+            // `--renew` on someone else's claim reads like a mistake, so
+            // name the right move.
+            ClaimLiveness::Stale if opts.renew => Some(ClaimRefusal::StaleRenew {
+                by: holder.to_owned(),
+            }),
+            ClaimLiveness::Stale | ClaimLiveness::None => None,
+        }
     }
 
     /// Scaffold the coordination plane in this workspace (ADR 0015): the
