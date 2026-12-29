@@ -6,11 +6,13 @@
 //! problems and never fails the issue holding it.
 
 use dit_model::{
-    AiContext, AiContextDraft, AiContextProblem, AiContextRead, AiField, AiProblemKind,
-    AI_CONTEXT_KEY,
+    parse_rfc3339, AiContext, AiContextDraft, AiContextProblem, AiContextRead, AiField,
+    AiProblemKind, TimeError, AI_CONTEXT_KEY, AI_CONTEXT_VERSION,
 };
 
-use crate::frontmatter::{split_trailing_comment, unquote, Document, Value};
+use crate::frontmatter::{
+    serialize_scalar, split_trailing_comment, unquote, Document, FrontmatterError, Value,
+};
 
 /// The keys of version 1, in the order they are written.
 const KEYS: [AiField; 6] = [
@@ -23,6 +25,10 @@ const KEYS: [AiField; 6] = [
 ];
 /// The most characters of a version nobody here can read.
 const VERSION_CHARS: usize = 20;
+/// The most characters of an input a message repeats.
+const SHOWN_CHARS: usize = 60;
+/// The most text read as one AI context; its values are 4000 bytes at most.
+const MAX_TEXT_BYTES: usize = 65_536;
 
 /// The `ai_context` entry of an issue as its file holds it, lines joined with
 /// `\n`, for [`read_ai_context_entry`]; `None` when it has none. A key written
@@ -61,8 +67,8 @@ pub fn read_ai_context(doc: &Document) -> AiContextRead {
         Some(Value::Map(lines)) => lines,
     };
     match Block::parse(&lines) {
-        Some(block) => block.read(),
-        None => invalid(AiField::Block, AiProblemKind::Unparseable),
+        Ok(block) => block.read(),
+        Err(_) => invalid(AiField::Block, AiProblemKind::Unparseable),
     }
 }
 
@@ -72,43 +78,117 @@ fn invalid(field: AiField, kind: AiProblemKind) -> AiContextRead {
     }
 }
 
-/// The block as a document of its own.
+/// The block as a document of its own, and the indentation taken off it.
 struct Block {
+    indent: String,
     inner: Document,
 }
 
 impl Block {
-    /// `None` when the lines are not one list of `key: value` entries.
-    fn parse(lines: &[String]) -> Option<Block> {
-        let first = lines.iter().find(|l| !l.trim().is_empty())?;
+    /// Refused when the lines are not one list of `key: value` entries,
+    /// naming the line, counted from 1.
+    fn parse<L: AsRef<str>>(lines: &[L]) -> Result<Block, FrontmatterError> {
+        let bad = |line: usize| FrontmatterError::BadEntry {
+            line: line + 1,
+            text: lines[line].as_ref().to_owned(),
+        };
+        let first = lines
+            .iter()
+            .map(AsRef::as_ref)
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or_default();
         let indent = " ".repeat(first.len() - first.trim_start_matches(' ').len());
         let mut text = String::from("---\n");
-        for line in lines {
+        for (i, line) in lines.iter().map(AsRef::as_ref).enumerate() {
             match line.strip_prefix(&indent) {
+                // Would end the block here, and what follows be lost.
+                Some(rest) if matches!(rest.trim_end(), "---" | "...") => return Err(bad(i)),
                 Some(rest) => text.push_str(rest),
                 None if line.trim().is_empty() => {}
-                None => return None,
+                None => return Err(bad(i)),
             }
             text.push('\n');
         }
         text.push_str("---\n");
-        let inner = Document::parse(&text).ok()?;
-        // A `---` line of its own would end the block early.
-        inner.body().is_empty().then_some(Block { inner })
+        let inner = Document::parse(&text)?;
+        Ok(Block { indent, inner })
+    }
+
+    /// Write the known keys whose value differs, in the order of the schema.
+    fn set(&mut self, context: &AiContext) -> Result<(), FrontmatterError> {
+        for field in KEYS {
+            if self.inner.entries_of(field.as_str()).len() > 1 {
+                self.inner.remove(field.as_str());
+            }
+        }
+        let draft = context.to_draft();
+        // Written bare: `serialize_scalar` would quote the number.
+        let version = AI_CONTEXT_VERSION.to_string();
+        let summary = serialize_scalar(&draft.summary);
+        for (field, value, written) in [
+            (AiField::Version, &version, &version),
+            (AiField::Summary, &draft.summary, &summary),
+        ] {
+            let key = field.as_str();
+            if self.inner.get_str(key).flatten().as_ref() != Some(value) {
+                self.inner.set_raw(key, written);
+            }
+        }
+        for (field, list) in [
+            (AiField::Acceptance, &draft.acceptance),
+            (AiField::OutOfScope, &draft.out_of_scope),
+            (AiField::Docs, &draft.docs),
+            (AiField::Code, &draft.code),
+        ] {
+            let key = field.as_str();
+            if items(&self.inner, field).as_ref() == Ok(list) {
+                continue;
+            }
+            if list.is_empty() {
+                self.inner.remove(key);
+                continue;
+            }
+            let lines: Vec<String> = list
+                .iter()
+                .map(|item| format!("  - {}", serialize_scalar(item)))
+                .collect();
+            self.inner.set_block(key, &lines)?;
+        }
+        Ok(())
+    }
+
+    /// The lines below the `ai_context:` key.
+    fn lines(&self) -> Vec<String> {
+        self.text()
+            .lines()
+            .map(|line| format!("{}{line}", self.indent))
+            .collect()
+    }
+
+    /// The keys at column 0, without the delimiters of a document.
+    fn text(&self) -> String {
+        let text = self.inner.serialize();
+        let text = text.strip_prefix("---\n").unwrap_or(&text);
+        text.strip_suffix("---\n").unwrap_or(text).to_owned()
+    }
+
+    /// The block a file without one starts from.
+    fn new(indent: &str) -> Result<Block, FrontmatterError> {
+        let mut block = Block::parse(&["version: 1"])?;
+        indent.clone_into(&mut block.indent);
+        Ok(block)
     }
 
     fn read(&self) -> AiContextRead {
-        match self.inner.get(AiField::Version.as_str()) {
-            None | Some(Value::Scalar(None)) => {
-                return invalid(AiField::Version, AiProblemKind::Missing)
-            }
-            Some(Value::Scalar(Some(version))) if version == "1" => {}
-            Some(Value::Scalar(Some(version))) => {
+        match written_version(&self.inner) {
+            Ok(Some(version)) if version == AI_CONTEXT_VERSION.to_string() => {}
+            Ok(Some(version)) => {
                 return AiContextRead::Unsupported {
-                    version: version.chars().take(VERSION_CHARS).collect(),
+                    version: plain(&version, VERSION_CHARS),
                 }
             }
-            Some(_) => return invalid(AiField::Version, AiProblemKind::NotSingleLine),
+            Ok(None) => return invalid(AiField::Version, AiProblemKind::Missing),
+            Err(kind) => return invalid(AiField::Version, kind),
         }
         let (draft, mut problems) = draft_in(&self.inner);
         match AiContext::new(draft) {
@@ -134,6 +214,15 @@ impl Block {
         }
         problems.sort_by_key(|p| (p.field, p.item));
         AiContextRead::Invalid { problems }
+    }
+}
+
+/// The version a block names; `None` when it names none.
+fn written_version(inner: &Document) -> Result<Option<String>, AiProblemKind> {
+    match inner.get(AiField::Version.as_str()) {
+        None | Some(Value::Scalar(None)) => Ok(None),
+        Some(Value::Scalar(Some(version))) => Ok(Some(version).filter(|v| !v.is_empty())),
+        Some(_) => Err(AiProblemKind::NotSingleLine),
     }
 }
 
@@ -227,4 +316,161 @@ fn items(inner: &Document, field: AiField) -> Result<Vec<String>, AiContextProbl
         }
     }
     Ok(items)
+}
+
+/// Why an AI context was not written; nothing changed.
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum AiContextWriteError {
+    #[error("this AI context was written for version {0} — upgrade DIT to change it")]
+    Unsupported(String),
+    #[error(
+        "the stored AI context cannot be read — remove it first (`dit issue context clear`), \
+         or fix the file"
+    )]
+    Unreadable,
+    #[error(transparent)]
+    Frontmatter(#[from] FrontmatterError),
+    #[error(transparent)]
+    Time(#[from] TimeError),
+}
+
+/// Write the block: the six keys DIT knows, each only when its value differs,
+/// so everything else in the block stays as typed. `Ok(false)` when the file
+/// already says exactly this.
+pub fn set_ai_context(
+    doc: &mut Document,
+    context: &AiContext,
+    updated_rfc3339: &str,
+) -> Result<bool, AiContextWriteError> {
+    parse_rfc3339(updated_rfc3339)?;
+    let mut block = match (read_ai_context(doc), doc.get(AI_CONTEXT_KEY)) {
+        (AiContextRead::Absent, _) => Block::new("  ")?,
+        (AiContextRead::Unsupported { version }, _) => {
+            return Err(AiContextWriteError::Unsupported(version))
+        }
+        // Written twice, or not a mapping: what to keep is not ours to say.
+        (_, Some(Value::Map(lines))) if doc.entries_of(AI_CONTEXT_KEY).len() == 1 => {
+            Block::parse(&lines).map_err(|_| AiContextWriteError::Unreadable)?
+        }
+        _ => return Err(AiContextWriteError::Unreadable),
+    };
+    let before = block.text();
+    block.set(context)?;
+    if block.text() == before {
+        return Ok(false);
+    }
+    doc.set_block(AI_CONTEXT_KEY, &block.lines())?;
+    doc.set_raw("updated", &serialize_scalar(updated_rfc3339));
+    Ok(true)
+}
+
+/// Remove the block. `Ok(false)` when there is none.
+pub fn clear_ai_context(
+    doc: &mut Document,
+    updated_rfc3339: &str,
+) -> Result<bool, AiContextWriteError> {
+    parse_rfc3339(updated_rfc3339)?;
+    match read_ai_context(doc) {
+        // An empty key reads as none; it is left as typed.
+        AiContextRead::Absent => return Ok(false),
+        AiContextRead::Unsupported { version } => {
+            return Err(AiContextWriteError::Unsupported(version))
+        }
+        AiContextRead::Present { .. } | AiContextRead::Invalid { .. } => {}
+    }
+    doc.remove(AI_CONTEXT_KEY);
+    doc.set_raw("updated", &serialize_scalar(updated_rfc3339));
+    Ok(true)
+}
+
+/// Why a text is not an AI context.
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum AiContextTextError {
+    #[error("the text is too large for an AI context")]
+    TooLarge,
+    #[error("{0}")]
+    Syntax(String),
+    #[error("unknown key `{0}` — the keys are summary, acceptance, out_of_scope, docs, code")]
+    UnknownKey(String),
+    #[error("version `{0}` is not one this DIT writes — leave the line out, or write 1")]
+    Version(String),
+    #[error("{}", joined(.0))]
+    Problems(Vec<AiContextProblem>),
+}
+
+fn joined(problems: &[AiContextProblem]) -> String {
+    let all: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    all.join("; ")
+}
+
+/// The six keys as text, in the form DIT writes them: what
+/// [`parse_ai_context_text`] reads.
+pub fn ai_context_text(context: &AiContext) -> Result<String, FrontmatterError> {
+    let mut block = Block::new("")?;
+    block.set(context)?;
+    Ok(block.text())
+}
+
+/// Read what a person or a program wrote as an AI context: the keys, or the
+/// block as it stands in a file, under `ai_context:`. Blank lines are fine and
+/// `version` may be left out. A key nobody knows is a typo here, not data to
+/// keep. [`AiContext::new`] then checks the values.
+pub fn parse_ai_context_text(text: &str) -> Result<AiContextDraft, AiContextTextError> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(AiContextTextError::TooLarge);
+    }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // Lines keep their number, for naming the one that is wrong.
+    let (numbers, lines): (Vec<usize>, Vec<&str>) = text
+        .lines()
+        .enumerate()
+        .map(|(i, line)| (i + 1, line))
+        .filter(|(_, line)| !line.trim().is_empty())
+        .unzip();
+    let parse = |from: usize| {
+        Block::parse(&lines[from..]).map_err(|e| {
+            AiContextTextError::Syntax(match e {
+                FrontmatterError::BadEntry { line, text } => {
+                    let line = numbers.get(from + line - 1).copied().unwrap_or(line);
+                    let text = plain(&text, SHOWN_CHARS);
+                    format!("line {line}: `{text}` is not a `key: value` entry or a list item under one")
+                }
+                other => plain(&other.to_string(), 2 * SHOWN_CHARS),
+            })
+        })
+    };
+    let mut inner = parse(0)?.inner;
+    if inner.keys() == [AI_CONTEXT_KEY] {
+        if let Some(Value::Map(_)) = inner.get(AI_CONTEXT_KEY) {
+            let key_line = lines
+                .iter()
+                .position(|l| l.trim_start().starts_with(AI_CONTEXT_KEY));
+            inner = parse(key_line.map_or(0, |i| i + 1))?.inner;
+        }
+    }
+    if let Some(key) = unknown_keys(&inner).first() {
+        return Err(AiContextTextError::UnknownKey(plain(key, SHOWN_CHARS)));
+    }
+    let (draft, problems) = draft_in(&inner);
+    if !problems.is_empty() {
+        return Err(AiContextTextError::Problems(problems));
+    }
+    match written_version(&inner) {
+        Ok(Some(version)) if version != AI_CONTEXT_VERSION.to_string() => {
+            Err(AiContextTextError::Version(plain(&version, VERSION_CHARS)))
+        }
+        Ok(_) => Ok(draft),
+        Err(kind) => Err(AiContextTextError::Problems(vec![AiContextProblem::of(
+            AiField::Version,
+            kind,
+        )])),
+    }
+}
+
+/// Text from an input, short and harmless enough to repeat in a message.
+fn plain(text: &str, max: usize) -> String {
+    text.chars()
+        .take(max)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }

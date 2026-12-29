@@ -4,7 +4,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use dit_model::{AiContext, AiContextDraft, AiContextRead};
-use dit_parse::{ai_context_entry, parse_issue, read_ai_context, read_ai_context_entry, Document};
+use dit_parse::{
+    ai_context_entry, ai_context_text, clear_ai_context, parse_ai_context_text, parse_issue,
+    read_ai_context, read_ai_context_entry, set_ai_context, AiContextWriteError, Document,
+};
 
 const LEGACY: &str = include_str!("fixtures/ai_context/legacy.md");
 const ENGLISH: &str = include_str!("fixtures/ai_context/english.md");
@@ -241,4 +244,313 @@ fn a_malformed_block_is_its_problems_and_the_issue_still_parses() {
 fn a_blank_line_inside_the_block_still_makes_the_file_unreadable() {
     let file = with_block("ai_context:\n  version: 1\n\n  summary: x");
     assert!(Document::parse(&file).is_err());
+}
+
+// -- writing ------------------------------------------------------------------
+
+const LATER: &str = "2026-12-29T10:00:00Z";
+
+fn checked(draft: AiContextDraft) -> AiContext {
+    AiContext::new(draft).unwrap()
+}
+
+/// Set a block on a file: whether it changed, and the file after.
+fn set(file: &str, draft: AiContextDraft) -> (bool, String) {
+    let mut doc = Document::parse(file).unwrap();
+    let changed = set_ai_context(&mut doc, &checked(draft), LATER).unwrap();
+    (changed, doc.to_string())
+}
+
+fn later(file: &str) -> String {
+    file.replace(
+        "updated: 2026-12-01T09:00:00Z",
+        &format!("updated: {LATER}"),
+    )
+}
+
+/// The lines two texts do not share, `-` from the first and `+` from the
+/// second.
+fn diff(before: &str, after: &str) -> Vec<String> {
+    let only = |sign: &str, of: &str, not_in: &str| -> Vec<String> {
+        let other: Vec<&str> = not_in.lines().collect();
+        of.lines()
+            .filter(|l| !other.contains(l))
+            .map(|l| format!("{sign}{l}"))
+            .collect()
+    };
+    [only("-", before, after), only("+", after, before)].concat()
+}
+
+#[test]
+fn a_new_block_is_written_in_canonical_form() {
+    for (draft, whole) in [(english(), ENGLISH), (indonesian(), INDONESIAN)] {
+        let start = whole.find("ai_context:").unwrap();
+        let end = whole.find("created:").unwrap();
+        let block = &whole[start..end];
+        let (changed, file) = set(LEGACY, draft);
+        assert!(changed);
+        // A new key goes after the last one.
+        let expected = later(LEGACY).replace(
+            "future_field: keep me\n",
+            &format!("future_field: keep me\n{block}"),
+        );
+        assert_eq!(file, expected);
+    }
+}
+
+#[test]
+fn setting_the_same_block_changes_nothing_and_leaves_updated_alone() {
+    for file in [ENGLISH, INDONESIAN, UNICODE, UNKNOWN_KEYS] {
+        let draft = present(file).0.to_draft();
+        assert_eq!(set(file, draft), (false, file.to_owned()));
+    }
+}
+
+#[test]
+fn setting_one_field_rewrites_only_its_lines() {
+    let mut draft = english();
+    draft.summary = "Drafts: restored.".into();
+    let (_, file) = set(ENGLISH, draft);
+    assert_eq!(
+        diff(ENGLISH, &file),
+        [
+            "-  summary: An unsubmitted invoice draft is restored when its editor is reopened.",
+            "-updated: 2026-12-01T09:00:00Z",
+            "+  summary: \"Drafts: restored.\"",
+            &format!("+updated: {LATER}"),
+        ]
+    );
+
+    // An emptied list takes its key with it.
+    let mut draft = english();
+    draft.docs = vec![];
+    let (_, file) = set(ENGLISH, draft);
+    assert!(!file.contains("docs"), "{file}");
+}
+
+#[test]
+fn unknown_keys_comments_and_hand_written_lists_survive_a_set() {
+    let mut draft = present(UNKNOWN_KEYS).0.to_draft();
+    draft.summary = "Drafts come back.".into();
+    let (_, file) = set(UNKNOWN_KEYS, draft.clone());
+    assert_eq!(
+        file,
+        later(UNKNOWN_KEYS).replace("Drafts are restored. #", "Drafts come back. #")
+    );
+
+    // The flow list becomes one item a line only once its value changes.
+    draft.acceptance.push("Another".into());
+    let (_, file) = set(&file, draft);
+    assert!(
+        file.contains(
+            "    acceptance:\n      - Reopening restores the draft\n      - \"Old: gone\"\n      - Another\n    future_key:\n        nested: yes\n        deeper:\n            - one\n"
+        ),
+        "{file}"
+    );
+}
+
+#[test]
+fn an_invalid_block_that_parses_can_be_set_and_keeps_what_dit_does_not_know() {
+    let file = with_block(
+        "ai_context:\n  summary: [x]\n  summary: twice\n  acceptance: one\n  note: \"keep: me\"",
+    );
+    let (changed, file) = set(&file, english());
+    assert!(changed);
+    let (context, unknown) = present(&file);
+    assert_eq!(context.to_draft(), english());
+    assert_eq!(unknown, ["note"]);
+    assert!(file.contains("  note: \"keep: me\"\n"), "{file}");
+}
+
+#[test]
+fn clearing_removes_the_key_and_keeps_every_other_byte() {
+    let mut doc = Document::parse(ENGLISH).unwrap();
+    assert!(clear_ai_context(&mut doc, LATER).unwrap());
+    let legacy = later(LEGACY);
+    assert_eq!(doc.to_string(), legacy);
+    assert!(!clear_ai_context(&mut doc, "2027-01-01T00:00:00Z").unwrap());
+    assert_eq!(doc.to_string(), legacy, "nothing to clear is no change");
+}
+
+#[test]
+fn a_block_nobody_here_can_read_is_not_overwritten() {
+    let mut doc = Document::parse(UNKNOWN_VERSION).unwrap();
+    let unsupported = AiContextWriteError::Unsupported("2".into());
+    assert_eq!(
+        set_ai_context(&mut doc, &checked(english()), LATER),
+        Err(unsupported)
+    );
+    assert!(clear_ai_context(&mut doc, LATER).is_err());
+    assert_eq!(doc.to_string(), UNKNOWN_VERSION);
+
+    for block in [
+        "ai_context: yes",
+        "ai_context:\n    version: 1\n  summary: x",
+        "ai_context:\n  version: 1\nai_context:\n  version: 1",
+    ] {
+        let file = with_block(block);
+        let mut doc = Document::parse(&file).unwrap();
+        assert_eq!(
+            set_ai_context(&mut doc, &checked(english()), LATER),
+            Err(AiContextWriteError::Unreadable)
+        );
+        assert_eq!(doc.to_string(), file);
+        assert!(clear_ai_context(&mut doc, LATER).unwrap());
+        assert_eq!(read(&doc.to_string()), AiContextRead::Absent, "{block}");
+    }
+}
+
+#[test]
+fn a_comment_on_an_empty_key_does_not_break_the_file() {
+    let (_, file) = set(&with_block("ai_context: # to be written"), english());
+    assert_eq!(present(&file).0.to_draft(), english());
+    assert!(file.contains("# to be written\nai_context:\n"), "{file}");
+}
+
+#[test]
+fn fmt_leaves_a_file_with_a_block_unchanged() {
+    for file in [ENGLISH, INDONESIAN, UNICODE, UNKNOWN_KEYS, UNKNOWN_VERSION] {
+        // It formats the body only, and drops the blank line before it.
+        let formatted = dit_parse::fmt::fmt(file).unwrap();
+        assert_eq!(formatted, file.replace("---\n\nIsi", "---\nIsi"));
+        let messy = file.replace("Isi asli", "* a\n* b\n\n\n\nIsi asli");
+        let formatted = dit_parse::fmt::fmt(&messy).unwrap();
+        assert_eq!(
+            ai_context_entry(&Document::parse(&formatted).unwrap()),
+            ai_context_entry(&Document::parse(file).unwrap())
+        );
+    }
+}
+
+#[test]
+fn every_string_survives_write_then_read_in_every_place() {
+    let hard = [
+        "- x",
+        "-",
+        "--",
+        "a: b",
+        "a:",
+        ": a",
+        "x #y",
+        "# y",
+        "\"q\"",
+        "\"q\" and \"r\"",
+        "it's",
+        "'",
+        "''",
+        "\"",
+        "'a' b'",
+        "[a]",
+        "[WIP] restore",
+        "a [b",
+        "a ] b",
+        "a, 'b",
+        "{a: 1}",
+        "yes",
+        "null",
+        "~",
+        "12",
+        "1e3",
+        "*bold*",
+        "&a",
+        "!tag",
+        "|",
+        ">",
+        "%x",
+        "@me",
+        "`x`",
+        "C:\\temp",
+        "a\\",
+        "say \"it's\" # [now",
+        "---",
+        "...",
+        "ai_context:",
+        "下書き: 復元",
+        "é\u{301}",
+        "🙂",
+        "a\u{200d}b",
+        "a\u{2028}b",
+        "a\u{a0}b",
+        "<img src=x onerror=alert(1)>",
+        "acceptance:",
+        "$(rm -rf /)",
+    ];
+    for value in hard {
+        let draft = AiContextDraft {
+            summary: value.into(),
+            acceptance: texts(&[value, "plain", value]),
+            out_of_scope: texts(&[value]),
+            ..AiContextDraft::default()
+        };
+        let (_, file) = set(LEGACY, draft.clone());
+        assert_eq!(present(&file).0.to_draft(), draft, "{file}");
+        // And over a block that is already there.
+        let (_, file) = set(UNKNOWN_KEYS, draft.clone());
+        assert_eq!(present(&file).0.to_draft(), draft, "{file}");
+        let text = ai_context_text(&checked(draft.clone())).unwrap();
+        assert_eq!(parse_ai_context_text(&text).unwrap(), draft, "{text}");
+    }
+}
+
+// -- the text form --------------------------------------------------------------
+
+#[test]
+fn the_text_form_is_the_block_without_its_key() {
+    let text = ai_context_text(&checked(indonesian())).unwrap();
+    assert_eq!(
+        text,
+        "version: 1\n\
+         summary: Draf faktur yang belum dikirim dipulihkan saat editornya dibuka kembali.\n\
+         acceptance:\n  \
+         - Membuka kembali editor memulihkan draf terakhir yang belum dikirim.\n  \
+         - \"Batas waktu: draf yang lebih tua dari tujuh hari tidak dipulihkan.\"\n\
+         out_of_scope:\n  - Faktur yang sudah dikirim\n\
+         docs:\n  - docs/decisions/retensi-draf-faktur.md\n"
+    );
+    assert_eq!(parse_ai_context_text(&text).unwrap(), indonesian());
+}
+
+#[test]
+fn an_input_may_be_the_block_itself_and_may_hold_blank_lines() {
+    let start = ENGLISH.find("ai_context:").unwrap();
+    let end = ENGLISH.find("created:").unwrap();
+    let block = &ENGLISH[start..end];
+    let spaced = block.replace("  acceptance", "\n  acceptance");
+    let windows = format!("\u{feff}{}", block.replace('\n', "\r\n"));
+    let bare = block
+        .replace("ai_context:\n", "")
+        .replace("  version: 1\n", "");
+    for text in [block, &spaced, &windows, &bare] {
+        assert_eq!(parse_ai_context_text(text).unwrap(), english(), "{text}");
+    }
+}
+
+#[test]
+fn an_input_that_is_not_a_brief_is_refused_naming_what_is_wrong() {
+    let long = format!("summary: x\n{}: y", "k".repeat(500));
+    let huge = "# x\n".repeat(20_000);
+    for (text, expected) in [
+        ("just a sentence", "line 1"),
+        ("summary: x\n\n\nwords here", "line 4"),
+        ("ai_context:\n  summary: x\n\n  words here", "line 4"),
+        ("summary: x\n---\n", "line 2"),
+        ("summary: \"x\n", "summary"),
+        ("sumary: x", "`sumary`"),
+        ("summary: x\nscope\u{1b}[: y", "unknown key"),
+        (&long, "unknown key `kkk"),
+        ("version: 2\nsummary: x", "version `2`"),
+        ("summary: x\nacceptance: one", "acceptance: must be a list"),
+        ("summary: [WIP] x", "summary: must be one line of text"),
+        ("summary: x\nsummary: y", "summary: written twice"),
+        (
+            "summary: x\ndocs:\n  - a\n    b",
+            "docs item 1: must be one line",
+        ),
+        (&huge, "too large"),
+    ] {
+        let error = parse_ai_context_text(text).unwrap_err().to_string();
+        assert!(error.contains(expected), "{expected:?} not in: {error}");
+        assert!(error.len() < 400, "{error}");
+        assert!(!error.contains(char::is_control), "{error:?}");
+    }
 }

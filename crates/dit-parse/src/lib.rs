@@ -34,7 +34,10 @@ pub mod release;
 pub mod schema;
 pub mod yaml;
 
-pub use ai_context::{ai_context_entry, read_ai_context, read_ai_context_entry};
+pub use ai_context::{
+    ai_context_entry, ai_context_text, clear_ai_context, parse_ai_context_text, read_ai_context,
+    read_ai_context_entry, set_ai_context, AiContextTextError, AiContextWriteError,
+};
 pub use comment::{parse_comment, serialize_comment, CommentError};
 pub use flowshape::{fences, flow_fences, parse_flow_shape, Fence, FlowShapeError, FLOW_FENCE};
 pub use frontmatter::{serialize_scalar, serialize_seq, Document, FrontmatterError, Value};
