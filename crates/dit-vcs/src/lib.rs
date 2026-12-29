@@ -25,4 +25,7 @@ pub use merge_driver::{
     Side,
 };
 pub use remote::RemoteFailure;
-pub use sync::{sync, sync_guarded, ConflictInfo, FieldResolution, SyncOptions, SyncReport};
+pub use sync::{
+    sync, sync_guarded, ConflictInfo, FieldResolution, HeldCommits, OnConflict, SyncOptions,
+    SyncReport,
+};

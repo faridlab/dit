@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::git::{RebaseOutcome, Repo, VcsError};
+use crate::remote::RemoteFailure;
 
 /// What one auto-resolved field looked like before and after.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +32,41 @@ pub struct SyncReport {
     pub pushed: usize,
     pub auto_resolved: Vec<FieldResolution>,
     pub needs_human: Vec<ConflictInfo>,
+    /// Set when the sync undid its rebase and set the unpushed commits aside
+    /// on a branch of the remote ([`OnConflict::Hold`]).
+    pub held: Option<HeldCommits>,
+    /// Things a `Hold` sync did that somebody may look for later, as
+    /// sentences for the log.
+    pub notices: Vec<String>,
 }
+
+/// What a sync does when its rebase stops on a conflict.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OnConflict {
+    /// Leave the rebase stopped for the person at this clone.
+    #[default]
+    Stop,
+    /// Undo the rebase and publish the unpushed commits on a held branch
+    /// (ADR 0040): for a clone nobody sits at.
+    Hold,
+}
+
+/// The unpushed commits a `Hold` sync set aside on a branch of the remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldCommits {
+    /// `dit-held/` and the start of the oldest unpushed commit's id.
+    pub branch: String,
+    /// How many commits wait.
+    pub commits: usize,
+    /// The files the rebase stopped on.
+    pub paths: Vec<PathBuf>,
+    /// Why the branch on the remote does not have all of them: a plain
+    /// sentence, then git's own words. `None` when it has.
+    pub push_error: Option<String>,
+}
+
+/// Held branches are named after this and the oldest commit they hold.
+const HELD_PREFIX: &str = "dit-held/";
 
 /// Tuning knobs for the sync loop.
 pub struct SyncOptions {
@@ -44,6 +79,11 @@ pub struct SyncOptions {
     /// Runs between fetch and push. Production leaves it `None`; tests use
     /// it to simulate the remote moving in the middle of a sync.
     pub after_fetch: Option<Box<dyn FnMut() + Send>>,
+    pub on_conflict: OnConflict,
+    /// What the caller's previous `Hold` sync held. While the oldest
+    /// unpushed commit is the same, another rebase would stop in the same
+    /// place, so none is tried.
+    pub last_held: Option<HeldCommits>,
 }
 
 // The test hook is a closure, which has no useful debug form — report only
@@ -56,6 +96,8 @@ impl std::fmt::Debug for SyncOptions {
             .field("max_retries", &self.max_retries)
             .field("retry_delay", &self.retry_delay)
             .field("after_fetch", &self.after_fetch.is_some())
+            .field("on_conflict", &self.on_conflict)
+            .field("last_held", &self.last_held)
             .finish()
     }
 }
@@ -68,6 +110,8 @@ impl Default for SyncOptions {
             max_retries: 5,
             retry_delay: Duration::from_millis(100),
             after_fetch: None,
+            on_conflict: OnConflict::Stop,
+            last_held: None,
         }
     }
 }
@@ -96,6 +140,12 @@ pub fn sync_guarded<G>(
         return Ok(report);
     }
 
+    let hold = opts.on_conflict == OnConflict::Hold;
+    if hold && repo.rebase_in_progress() {
+        let _held = guard()?;
+        undo_stopped_rebase(repo, opts, &mut report)?;
+    }
+
     let mut attempts = 0usize;
     loop {
         repo.fetch(&opts.remote, &opts.branch)?;
@@ -108,11 +158,22 @@ pub fn sync_guarded<G>(
             if !repo.merge_driver_ready() {
                 return Err(VcsError::MergeDriverNotConfigured);
             }
+            if let Some(paths) = known_collision(repo, opts)? {
+                return publish_held(repo, opts, report, paths);
+            }
             let held = guard()?;
             let outcome = repo.rebase(&format!("{}/{}", opts.remote, opts.branch));
+            // Whatever stopped it, nobody is at this clone to finish it, and
+            // no writer may find it stopped.
+            if hold && !matches!(outcome, Ok(RebaseOutcome::Clean)) && repo.rebase_in_progress() {
+                repo.rebase_abort()?;
+            }
             drop(held);
             match outcome? {
                 RebaseOutcome::Clean => report.pulled += behind,
+                RebaseOutcome::Conflicted(paths) if hold => {
+                    return publish_held(repo, opts, report, paths);
+                }
                 RebaseOutcome::Conflicted(paths) => {
                     report.needs_human = paths
                         .into_iter()
@@ -139,6 +200,9 @@ pub fn sync_guarded<G>(
         match repo.push(&opts.remote, &opts.branch) {
             Ok(()) => {
                 report.pushed = to_push;
+                if hold {
+                    release_held(repo, opts, &mut report);
+                }
                 return Ok(report);
             }
             Err(_) if attempts < opts.max_retries && to_push > 0 => {
@@ -152,4 +216,153 @@ pub fn sync_guarded<G>(
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Undo a rebase an earlier run left stopped. The caller holds the guard.
+/// Commits made on top of it — a save after somebody marked the files
+/// resolved — are not on the branch, so a local ref keeps them.
+fn undo_stopped_rebase(
+    repo: &Repo,
+    opts: &SyncOptions,
+    report: &mut SyncReport,
+) -> Result<(), VcsError> {
+    // Whoever held the guard before may have finished it.
+    if !repo.rebase_in_progress() {
+        return Ok(());
+    }
+    let stopped_at = repo.head()?;
+    if !repo.is_ancestor(&stopped_at, &format!("{}/{}", opts.remote, opts.branch)) {
+        let kept = format!("refs/dit/undone/{}", short(&stopped_at));
+        repo.git(&["update-ref", &kept, &stopped_at])?;
+        report.notices.push(format!(
+            "undid a rebase that was stopped halfway; the commits made on it are kept as `{kept}`"
+        ));
+    }
+    repo.rebase_abort()
+}
+
+/// The files the previous sync stopped on, when a rebase would stop there
+/// again: the same commit is still the oldest one the remote does not have.
+fn known_collision(repo: &Repo, opts: &SyncOptions) -> Result<Option<Vec<PathBuf>>, VcsError> {
+    let (OnConflict::Hold, Some(last)) = (opts.on_conflict, opts.last_held.as_ref()) else {
+        return Ok(None);
+    };
+    let oldest = repo.oldest_unpushed(&opts.remote, &opts.branch)?;
+    Ok(oldest
+        .is_some_and(|c| last.branch == format!("{HELD_PREFIX}{}", short(&c)))
+        .then(|| last.paths.clone()))
+}
+
+/// Put the unpushed commits on their held branch and report them as held. A
+/// push that fails is part of the report: the commits are safe here, and the
+/// next sync tries again.
+fn publish_held(
+    repo: &Repo,
+    opts: &SyncOptions,
+    mut report: SyncReport,
+    paths: Vec<PathBuf>,
+) -> Result<SyncReport, VcsError> {
+    // Read once: a save may land while this runs, and what is recorded has
+    // to be what was pushed.
+    let head = repo.head()?;
+    let oldest = repo
+        .oldest_unpushed(&opts.remote, &opts.branch)?
+        .unwrap_or_else(|| head.clone());
+    let id = short(&oldest);
+    let branch = format!("{HELD_PREFIX}{id}");
+    let push_error = push_held(repo, opts, id, &branch, &head).err();
+    report.needs_human = paths
+        .iter()
+        .map(|path| ConflictInfo {
+            path: path.clone(),
+            detail: "changed here and on the remote; this clone keeps its own version until the \
+                     held branch is merged"
+                .to_owned(),
+        })
+        .collect();
+    report.held = Some(HeldCommits {
+        commits: repo.rev_list_count(&format!("{}/{}..{head}", opts.remote, opts.branch))?,
+        branch,
+        paths,
+        push_error: push_error.as_ref().map(why_not_pushed),
+    });
+    Ok(report)
+}
+
+/// Push `head` to the held branch and record it, unless the branch has it
+/// already. The record is what the remote took, never what was only tried:
+/// [`release_held`] decides by it whether the branch is this clone's alone.
+fn push_held(
+    repo: &Repo,
+    opts: &SyncOptions,
+    id: &str,
+    branch: &str,
+    head: &str,
+) -> Result<(), VcsError> {
+    let sent = repo
+        .held_marks()?
+        .iter()
+        .any(|(held, pushed)| held == id && pushed == head);
+    // A forge can delete a branch when its pull request is closed.
+    if sent && !matches!(repo.remote_tip(&opts.remote, branch), Ok(None)) {
+        return Ok(());
+    }
+    repo.push_commit_to(&opts.remote, head, branch)?;
+    // Without the record the next sync pushes again, which changes nothing.
+    let _ = repo.mark_held(id, head);
+    Ok(())
+}
+
+/// Why a held branch did not reach the remote: a sentence for a person, then
+/// git's own words.
+fn why_not_pushed(error: &VcsError) -> String {
+    let why = match error {
+        VcsError::Git { stderr, .. } if stderr.contains("! [rejected]") => {
+            "someone else added changes to that branch, and they are never overwritten"
+        }
+        _ => error
+            .remote_failure()
+            .unwrap_or(RemoteFailure::Unrecognised)
+            .explain(),
+    };
+    format!("{why}\n{error}")
+}
+
+/// Everything here is on the remote's branch now: delete the held branches
+/// this clone made. Best effort — a branch that stays costs a look.
+///
+/// Never with somebody else's commits on it: the tip has to be part of the
+/// remote's branch already, or be the commit this clone itself pushed last.
+/// The deletion names that tip, so a push in between makes the remote refuse
+/// and the next sync looks again.
+fn release_held(repo: &Repo, opts: &SyncOptions, report: &mut SyncReport) {
+    let main = format!("{}/{}", opts.remote, opts.branch);
+    for (id, pushed) in repo.held_marks().unwrap_or_default() {
+        let branch = format!("{HELD_PREFIX}{id}");
+        let Ok(tip) = repo.remote_tip(&opts.remote, &branch) else {
+            continue;
+        };
+        if let Some(tip) = tip {
+            if tip == pushed || repo.is_ancestor(&tip, &main) {
+                if repo
+                    .delete_remote_branch_at(&opts.remote, &branch, &tip)
+                    .is_err()
+                {
+                    continue;
+                }
+            } else {
+                report.notices.push(format!(
+                    "the branch `{branch}` stays on the forge: it has commits that are not in \
+                     `{}` and are not from this server",
+                    opts.branch
+                ));
+            }
+        }
+        let _ = repo.unmark_held(&id);
+    }
+}
+
+/// The start of a commit id, as held branches and kept refs are named.
+fn short(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
 }
