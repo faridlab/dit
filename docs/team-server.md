@@ -310,14 +310,19 @@ journalctl -u dit -n 50
 as_dit dit -W plan doctor
 ```
 
-**Settings → Workspaces** shows each workspace's sync state; hold the pointer over **Needs attention** to see the file.
+**Settings → Workspaces** shows each workspace's sync state and what to do about it. Hold the pointer over **Needs
+attention** for the file or git's own words; `dit doctor` prints them too.
 
 | You see | It means | Do |
 | --- | --- | --- |
 | "Permission denied (publickey)" while adding a workspace | The forge does not have the key, or `HOME` is not the `dit` user's home | Add the deploy key. Compare `HOME` in the unit with `getent passwd dit`. |
 | "that repository is not a DIT workspace" | It has no `.dit/config.yaml` | Run `dit init` in it, push, add it again |
-| `offline` in the list | The last fetch or push failed: network, a removed key, a read-only key, or a changed host key. It does **not** say "Needs attention", so look for it. | `dit doctor` prints git's own message |
-| "REMOTE HOST IDENTIFICATION HAS CHANGED" | The forge has another host key, or someone is in between | Find the new fingerprint on the forge's site. Only if it matches: `as_dit ssh-keygen -R <host>`, then add the key as in step 5. |
+| "The forge cannot be reached right now" | The network or the forge is down for the moment | Nothing: DIT tries again. If it stays for hours, check the server's network and the forge's name. |
+| Needs attention, "refused this machine's key" | The key was removed from the repository, or replaced | Add the deploy key again, with write access |
+| Needs attention, "does not find the repository" | It was moved or deleted; a forge also says this when the key may not see it | Check the key first, then the address: `as_dit git -C /var/lib/dit/workspaces/plan remote -v` |
+| Needs attention, "does not accept changes" | The key can only read, or the branch is protected | Give the key write access, or let it push to the branch |
+| Needs attention, "a reason DIT does not recognise" | git failed with words DIT has no rule for. It asks for a person rather than stay quiet; the next sync that works clears it. | `dit doctor` prints git's own message |
+| Needs attention, "the forge's host key changed" | The forge has another host key, or someone is in between | Find the new fingerprint on the forge's site. Only if it matches: `as_dit ssh-keygen -R <host>`, then add the key as in step 5. |
 | Needs attention, `dirty tree` | A file in the server's clone was changed by hand | `as_dit git -C /var/lib/dit/workspaces/plan status`, then commit the file or put it back |
 | Needs attention, `needs a human` | The same lines were changed here and on the forge | [Finish the merge](#finish-a-merge) |
 | 502 in the browser | Caddy runs, DIT does not | `journalctl -u dit` |

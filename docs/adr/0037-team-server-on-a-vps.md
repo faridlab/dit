@@ -285,3 +285,15 @@ Found by running v0.20.2: §2 says an account's email is "the commit author's em
 - Pages that arrive are attributed by alias when the committer is not the author, so a display name that equals
   somebody else's alias cannot hide a page from them.
 - `dit ui`, `dit serve`'s own housekeeping commits and the CLI are unchanged: the clone's git identity is the author.
+
+## Addendum, 2026-12-29: which failed sync needs a person
+
+Found by running v0.20.2: §5 marks a sync held up by a conflict as "Needs attention", but a changed host key or a
+removed deploy key only showed `offline`, forever. Now `dit-vcs` says why a fetch or push failed (`RemoteFailure`):
+
+- git and OpenSSH exit 128 and 255 for every one of these, so the exit code says nothing. The wording is the only
+  signal; it is matched in English, which git is told to print, against phrases recorded from real runs.
+- A failure that passes by itself (name lookup, connection, timeout, a forge's 5xx, two pushes in one moment) stays
+  `offline` and is tried again. A refusal is `cannot sync`, which needs attention.
+- **An unrecognised failure needs attention.** A false alarm costs an admin one look and clears itself at the next sync
+  that works, 15 seconds later; a missed one leaves everybody's work on the server, unpushed, with nobody told.

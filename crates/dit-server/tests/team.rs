@@ -1245,3 +1245,23 @@ async fn a_strange_name_or_no_email_still_makes_an_honest_commit() {
         assert!(last_commit(&f, "%B").contains(&format!("Dit-Author: {alias}")));
     }
 }
+
+/// A sync a person must fix is on the list as such; a network that is down
+/// for a moment is not.
+#[tokio::test]
+async fn a_sync_only_a_person_can_fix_needs_attention_and_a_network_blip_does_not() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let cache = f._tmp.path().join("srv/acme/.dit-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    for (state, attention) in [("cannot sync", true), ("offline", false)] {
+        std::fs::write(
+            cache.join("sync.json"),
+            json!({ "pid": 1, "at": 1_760_000_000, "state": state, "detail": "why" }).to_string(),
+        )
+        .unwrap();
+        let (_, list) = get_as(&f.app, "/api/workspaces", &farid).await;
+        let sync = &list["workspaces"][0]["sync"];
+        assert_eq!(sync["needs_attention"], attention, "{list}");
+    }
+}

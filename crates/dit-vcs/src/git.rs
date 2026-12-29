@@ -189,7 +189,20 @@ impl Repo {
     }
 
     fn run_bytes(&self, args: &[&str]) -> Result<Vec<u8>, VcsError> {
-        let out = Command::new("git")
+        self.output_of(Command::new("git"), args)
+    }
+
+    /// Run a git command that talks to a remote. git translates its messages
+    /// and exits 128 for every failure, so [`VcsError::remote_failure`] reads
+    /// the words: they have to be English on every machine.
+    fn run_remote(&self, args: &[&str]) -> Result<(), VcsError> {
+        let mut git = Command::new("git");
+        git.env("LC_ALL", "C");
+        self.output_of(git, args).map(drop)
+    }
+
+    fn output_of(&self, mut git: Command, args: &[&str]) -> Result<Vec<u8>, VcsError> {
+        let out = git
             .args(args)
             .current_dir(&self.root)
             .output()
@@ -799,8 +812,7 @@ impl Repo {
     }
 
     pub fn fetch(&self, remote: &str, branch: &str) -> Result<(), VcsError> {
-        self.run(&["fetch", remote, branch])?;
-        Ok(())
+        self.run_remote(&["fetch", remote, branch])
     }
 
     /// How many commits `remote/branch` has that HEAD does not.
@@ -810,8 +822,7 @@ impl Repo {
 
     /// Push, refusing to overwrite remote history.
     pub fn push(&self, remote: &str, branch: &str) -> Result<(), VcsError> {
-        self.run(&["push", remote, branch])?;
-        Ok(())
+        self.run_remote(&["push", remote, branch])
     }
 
     // -- merge machinery --------------------------------------------------------

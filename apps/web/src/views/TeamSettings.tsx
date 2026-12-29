@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { Btn, SectionHeading } from "../components/chrome";
 import { SelectField } from "../components/SelectField";
 import { ErrorBox, Loading } from "../components/states";
+import type { WorkspaceSyncDto } from "../lib/schema/WorkspaceSyncDto";
 import { signOut, type MadeInvite, type Me, type TeamRole } from "../lib/api";
 import {
   useCloneWorkspace,
@@ -176,6 +177,16 @@ const ATTENTION_WORDS: Record<string, string> = {
   failed: "syncing stopped",
 };
 
+/** A workspace's last sync in words an admin can act on. When the forge
+ *  refuses the server, the first line of the detail is that sentence. */
+export function syncWords(sync: WorkspaceSyncDto): string {
+  if (sync.state === "cannot sync") return sync.detail.split("\n", 1)[0] || "the forge refuses the server";
+  if (sync.needs_attention) return ATTENTION_WORDS[sync.state] ?? sync.state;
+  if (sync.state === "synced") return "In sync";
+  if (sync.state === "offline") return "The forge cannot be reached right now — trying again by itself";
+  return sync.state;
+}
+
 /** An admin's view of the server's workspaces (ADR 0037): how each one's
  *  sync with the forge is going, adding one from the forge, and the deploy
  *  key the forge must trust for that. */
@@ -217,14 +228,14 @@ export function ServerWorkspacesSection() {
       <p>Each one is a clone of a repository on your forge, kept in sync by the server.</p>
       <ul className="flex flex-col gap-2">
         {(workspaces.data?.workspaces ?? []).map((w) => (
-          <li key={w.name} className="flex items-center gap-2" data-workspace={w.name}>
+          <li key={w.name} className="flex flex-wrap items-center gap-2" data-workspace={w.name}>
             <strong className="flex-1">{w.name}</strong>
             {w.sync?.needs_attention ? (
               <span className="text-crit-text" title={w.sync.detail}>
-                <AlertTriangle className="i" aria-hidden /> Needs attention — {ATTENTION_WORDS[w.sync.state] ?? w.sync.state}
+                <AlertTriangle className="i" aria-hidden /> Needs attention — {syncWords(w.sync)}
               </span>
             ) : w.sync ? (
-              <span className="text-faint">{w.sync.state === "synced" ? "In sync" : w.sync.state}</span>
+              <span className="text-faint">{syncWords(w.sync)}</span>
             ) : (
               <span className="text-faint">not synced yet</span>
             )}
