@@ -594,3 +594,38 @@ fn decisions_added_and_digests_going_stale_arrive() {
     assert!(mine.docs.is_empty(), "{:?}", mine.docs);
     assert_eq!(mine.stale_digests.len(), 1, "{:?}", mine.stale_digests);
 }
+
+/// A page added on a team server is news to everyone but the person who
+/// added it, under their alias — whatever display name git carries.
+#[test]
+fn a_page_added_on_a_team_server_arrives_under_its_persons_alias() {
+    use dit_core::team::{NewAccount, Role, Team};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("plan");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut dit = workspace(&root);
+    let config = tmp.path().join("config");
+    let mut team = Team::load(&config).unwrap();
+    team.add(
+        NewAccount {
+            alias: "dina".into(),
+            // Somebody else's alias, typed as a display name.
+            name: "farid".into(),
+            email: "dina@example.com".into(),
+            role: Role::Member,
+        },
+        "dina's own password",
+    )
+    .unwrap();
+    dit.commit_for_team(&config);
+    let since = Repo::open(&root).unwrap().head().unwrap();
+    let mut tx = dit.transaction("dina").unwrap();
+    tx.write_doc("docs/note.md", "# A note\n").unwrap();
+    tx.commit("add a note").unwrap();
+
+    let farids = dit.arrivals(&since, Some("farid")).unwrap();
+    assert_eq!(farids.docs.len(), 1, "{farids:?}");
+    assert_eq!(farids.docs[0].author, "dina");
+    let own = dit.arrivals(&since, Some("dina")).unwrap();
+    assert!(own.docs.is_empty(), "{own:?}");
+}

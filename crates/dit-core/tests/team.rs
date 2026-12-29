@@ -266,6 +266,19 @@ fn an_admin_can_take_an_invite_back() {
 }
 
 #[test]
+fn the_invites_one_admin_made_end_together_and_stay_ended() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = OffsetDateTime::now_utc();
+    let mut invites = Invites::load(tmp.path()).unwrap();
+    let (gone, _) = invites.create(Role::Admin, "gone", now).unwrap();
+    let (kept, _) = invites.create(Role::Member, "farid", now).unwrap();
+    invites.end_where(|i| i.by == "gone").unwrap();
+    let invites = Invites::load(tmp.path()).unwrap();
+    assert_eq!(invites.peek(&gone, now), None);
+    assert_eq!(invites.peek(&kept, now), Some(Role::Member));
+}
+
+#[test]
 fn peeking_at_an_invite_does_not_use_it() {
     let tmp = tempfile::tempdir().unwrap();
     let now = OffsetDateTime::now_utc();
@@ -279,4 +292,113 @@ fn peeking_at_an_invite_does_not_use_it() {
         None
     );
     assert_eq!(invites.take(&token, now).unwrap(), Some(Role::Member));
+}
+
+/// `dit doctor` says when a private file of the team server is open to other
+/// users or closed to this one — either way nobody can sign in — and says
+/// nothing on a machine that is no team server.
+#[cfg(unix)]
+#[test]
+fn doctor_reports_team_files_with_the_wrong_permissions() {
+    use dit_core::DiagnosticLevel;
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let check = || dit_core::team::doctor(tmp.path());
+    assert!(check().is_empty(), "no accounts, nothing to say");
+
+    let team = team_with_dina(tmp.path());
+    Sessions::load(tmp.path())
+        .unwrap()
+        .start("dina", OffsetDateTime::now_utc())
+        .unwrap();
+    drop(team);
+    let fine = check();
+    assert_eq!(fine.len(), 1, "{fine:?}");
+    assert_eq!(fine[0].level, DiagnosticLevel::Ok);
+    assert_eq!(fine[0].code, "team-accounts");
+
+    let mode = |name: &str, mode: u32| {
+        let file = tmp.path().join("team").join(name);
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for bad in [0o644, 0o640, 0o602, 0o200] {
+        mode("accounts.json", bad);
+        if bad == 0o200 && std::fs::read(tmp.path().join("team/accounts.json")).is_ok() {
+            continue; // root reads a file whatever its mode
+        }
+        let found = check();
+        assert_eq!(found.len(), 1, "{bad:o}: {found:?}");
+        assert_eq!(found[0].level, DiagnosticLevel::Error, "{bad:o}");
+        assert!(found[0].message.contains("chmod 600"), "{found:?}");
+        assert!(found[0].message.contains("accounts.json"), "{found:?}");
+    }
+    mode("accounts.json", 0o600);
+    mode("sessions.json", 0o644);
+    let found = check();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].level, DiagnosticLevel::Error);
+    assert!(found[0].message.contains("sessions.json"), "{found:?}");
+}
+
+// -- password reset links ----------------------------------------------------------
+
+use dit_core::team::{Resets, RESET_VALID_HOURS};
+
+#[test]
+fn a_reset_link_is_for_one_person_once_and_runs_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = OffsetDateTime::now_utc();
+    let mut resets = Resets::load(tmp.path()).unwrap();
+    let (first, _) = resets.create("dina", "farid", now).unwrap();
+    let (token, expires) = resets.create("dina", "farid", now).unwrap();
+    assert_eq!(token.len(), 64);
+    assert_eq!(
+        expires,
+        now.unix_timestamp() + RESET_VALID_HOURS * 3600,
+        "the page says until when"
+    );
+
+    // Survives a restart, in a private file that never holds the token.
+    let file = tmp.path().join("team/resets.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains(&token) && !text.contains(&first), "{text}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let mut resets = Resets::load(tmp.path()).unwrap();
+    assert_eq!(
+        resets.peek(&first, now),
+        None,
+        "a new link ends the old one"
+    );
+    assert_eq!(resets.peek("nope", now), None);
+    assert_eq!(resets.peek(&token, now), Some("dina"));
+    assert_eq!(resets.peek(&token, now), Some("dina"), "peeking keeps it");
+
+    let late = now + Duration::hours(RESET_VALID_HOURS) + Duration::seconds(1);
+    assert_eq!(resets.peek(&token, late), None, "expired");
+    assert_eq!(resets.take(&token, now).unwrap().as_deref(), Some("dina"));
+    assert_eq!(resets.take(&token, now).unwrap(), None, "single use");
+    let (token, _) = resets.create("dina", "farid", now).unwrap();
+    assert_eq!(resets.take(&token, late).unwrap(), None, "expired");
+}
+
+/// Checking a password takes a moment on purpose. One that was right when
+/// the check began is not when it has been replaced meanwhile.
+#[test]
+fn a_replaced_password_is_noticed_by_whoever_checked_the_old_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let before = team_with_dina(tmp.path());
+    let mut team = Team::load(tmp.path()).unwrap();
+    assert!(before.same_password(&team, "dina"));
+    team.set_password("dina", "a brand new password").unwrap();
+    let after = Team::load(tmp.path()).unwrap();
+    assert!(!before.same_password(&after, "dina"));
+    assert!(before.same_password(&after, "farid"));
+    team.remove("dina").unwrap();
+    assert!(!before.same_password(&team, "dina"));
+    assert!(!before.same_password(&team, "nobody"));
 }

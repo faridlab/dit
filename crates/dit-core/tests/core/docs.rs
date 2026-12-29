@@ -55,7 +55,7 @@ fn the_generated_index_shows_a_bare_short_ref_when_there_is_no_number() {
     // and is exactly what a legacy workspace would render.
     let tmp = tempfile::tempdir().unwrap();
     let mut dit = workspace(tmp.path());
-    dit.set_numbering(Numbering::OnMerge).unwrap();
+    dit.set_numbering(Numbering::OnMerge, "").unwrap();
     let mut tx = dit.transaction("farid").unwrap();
     let id = tx.create_issue(draft_with("Unnumbered", "Body.")).unwrap();
     tx.commit("one issue").unwrap();

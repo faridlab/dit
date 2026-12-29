@@ -786,7 +786,11 @@ export function useSetPersonRole() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: ({ alias, role }: { alias: string; role: api.TeamRole }) => api.setPersonRole(alias, role),
-    onSuccess: () => void client.invalidateQueries({ queryKey: queryKeys.people }),
+    // The invites an admin made end with their role.
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.people });
+      void client.invalidateQueries({ queryKey: queryKeys.invites });
+    },
     onError: onTeamError,
   });
 }
@@ -795,7 +799,11 @@ export function useRemovePerson() {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (alias: string) => api.removePerson(alias),
-    onSuccess: () => void client.invalidateQueries({ queryKey: queryKeys.people }),
+    // The invites an admin made end with their role.
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.people });
+      void client.invalidateQueries({ queryKey: queryKeys.invites });
+    },
     onError: onTeamError,
   });
 }
@@ -805,6 +813,13 @@ export function useCreateInvite() {
   return useMutation({
     mutationFn: (role: api.TeamRole) => api.createInvite(role),
     onSuccess: () => void client.invalidateQueries({ queryKey: queryKeys.invites }),
+    onError: onTeamError,
+  });
+}
+
+export function useCreateReset() {
+  return useMutation({
+    mutationFn: (alias: string) => api.createReset(alias),
     onError: onTeamError,
   });
 }

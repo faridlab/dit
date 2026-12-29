@@ -276,7 +276,7 @@ fn set_numbering_flips_the_policy_and_takes_effect_immediately() {
     let tmp = tempfile::tempdir().unwrap();
     let mut dit = workspace(tmp.path());
 
-    dit.set_numbering(Numbering::OnMerge).unwrap();
+    dit.set_numbering(Numbering::OnMerge, "").unwrap();
     assert_eq!(dit.config().numbering, Numbering::OnMerge);
     // The change is committed, not left dirty in the tree.
     assert!(!dit.status().dirty);
@@ -289,7 +289,7 @@ fn set_numbering_flips_the_policy_and_takes_effect_immediately() {
     assert_eq!(dit.get(id.as_str()).unwrap().unwrap().issue.number, None);
 
     // And back: local numbering resumes from the indexed max.
-    dit.set_numbering(Numbering::Local).unwrap();
+    dit.set_numbering(Numbering::Local, "").unwrap();
     let mut tx = dit.transaction("farid").unwrap();
     let id = tx
         .create_issue(draft_with("Numbered again", "Body."))
@@ -314,7 +314,7 @@ fn renumber_backfills_unnumbered_issues_append_only() {
     tx.commit("two numbered").unwrap();
 
     // Two "legacy" issues: created under on-merge, so they have no number.
-    dit.set_numbering(Numbering::OnMerge).unwrap();
+    dit.set_numbering(Numbering::OnMerge, "").unwrap();
     let mut tx = dit.transaction("farid").unwrap();
     let older = tx
         .create_issue(draft_with("Older legacy", "Body."))
@@ -323,7 +323,7 @@ fn renumber_backfills_unnumbered_issues_append_only() {
         .create_issue(draft_with("Newer legacy", "Body."))
         .unwrap();
     tx.commit("two legacy").unwrap();
-    dit.set_numbering(Numbering::Local).unwrap();
+    dit.set_numbering(Numbering::Local, "").unwrap();
 
     let count = dit.renumber().unwrap();
     assert_eq!(count, 2, "exactly the unnumbered issues gain a number");
@@ -370,7 +370,7 @@ fn renumber_backfills_unnumbered_issues_append_only() {
 fn renumber_refuses_where_merge_serialization_owns_numbers() {
     let tmp = tempfile::tempdir().unwrap();
     let mut dit = workspace(tmp.path());
-    dit.set_numbering(Numbering::OnMerge).unwrap();
+    dit.set_numbering(Numbering::OnMerge, "").unwrap();
 
     let err = dit.renumber().unwrap_err();
     assert!(
@@ -453,11 +453,11 @@ fn doctor_warns_about_unnumbered_issues_only_where_backfill_applies() {
 
     // A legacy unnumbered issue under `local` numbering: doctor points at
     // the way out (ADR 0009).
-    dit.set_numbering(Numbering::OnMerge).unwrap();
+    dit.set_numbering(Numbering::OnMerge, "").unwrap();
     let mut tx = dit.transaction("farid").unwrap();
     tx.create_issue(draft_with("Legacy", "Body.")).unwrap();
     tx.commit("create").unwrap();
-    dit.set_numbering(Numbering::Local).unwrap();
+    dit.set_numbering(Numbering::Local, "").unwrap();
 
     let warned = dit.doctor();
     assert!(
@@ -478,7 +478,7 @@ fn doctor_warns_about_unnumbered_issues_only_where_backfill_applies() {
     );
 
     // And under `on-merge` a fresh unnumbered issue is by design: no warn.
-    dit.set_numbering(Numbering::OnMerge).unwrap();
+    dit.set_numbering(Numbering::OnMerge, "").unwrap();
     let mut tx = dit.transaction("farid").unwrap();
     tx.create_issue(draft_with("Bot numbers me at merge", "Body."))
         .unwrap();
@@ -560,7 +560,7 @@ Seen on Safari too.
     let mut dit = Dit::open(tmp.path()).unwrap();
     assert_eq!(dit.layout(), DataLayout::DotDir, "detected as legacy");
 
-    let report = dit.migrate_layout(DataLayout::Root).unwrap();
+    let report = dit.migrate_layout(DataLayout::Root, "").unwrap();
     assert_eq!(report.roots_moved, 1, "{report:?}");
     assert_eq!(report.bodies_renamed, 1, "{report:?}");
 
@@ -607,7 +607,7 @@ fn migrate_layout_refuses_when_the_layout_is_already_current() {
     let mut dit = workspace(tmp.path());
     // The `workspace()` fixture carries no legacy `.dit/issues/`, so it
     // detects as the root layout already.
-    let err = dit.migrate_layout(DataLayout::Root).unwrap_err();
+    let err = dit.migrate_layout(DataLayout::Root, "").unwrap_err();
     assert!(err.to_string().contains("already"), "{err}");
 }
 

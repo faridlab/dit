@@ -19,7 +19,7 @@ use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use dit_core::team::{Invites, NewAccount, Role, Sessions, Team, SESSION_IDLE_DAYS};
+use dit_core::team::{Invites, NewAccount, Resets, Role, Sessions, Team, SESSION_IDLE_DAYS};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -41,11 +41,24 @@ const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
 const SETUP_VALID_FOR: Duration = Duration::from_secs(60 * 60);
 
 /// Who made a request, as the guard established it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Actor {
     pub alias: String,
     pub name: String,
     pub role: Role,
+    /// The session the request came on, to ask again whether it still
+    /// stands once a change has waited its turn.
+    session: String,
+}
+
+// The session is a key to the account; it never reaches a log.
+impl std::fmt::Debug for Actor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Actor")
+            .field("alias", &self.alias)
+            .field("role", &self.role)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Everything team mode needs, shared by the hub and every workspace router.
@@ -59,8 +72,8 @@ pub struct TeamGate {
     failures: Mutex<HashMap<String, (u32, Instant)>>,
     /// The first admin's one-time setup token, until it is used or expires.
     setup: Mutex<Option<(String, Instant)>>,
-    /// Held while the accounts or invites file is read, changed and written,
-    /// so two admins clicking at once cannot lose one change.
+    /// Held while the accounts, invites or reset links file is read, changed
+    /// and written, so two admins clicking at once cannot lose one change.
     editing: Mutex<()>,
 }
 
@@ -105,6 +118,43 @@ impl TeamGate {
         Ok(token)
     }
 
+    /// A one-time link that lets `alias` set a new password, made by the
+    /// server's operator from the terminal, for an admin nobody is left to
+    /// help. The account is not touched until it is used.
+    pub fn operator_reset_link(&self, alias: &str) -> Result<String, dit_core::DitError> {
+        let _editing = self.editing.lock().unwrap_or_else(PoisonError::into_inner);
+        // Not an alias anybody can have.
+        Ok(self.new_reset_link(alias, "(the server)")?.0)
+    }
+
+    /// A reset link for `alias`, by `by`, and when it stops working (seconds
+    /// since the epoch). The caller holds `editing` and has made sure that
+    /// `by` may.
+    fn new_reset_link(&self, alias: &str, by: &str) -> Result<(String, i64), dit_core::DitError> {
+        if Team::load(&self.config_dir)?.get(alias).is_none() {
+            return Err(dit_core::DitError::Missing(format!("person `{alias}`")));
+        }
+        let (token, expires) = Resets::load(&self.config_dir)?.create(alias, by, time_now())?;
+        tracing::info!("password reset link for `{alias}` made by `{by}`");
+        Ok((format!("{}/#/reset/{token}", self.origin), expires))
+    }
+
+    /// Whether `by` is still signed in and an admin. The guard answers before
+    /// a change waits for `editing`, and either can end during the wait, so a
+    /// change to people or their links asks again once it holds the lock.
+    fn still_admin(&self, by: &Actor) -> Result<bool, dit_core::DitError> {
+        let team = Team::load(&self.config_dir)?;
+        let account = self.sessions().check_now(&by.session, &team);
+        Ok(account.is_some_and(|a| a.role.can_admin()))
+    }
+
+    /// End the invites and the reset links `alias` made for others. The
+    /// caller holds `editing`.
+    fn end_made_by(&self, alias: &str) -> Result<(), dit_core::DitError> {
+        Invites::load(&self.config_dir)?.end_where(|i| i.by == alias)?;
+        Resets::load(&self.config_dir)?.end_where(|r| r.by == alias)
+    }
+
     /// Use up the setup token if `offered` is it and it has not expired.
     fn take_setup_token(&self, offered: &str) -> bool {
         let mut setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
@@ -138,9 +188,13 @@ impl TeamGate {
         if !path.contains("/api/") {
             return next.run(req).await;
         }
-        // Signing in and the first admin's setup are how a person gets a
-        // session; they cannot require one.
-        if path == "/api/auth/login" || path == "/api/auth/setup" || path == "/api/auth/join" {
+        // Signing in, and the links for the first admin, a new person and a
+        // forgotten password, are how a person gets a session; they cannot
+        // require one.
+        if matches!(
+            path.as_str(),
+            "/api/auth/login" | "/api/auth/setup" | "/api/auth/join" | "/api/auth/reset"
+        ) {
             return next.run(req).await;
         }
         let Some(actor) = self.actor(&req) else {
@@ -199,6 +253,7 @@ impl TeamGate {
             alias: account.alias,
             name: account.name,
             role: account.role,
+            session: id,
         })
     }
 
@@ -428,33 +483,31 @@ pub async fn login(
     let alias = body.alias.trim().to_ascii_lowercase();
     let keys = [
         (format!("alias:{alias}"), LOGIN_FAILURES_ALLOWED),
-        (
-            format!("address:{}", client_address(&headers)),
-            ADDRESS_FAILURES_ALLOWED,
-        ),
+        address_key(&headers),
     ];
     if let Some(wait) = gate.held_back(&keys) {
-        let mut res = refuse(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too many attempts — wait a few minutes and try again",
-        );
-        if let Ok(value) = HeaderValue::from_str(&wait.to_string()) {
-            res.headers_mut().insert(header::RETRY_AFTER, value);
-        }
-        return res;
+        return too_many_attempts(wait);
     }
     // Argon2 is deliberately slow; keep it off the async workers.
-    let config = gate.config_dir.clone();
+    let worker = gate.clone();
     let checking = alias.clone();
-    let verified = tokio::task::spawn_blocking(move || {
-        Team::load(&config)
-            .ok()
-            .and_then(|team| team.verify(&checking, &body.password).cloned())
+    let signed_in = tokio::task::spawn_blocking(move || {
+        let team = Team::load(&worker.config_dir).ok()?;
+        let account = team.verify(&checking, &body.password)?;
+        // A password replaced while it was being checked opens nothing: the
+        // reset has already ended the sessions this one would join.
+        let _editing = worker
+            .editing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = Team::load(&worker.config_dir).ok()?;
+        team.same_password(&now, &checking)
+            .then(|| signed_in(&worker, account))
     })
     .await
     .ok()
     .flatten();
-    let Some(account) = verified else {
+    let Some(response) = signed_in else {
         gate.record_failure(&keys);
         tracing::warn!("failed sign-in for `{alias}`");
         // One answer for "no such person" and "wrong password".
@@ -464,7 +517,25 @@ pub async fn login(
         );
     };
     gate.forget_failures(&alias);
-    signed_in(&gate, &account)
+    response
+}
+
+fn address_key(headers: &axum::http::HeaderMap) -> (String, u32) {
+    (
+        format!("address:{}", client_address(headers)),
+        ADDRESS_FAILURES_ALLOWED,
+    )
+}
+
+fn too_many_attempts(wait: u64) -> Response {
+    let mut res = refuse(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too many attempts — wait a few minutes and try again",
+    );
+    if let Ok(value) = HeaderValue::from_str(&wait.to_string()) {
+        res.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    res
 }
 
 #[derive(Deserialize)]
@@ -631,6 +702,105 @@ pub async fn join(gate: Option<Arc<TeamGate>>, body: JoinDto) -> Response {
     }
 }
 
+/// `POST /api/people/{alias}/reset` (admin): a link for a person who forgot
+/// their password, shown this once. The admin never learns the password.
+pub async fn create_reset(gate: Option<Arc<TeamGate>>, by: Actor, alias: String) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
+    match gate.still_admin(&by) {
+        Ok(true) => {}
+        Ok(false) => return no_longer_admin(),
+        Err(e) => return dit_error(e),
+    }
+    match gate.new_reset_link(&alias, &by.alias) {
+        Ok((url, expires)) => (
+            StatusCode::CREATED,
+            Json(json!({ "url": url, "alias": alias, "expires": expires })),
+        )
+            .into_response(),
+        Err(e) => dit_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ResetDto {
+    token: String,
+    password: String,
+}
+
+// Neither the token nor the password reaches a log.
+impl std::fmt::Debug for ResetDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResetDto").finish_non_exhaustive()
+    }
+}
+
+/// `POST /api/auth/reset`: a person arrives by a reset link and sets a new
+/// password. Every session they had ends, and they are signed in here.
+pub async fn reset_password(
+    gate: Option<Arc<TeamGate>>,
+    headers: axum::http::HeaderMap,
+    body: ResetDto,
+) -> Response {
+    let Some(gate) = gate else {
+        return not_a_team_server();
+    };
+    let keys = [address_key(&headers)];
+    if let Some(wait) = gate.held_back(&keys) {
+        return too_many_attempts(wait);
+    }
+    let worker = gate.clone();
+    let reset = tokio::task::spawn_blocking(move || {
+        let _editing = worker
+            .editing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut team = Team::load(&worker.config_dir)?;
+        let mut resets = Resets::load(&worker.config_dir)?;
+        // The link first: a bad one gets one answer, whatever else was sent
+        // and whoever it was for.
+        let account = resets
+            .peek(&body.token, time_now())
+            .and_then(|alias| team.get(alias))
+            .cloned();
+        let Some(account) = account else {
+            return Ok(None);
+        };
+        // Then the password, before the link is used up.
+        dit_core::team::check_password(&body.password)?;
+        // The new password last: a step that fails leaves the old one, with
+        // nobody signed in, never a new one beside sessions that go on.
+        worker.sessions().end_all_for(&account.alias)?;
+        resets.take(&body.token, time_now())?;
+        // A reset is what follows a stolen session: the links that session
+        // could have made go too.
+        worker.end_made_by(&account.alias)?;
+        team.set_password(&account.alias, &body.password)?;
+        worker.forget_failures(&account.alias);
+        tracing::info!("`{}` set a new password from a reset link", account.alias);
+        Ok(Some(signed_in(&worker, &account)))
+    })
+    .await;
+    match reset {
+        Ok(Ok(Some(response))) => response,
+        Ok(Ok(None)) => {
+            gate.record_failure(&keys);
+            refuse(
+                StatusCode::FORBIDDEN,
+                "this reset link is used or expired — ask an admin for a new one",
+            )
+        }
+        Ok(Err(dit_core::DitError::Refuse(why))) => refuse(StatusCode::BAD_REQUEST, &why),
+        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Err(_) => refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the password was not changed",
+        ),
+    }
+}
+
 fn time_now() -> dit_core::team::Now {
     dit_core::team::now()
 }
@@ -654,11 +824,17 @@ pub async fn create_invite(gate: Option<Arc<TeamGate>>, by: Actor, body: NewInvi
             .editing
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        Invites::load(&worker.config_dir)?.create(role, &by.alias, time_now())
+        if !worker.still_admin(&by)? {
+            return Ok(None);
+        }
+        Invites::load(&worker.config_dir)?
+            .create(role, &by.alias, time_now())
+            .map(Some)
     })
     .await;
     match made {
-        Ok(Ok((token, invite))) => (
+        Ok(Ok(None)) => no_longer_admin(),
+        Ok(Ok(Some((token, invite)))) => (
             StatusCode::CREATED,
             Json(json!({
                 "url": format!("{}/#/join/{token}", gate.origin),
@@ -668,7 +844,9 @@ pub async fn create_invite(gate: Option<Arc<TeamGate>>, by: Actor, body: NewInvi
             })),
         )
             .into_response(),
-        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Ok(Err::<_, dit_core::DitError>(e)) => {
+            refuse(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())
+        }
         Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "the invite was not made"),
     }
 }
@@ -735,7 +913,12 @@ pub struct RoleDto {
 
 /// `PATCH /api/people/{alias}` (admin): a new role, applied to their open
 /// sessions at once.
-pub async fn set_role(gate: Option<Arc<TeamGate>>, alias: String, body: RoleDto) -> Response {
+pub async fn set_role(
+    gate: Option<Arc<TeamGate>>,
+    by: Actor,
+    alias: String,
+    body: RoleDto,
+) -> Response {
     let Some(gate) = gate else {
         return not_a_team_server();
     };
@@ -743,7 +926,20 @@ pub async fn set_role(gate: Option<Arc<TeamGate>>, alias: String, body: RoleDto)
         return refuse(StatusCode::BAD_REQUEST, "a role is viewer, member or admin");
     };
     let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
-    match Team::load(&gate.config_dir).and_then(|mut t| t.set_role(&alias, role)) {
+    match gate.still_admin(&by) {
+        Ok(true) => {}
+        Ok(false) => return no_longer_admin(),
+        Err(e) => return dit_error(e),
+    }
+    let changed = Team::load(&gate.config_dir).and_then(|mut t| {
+        t.set_role(&alias, role)?;
+        if role.can_admin() {
+            return Ok(());
+        }
+        // No longer an admin: no way back in, and no key to an account.
+        gate.end_made_by(&alias)
+    });
+    match changed {
         Ok(()) => Json(json!({ "alias": alias, "role": role.as_str() })).into_response(),
         Err(e) => dit_error(e),
     }
@@ -751,18 +947,32 @@ pub async fn set_role(gate: Option<Arc<TeamGate>>, alias: String, body: RoleDto)
 
 /// `DELETE /api/people/{alias}` (admin): off the server, signed out now.
 /// Their commits keep their name.
-pub async fn remove_person(gate: Option<Arc<TeamGate>>, alias: String) -> Response {
+pub async fn remove_person(gate: Option<Arc<TeamGate>>, by: Actor, alias: String) -> Response {
     let Some(gate) = gate else {
         return not_a_team_server();
     };
     let _editing = gate.editing.lock().unwrap_or_else(PoisonError::into_inner);
-    match Team::load(&gate.config_dir).and_then(|mut t| t.remove(&alias)) {
-        Ok(()) => {
-            let _ = gate.sessions().end_all_for(&alias);
-            StatusCode::NO_CONTENT.into_response()
-        }
+    match gate.still_admin(&by) {
+        Ok(true) => {}
+        Ok(false) => return no_longer_admin(),
+        Err(e) => return dit_error(e),
+    }
+    let removed = Team::load(&gate.config_dir).and_then(|mut t| {
+        t.remove(&alias)?;
+        let _ = gate.sessions().end_all_for(&alias);
+        gate.end_made_by(&alias)?;
+        // A link for them must not open the next account with this alias.
+        Resets::load(&gate.config_dir)?.end_where(|r| r.alias == alias)
+    });
+    match removed {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => dit_error(e),
     }
+}
+
+/// The answer to a change whose maker stopped being an admin while it waited.
+fn no_longer_admin() -> Response {
+    refuse(StatusCode::FORBIDDEN, "only an admin can change this")
 }
 
 /// A facade error as a response: refusals are conflicts the page shows,
@@ -803,5 +1013,90 @@ pub async fn me(actor: Option<Extension<Actor>>) -> Response {
         }))
         .into_response(),
         None => not_a_team_server(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// A server with the admins `farid` and `boss` and the member `dina`.
+    fn gate(config: &Path) -> Arc<TeamGate> {
+        let mut team = Team::load(config).unwrap();
+        for (alias, role) in [
+            ("farid", Role::Admin),
+            ("boss", Role::Admin),
+            ("dina", Role::Member),
+        ] {
+            team.add(
+                NewAccount {
+                    alias: alias.into(),
+                    name: alias.into(),
+                    email: format!("{alias}@example.com"),
+                    role,
+                },
+                "a password for them",
+            )
+            .unwrap();
+        }
+        TeamGate::open("https://dit.example.com", config).unwrap()
+    }
+
+    /// `alias` as the guard lets them through, on a new session.
+    fn let_through(gate: &TeamGate, alias: &str) -> Actor {
+        let id = gate.sessions().start_now(alias).unwrap();
+        let req = Request::builder()
+            .header(header::COOKIE, format!("{SESSION_COOKIE}={id}"))
+            .body(Body::empty())
+            .unwrap();
+        gate.actor(&req).unwrap()
+    }
+
+    /// The guard answers before a change waits its turn. An admin who was
+    /// removed or lost the role while waiting, or whose sessions ended with
+    /// a password reset, changes nothing when the turn comes.
+    #[tokio::test]
+    async fn a_change_that_waited_is_refused_when_its_maker_is_no_longer_an_admin() {
+        for ended in ["removed", "demoted", "signed out"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let gate = gate(tmp.path());
+            let boss = let_through(&gate, "boss");
+            let mut team = Team::load(tmp.path()).unwrap();
+            match ended {
+                "removed" => team.remove("boss").unwrap(),
+                "demoted" => team.set_role("boss", Role::Member).unwrap(),
+                _ => gate.sessions().end_all_for("boss").unwrap(),
+            }
+
+            let some = || Some(gate.clone());
+            let role = |role: &str| RoleDto { role: role.into() };
+            let invite = NewInviteDto {
+                role: "admin".into(),
+            };
+            for answer in [
+                create_reset(some(), boss.clone(), "farid".into()).await,
+                create_invite(some(), boss.clone(), invite).await,
+                set_role(some(), boss.clone(), "dina".into(), role("admin")).await,
+                remove_person(some(), boss.clone(), "dina".into()).await,
+            ] {
+                assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{ended}");
+            }
+
+            assert!(!tmp.path().join(dit_core::team::RESETS_FILE).exists());
+            assert!(!tmp.path().join(dit_core::team::INVITES_FILE).exists());
+            let team = Team::load(tmp.path()).unwrap();
+            assert_eq!(team.get("dina").unwrap().role, Role::Member);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_admin_s_own_change_goes_through() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gate = gate(tmp.path());
+        let farid = let_through(&gate, "farid");
+        let made = create_reset(Some(gate.clone()), farid.clone(), "dina".into()).await;
+        assert_eq!(made.status(), StatusCode::CREATED);
+        assert!(!format!("{farid:?}").contains(&farid.session));
     }
 }

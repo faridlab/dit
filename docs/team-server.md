@@ -43,7 +43,7 @@ work needs a separate team server, with its own user, folders, port and name.
 | `/usr/local/bin/dit` | The binary the service runs, owned by root. Each clone's merge driver names this path, so keep it fixed. |
 | `/usr/local/lib/dit/dit-<version>` | A copy of each version you installed, for rolling back |
 | `/var/lib/dit/workspaces` | `--root`: the clones |
-| `/var/lib/dit/config` | `XDG_CONFIG_HOME`. DIT keeps `dit/workspaces.yaml` and `dit/team/` (accounts, sessions, invites) in it. |
+| `/var/lib/dit/config` | `XDG_CONFIG_HOME`. DIT keeps `dit/workspaces.yaml` and `dit/team/` (accounts, sessions, invite and password reset links) in it. |
 | `/var/lib/dit/home` | The `dit` user's home: its SSH key, `known_hosts` and SSH settings |
 
 `HOME` must be the home folder the user has in `/etc/passwd`. DIT makes the deploy key under `HOME`, but `ssh` looks for
@@ -207,13 +207,32 @@ When the list still says **In sync** a minute later, remove the old key from the
 | `member` | Also write: issues, docs, comments, claims, the board. The page offers this role first, so change it for a viewer. |
 | `admin` | Also manage people, invites, workspaces and settings, and see the deploy key |
 
-- **Who made a change.** DIT shows the person. In git the commit's author is the server (`dit <dit@dit.local>`), and
-  the person is in the message, as `Dit-Author: <alias>`. To show another server name on the forge, set `user.name` and
-  `user.email` with `git config` in that clone.
+- **Who made a change.** DIT shows the person by alias. From 0.21.0, git's author is the person, with the name and
+  email of their account, and the committer is the server (`dit <dit@dit.local>`); before, the server was both. The message ends with
+  `Dit-Author: <alias>`. An account without an email is recorded as `<alias>@dit.local`. To show another server name on
+  the forge, set `user.name` and `user.email` with `git config` in that clone.
+- **People type their own name and email**, and DIT does not check that the address is theirs. A forge shows a commit
+  under whichever of its accounts has that email, so look at the addresses in **Settings → People** after someone joins.
 - **Sessions** end when a person signs out, when an admin removes them, or after 30 days unused. A restart keeps them. A
   changed role applies at once.
-- **A forgotten password** cannot be reset. Remove the person and invite them again; with the same alias their work stays
-  theirs. The last admin cannot be removed, so keep two admins.
+- **A forgotten password** (from 0.21.0). In **Settings → People**, press the key button beside the person and send them
+  the link yourself. They choose the new password; you never see it. The link works once, for 24 hours, and a new link
+  ends the one before. Using it signs them out everywhere else. Until then the old password still works, so if someone
+  else may know it, remove the person instead and invite them again: with the same alias their work stays theirs.
+- **Links end with the admin who made them** (from 0.21.0). Removing an admin, taking the role away, or resetting an
+  admin's password ends the invites and reset links they made that nobody has used yet. Make new ones for the people
+  still waiting. Look at **Settings → People** afterwards for accounts you do not know.
+- **A link opened where DIT is already open** shows its form there, and leaves the address bar at once. Joining or setting
+  a password signs that browser in as the person the link was for; **Back to DIT** leaves the link unused.
+- **The last admin forgot theirs.** Nobody on the page can help, so make the link on the server, while DIT runs:
+
+  ```bash
+  as_dit /usr/local/bin/dit serve --public-url https://dit.example.com --reset-password farid
+  ```
+
+  It prints the link and exits. Run it as the `dit` user: as root it looks for the accounts in another folder.
+  Whoever can run commands as that user can do this for anyone, so keep that access small. Two admins avoid the need.
+  If the link is refused, an admin made or used another one in the same instant: run the command again.
 - **After repeated failed sign-ins** (5 for one alias, 50 from one address) sign-in waits up to 15 minutes.
 
 ## 7. AI sessions and developers
@@ -247,6 +266,7 @@ tar -C / -czf "/root/dit-$(date +%F).tar.gz" \
   --exclude=.dit-cache \
   --exclude=var/lib/dit/config/dit/team/sessions.json \
   --exclude=var/lib/dit/config/dit/team/invites.json \
+  --exclude=var/lib/dit/config/dit/team/resets.json \
   var/lib/dit usr/local/lib/dit etc/systemd/system/dit.service etc/caddy/Caddyfile
 systemctl start dit
 ```
@@ -254,8 +274,8 @@ systemctl start dit
 What is left out, and why:
 
 - `.dit-cache` is the index. DIT builds it again from git.
-- `sessions.json` and `invites.json`: an old copy would bring back sessions that were ended and links that were used.
-  Without them, everyone signs in again and you make new invite links.
+- `sessions.json`, `invites.json` and `resets.json`: an old copy would bring back sessions that were ended and links
+  that were used. Without them, everyone signs in again and you make new links.
 
 **Restore on a clean server.** Stop the old one first, or remove its key from the forge: two servers must not run from
 one backup. Then, as root:
@@ -307,21 +327,27 @@ journalctl -u dit -n 50
 as_dit dit -W plan doctor
 ```
 
-**Settings → Workspaces** shows each workspace's sync state; hold the pointer over **Needs attention** to see the file.
+**Settings → Workspaces** shows each workspace's sync state and what to do about it. Hold the pointer over **Needs
+attention** for the file or git's own words; `dit doctor` prints them too. Before 0.21.0 every forge problem showed as
+`offline`.
 
 | You see | It means | Do |
 | --- | --- | --- |
 | "Permission denied (publickey)" while adding a workspace | The forge does not have the key, or `HOME` is not the `dit` user's home | Add the deploy key. Compare `HOME` in the unit with `getent passwd dit`. |
 | "that repository is not a DIT workspace" | It has no `.dit/config.yaml` | Run `dit init` in it, push, add it again |
-| `offline` in the list | The last fetch or push failed: network, a removed key, a read-only key, or a changed host key. It does **not** say "Needs attention", so look for it. | `dit doctor` prints git's own message |
-| "REMOTE HOST IDENTIFICATION HAS CHANGED" | The forge has another host key, or someone is in between | Find the new fingerprint on the forge's site. Only if it matches: `as_dit ssh-keygen -R <host>`, then add the key as in step 5. |
+| "The forge cannot be reached right now" | The network or the forge is down for the moment | Nothing: DIT tries again. If it stays for hours, check the server's network and the forge's name. |
+| Needs attention, "refused this machine's key" | The key was removed from the repository, or replaced | Add the deploy key again, with write access |
+| Needs attention, "does not find the repository" | It was moved or deleted; a forge also says this when the key may not see it | Check the key first, then the address: `as_dit git -C /var/lib/dit/workspaces/plan remote -v` |
+| Needs attention, "does not accept changes" | The key can only read, or the branch is protected | Give the key write access, or let it push to the branch |
+| Needs attention, "a reason DIT does not recognise" | git failed with words DIT has no rule for. It asks for a person rather than stay quiet; the next sync that works clears it. | `dit doctor` prints git's own message |
+| Needs attention, "the forge's host key changed" | The forge has another host key, or someone is in between | Find the new fingerprint on the forge's site. Only if it matches: `as_dit ssh-keygen -R <host>`, then add the key as in step 5. |
 | Needs attention, `dirty tree` | A file in the server's clone was changed by hand | `as_dit git -C /var/lib/dit/workspaces/plan status`, then commit the file or put it back |
 | Needs attention, `needs a human` | The same lines were changed here and on the forge | [Finish the merge](#finish-a-merge) |
 | 502 in the browser | Caddy runs, DIT does not | `journalctl -u dit` |
 | "Address in use" | `--init` and the service at the same time, or another program | Stop one of them |
 | "this server only answers at its public address" | The name in the browser is not the one in `--public-url`, or the proxy changes `Host` | Make them the same |
 | "this request did not come from DIT's own page" | `--public-url` has another scheme, name or port than the browser | Make them the same |
-| Nobody can sign in; the journal says `accounts.json can be read by other users` | Its permissions were changed | `chmod 600` on the file it names, then `systemctl restart dit` |
+| Nobody can sign in; `dit doctor` or the journal says `accounts.json can be read by other users`, or that it cannot be read | Its permissions or its owner were changed | `chown dit:dit` and `chmod 600` on the file it names, then `systemctl restart dit` |
 | No certificate | DNS does not point here, or port 80 or 443 is closed | `journalctl -u caddy` |
 | Two issues have the same `#number` | Two clones made an issue at the same time | Use the `ref`, which never changes. From 0.21.0, `dit renumber --duplicates` in one clone repairs the numbers. |
 

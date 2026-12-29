@@ -21,7 +21,7 @@ import {
 import { Toaster } from "sonner";
 import { AppShell } from "./components/AppShell";
 import { TokenGate } from "./components/TokenGate";
-import { TeamGate } from "./components/TeamGate";
+import { type Arrival, readArrival, TeamGate } from "./components/TeamGate";
 import { Loading } from "./components/states";
 import { ApiError, probeSession, setTeamServer } from "./lib/api";
 import { captureTokenFromLocation, clearToken, getToken, setToken } from "./lib/auth";
@@ -51,6 +51,19 @@ export function App() {
     captureTokenFromLocation();
     return getToken() !== null ? "open" : "asking";
   });
+
+  // A setup, invite or reset link, read once and gone from the address bar.
+  // Opening one in a tab that already shows DIT changes only the fragment
+  // and loads nothing, so later links are listened for.
+  const [arrival, setArrival] = useState<Arrival>(() => readArrival());
+  useEffect(() => {
+    const onHash = () => {
+      const next = readArrival();
+      if (next.kind !== "sign-in") setArrival(next);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
 
   useEffect(() => {
     if (gate !== "asking") return;
@@ -97,17 +110,28 @@ export function App() {
     [],
   );
 
+  // Somebody signed in still gets the form of an invite or a reset link: an
+  // admin who forgot their own password opens it in the browser that made it.
+  // A setup link has nothing left to do then, and a local server (the one
+  // with a token) has no links.
+  const signedIn = gate === "open";
+  const linkHere = getToken() === null && (arrival.kind === "join" || arrival.kind === "reset");
+
   return (
     <QueryClientProvider client={queryClient}>
-      {gate === "open" ? (
-        <AppShell />
-      ) : gate === "sign-in" ? (
+      {gate === "sign-in" || (signedIn && linkHere) ? (
         <TeamGate
+          key={arrival.kind === "sign-in" ? "" : arrival.token}
+          arrival={arrival}
           onSignedIn={() => {
             queryClient.clear();
+            setArrival({ kind: "sign-in" });
             setGate("open");
           }}
+          onBack={signedIn ? () => setArrival({ kind: "sign-in" }) : undefined}
         />
+      ) : signedIn ? (
+        <AppShell />
       ) : gate === "token" ? (
         <TokenGate
           onUnlocked={(token) => {
