@@ -26,7 +26,7 @@ and read about 10% more with the new one.
 | Teach `dit issue show` as the first read | It has no budget. One of the 12 issues prints 27 KB, much of it field history |
 | A longer excerpt | Any length cuts some decision, and nothing says which |
 | Whole comments before the other sections | One long comment could push out the description or the code to read |
-| **Whole comments from the budget that is left** | One read is enough for most issues, no section loses room, and the page says what it still cuts |
+| **Whole comments from the budget that is left** | One read holds most issues, no section loses room, and the page says what it still cuts |
 
 ## Decision
 
@@ -55,3 +55,18 @@ A comment is still discussion. Showing all of it does not make it a decision.
 - Issues with more than five comments, or very long ones, still need a second read, and the page
   says so.
 - Pages that were complete before may now suggest a larger budget.
+
+## Verification
+
+The trial was repeated with whole comments and the new guide text, 24 sessions on the same 12
+issues, against the page of ADR 0039:
+
+- The page left nothing out for 9 of the 12 issues, before for 4.
+- Understanding did not change: 137 of 140 statements judged right, before 138.
+- Sessions read about 9% less (median over the issues), less on 8 of 12. That is about as much as with the page of
+  0.21.0. With 12 issues this is an indication, not a proof.
+- They read the issues around theirs as a page more often (29 times, before 2) and in full less
+  often (44 times, before 77).
+- They still opened their own issue in full in 23 of 24 sessions, before 24. The advice in the
+  guide did not change that. The task asked for a thorough check, which may be why; the sessions
+  do not say.
