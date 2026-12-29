@@ -52,7 +52,10 @@ and `dit-wasm` are not changed.
 Rules that apply to every text value:
 
 - **Plain text on one line.** No character for which `char::is_control` is true (this covers
-  line breaks and tabs). It is never rendered as Markdown or HTML.
+  line breaks and tabs), no line or paragraph separator (U+2028, U+2029: `not_single_line`), and
+  none of the controls that reorder text (U+202A to U+202E, U+2066 to U+2069:
+  `control_character`). Joiners and the direction marks U+200E, U+200F and U+061C are accepted:
+  scripts are written with them and they do not reorder what stands around them. It is never rendered as Markdown or HTML.
 - **Trimmed.** Leading and trailing white space is removed before a value is checked and
   written.
 - **Characters, not bytes.** The 280 limit counts Unicode scalar values (`chars().count()`).
@@ -100,7 +103,7 @@ reference can break later through no fault of the block.
 | State | `set` | `clear` |
 | --- | --- | --- |
 | `absent` | writes the block | does nothing |
-| `present` | replaces the six known keys, keeps unknown keys and comments | removes the key |
+| `present` | replaces the six known keys, keeps unknown keys, and comments as in 2.4 | removes the key |
 | `invalid`, lines parse as a mapping | same as `present` | removes the key |
 | `invalid`, `not_a_mapping`, `unparseable` or written twice | refused: "the stored AI context cannot be read — remove it first (`dit issue context clear`), or fix the file" | removes the key |
 | `unsupported_version` | refused: "this AI context was written for version N — upgrade DIT to change it" | refused, same message |
@@ -145,10 +148,18 @@ ai_context:
 ```
 
 A reader also accepts what a person may type: a flow list (`acceptance: [a, b]`), another
-indentation width, an indented `#` comment line, a comment after a value. A comment on the `ai_context:`
+indentation width, a `#` comment line at any indentation of at least one space, a comment after a
+value. A comment on the `ai_context:`
 line itself makes the lines below it unreadable, as for every nested key; when `set` fills such
 an empty key, the comment moves to its own line above. A writer rewrites a
 key only when its value changes, so a hand-written line DIT did not change stays as typed.
+
+In a list that changes, an item that stays keeps its line, its comment included. A comment line
+is never dropped: it moves with the item below it; when that item is gone it stays below the item
+that stood above it (or first, when there is none); one below the last item stays last. When the
+whole list goes, its comment lines stay where it stood. The one thing that cannot be kept is a
+comment on the same line as a value that was removed or reworded: `dit issue context set` names
+each of those on stderr, and the old text is in git.
 
 One sharp edge is deliberate (ADR 0041, Consequences): **a blank line inside the block makes
 the issue file unreadable**, as it does for any nested frontmatter in every released version
@@ -313,15 +324,19 @@ pub enum AiContextWriteError {
     Unsupported(String),
     #[error("the stored AI context cannot be read — remove it first (`dit issue context clear`), or fix the file")]
     Unreadable,
+    #[error("the AI context would not read back as given beside what the stored one holds — …")]
+    NotReadBack,
     #[error(transparent)]
     Frontmatter(#[from] FrontmatterError),
     #[error(transparent)]
     Time(#[from] TimeError),
 }
 
-/// Write the block. `Ok(false)` when the file already says exactly this.
+pub struct AiContextChange { pub changed: bool, pub dropped_comments: Vec<String> }
+
+/// Write the block. Unchanged when the file already says exactly this.
 pub fn set_ai_context(doc: &mut Document, context: &AiContext, updated_rfc3339: &str)
-    -> Result<bool, AiContextWriteError>;
+    -> Result<AiContextChange, AiContextWriteError>;
 /// Remove the block. `Ok(false)` when there is none.
 pub fn clear_ai_context(doc: &mut Document, updated_rfc3339: &str)
     -> Result<bool, AiContextWriteError>;
@@ -337,12 +352,14 @@ pub fn parse_ai_context_text(text: &str) -> Result<AiContextDraft, AiContextText
 
 1. `doc.get("ai_context")`: `None` or `Scalar(None)` → `Absent`. `Scalar(Some)` or `Seq` →
    `Invalid[Block, NotAMapping]`. `Map(lines)` → continue.
-2. The indentation is the run of spaces that starts the first line. A tab there, or any line
-   that does not start with that run, → `Invalid[Block, Unparseable]`. Remove the run from
-   every line.
+2. The indentation is the run of spaces that starts the first line that is neither blank nor a
+   comment. A tab there, or any other such line that does not start with that run, →
+   unparseable. Remove the run from every line except comments, which keep their whole line.
 3. Parse the result with `Document::parse("---\n" + lines + "\n---\n")`. The block is itself
    a frontmatter document: top-level keys holding scalars and lists. An error, or a body that
-   is not empty (a `---` line inside the block), → `Invalid[Block, Unparseable]`.
+   is not empty (a `---` line inside the block), → unparseable. Before answering
+   `Invalid[Block, Unparseable]`, look for a `version:` line no deeper than the keys: one that
+   names another version → `Unsupported`, so that `clear` never removes a later version's block.
 4. `version`: absent or empty → `Invalid[Version, Missing]`; a list or a mapping →
    `Invalid[Version, NotSingleLine]`; a scalar other than `1` → `Unsupported`.
 5. `summary`: absent or empty → `[Summary, Missing]`; a list or a mapping →
@@ -365,11 +382,14 @@ pub fn parse_ai_context_text(text: &str) -> Result<AiContextDraft, AiContextText
 4. For `version`, `summary`, then the four lists, in that order: skip the key when the inner
    document already holds the same parsed value. Otherwise `set_raw("version", "1")` (the bare
    digit: `serialize_scalar` would quote it) and `set_raw("summary", serialize_scalar(v))`; for a list, `remove(key)` when it is empty, else
-   `set_block(key, ["  - " + serialize_scalar(item), …])`. Pointers are written through
+   `set_block` with the old line of every item that stays and `"- " + serialize_scalar(item)`, as
+   deep as the others, for a new one. Comments: 2.4. Pointers are written through
    `serialize_scalar` too (`billing:src/**` has no `": "` and stays bare).
-5. Serialize the inner document, drop its two `---` lines, put the indentation back, and call
-   `doc.set_block("ai_context", lines)`.
-6. If the inner document did not change, return `Ok(false)` and leave the file alone. Otherwise set `updated` and return `Ok(true)`.
+5. If the inner document did not change, return `changed: false` and leave the file alone.
+6. On a copy of the document: serialize the inner document, drop its two `---` lines, put the
+   indentation back, call `set_block("ai_context", lines)` and set `updated`. Parse the result: when
+   it does not read as the context that was asked for → `Err(NotReadBack)`, and nothing changed.
+   Otherwise return `changed: true` and the comments the block held before and holds no more.
 
 `clear_ai_context`: `Absent` → `Ok(false)`; `Unsupported` → `Err`; otherwise `doc.remove`,
 set `updated`, `Ok(true)`.
@@ -448,22 +468,22 @@ Search (the FTS table) does not cover the block in version 1.
 
 ```rust
 /// Write the issue's AI context, leaving every other byte of the file alone.
-/// `Ok(false)` when the file already says this; nothing is staged then.
-pub fn set_ai_context(&mut self, id: &IssueId, context: &AiContext) -> Result<bool, StoreError>;
+/// Nothing is staged when the file already says this.
+pub fn set_ai_context(&mut self, id: &IssueId, context: &AiContext) -> Result<AiContextChange, StoreError>;
 /// Remove it. `Ok(false)` when the issue has none.
 pub fn clear_ai_context(&mut self, id: &IssueId) -> Result<bool, StoreError>;
 ```
 
 Both follow `set_fields` (`:460-478`): `issue_body`, `current_bytes`, `Document::parse`, the
-`dit-parse` function with `format_rfc3339(self.now)`, `push_staged` only when it returned
-`true`. `StoreError` gains `AiContext(#[from] dit_parse::AiContextWriteError)`.
+`dit-parse` function with `format_rfc3339(self.now)`, `push_staged` only when it changed
+something. `StoreError` gains `AiContext(#[from] dit_parse::AiContextWriteError)`.
 
 `crates/dit-core/src/ai_context.rs`, in `impl Transaction`:
 
 ```rust
 /// Stage the issue's AI context. The draft is checked here: a draft that breaks
 /// a rule of the schema, or whose summary repeats the title, is refused.
-pub fn set_ai_context(&mut self, id: &IssueId, draft: AiContextDraft) -> Result<bool, DitError>;
+pub fn set_ai_context(&mut self, id: &IssueId, draft: AiContextDraft) -> Result<AiContextChange, DitError>;
 /// Stage its removal.
 pub fn clear_ai_context(&mut self, id: &IssueId) -> Result<bool, DitError>;
 ```
@@ -1048,10 +1068,15 @@ file by hand.
 - **A code pointer is as reachable as its root.** Whether a file matches the glob is not looked up,
   the same as for a `dit-map` entry.
 
+- **A team server holds a colliding block whole** (ADR 0040). Run with the built binary: the held
+  branch is made, saving goes on, a developer meets one conflict over the whole block, and after
+  the merge the server reads the settled one. `crates/dit-cli/tests/cli.rs` keeps it.
+
 ### Known gaps
 
+- `NotReadBack` is a safeguard: 400,000 generated blocks were set without reaching it, so no test
+  shows it.
 - The browser's field history and activity list print an `ai_context` change as its two raw values
   until the web section is built.
 - An older client keeping the block was run with `dit 0.12.0` and `0.21.0` only, through the CLI.
 - An older client's merge driver writes the conflict in the old one-line form.
-- The team server's handling of held changes (ADR 0040) was not run against a conflicted block.

@@ -112,7 +112,8 @@ is the only form; there is no fence.
 
 All text together is at most 4000 bytes, so a block fits the default budget of the context
 page (held by a test with a full block in three-byte characters and eight titled pages; only a
-text made mostly of quotes and backslashes, which JSON doubles, could pass it). Text is plain: no Markdown, no line breaks, no control characters. A page path
+text made mostly of quotes and backslashes, which JSON doubles, could pass it). Text is plain: no Markdown, no line breaks, no
+control characters, none of the controls that reorder text. A page path
 is what a wiki link names (`docs/decisions/draft-retention.md`). A code pointer is a
 code root's name and a glob inside it. Neither can be a URL, a command or a path outside the
 workspace (I7).
@@ -124,7 +125,7 @@ workspace (I7).
 | No key, or an empty key | `absent` | Nothing; the body is the description | Yes |
 | A block that follows the schema | `present` | The block | Yes |
 | A block that breaks a rule, or a value that is not a mapping | `invalid` | The problems, never the content as a brief | Yes when its lines are `key: value` entries. Otherwise remove it first, or fix the file |
-| `version` other than `1` | `unsupported_version` | The version it names | No. Upgrade DIT, or edit the file |
+| `version` other than `1`, also when the other lines cannot be read | `unsupported_version` | The version it names | No. Upgrade DIT, or edit the file |
 
 An invalid block never makes the issue unreadable: the issue parses and its other fields work.
 Unknown keys inside a version 1 block are ignored by readers and kept byte for byte by
@@ -132,7 +133,10 @@ writers, like unknown frontmatter keys one level up.
 
 **Writing.** Through the transaction only: `set_ai_context` replaces the known keys and keeps
 everything else in the block, `clear_ai_context` removes the key. Setting a block equal to the
-stored one writes nothing. A summary equal to the title is refused. There is no partial patch:
+stored one writes nothing. In a list that changes, the items that stay keep their lines and
+every comment line stays; a comment on the line of a value that was removed or reworded goes with
+it, and the command names it. The result is read back before it is saved, and refused when it
+does not say what was asked. A summary equal to the title is refused. There is no partial patch:
 the author sends the whole brief, which is at most 37 short strings.
 
 **Merging.** The existing rule stands: two different edits of the block are a conflict on the

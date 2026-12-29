@@ -2423,7 +2423,7 @@ pub struct Transaction<'a> { /* ... */ }
 impl<'a> Transaction<'a> {
     pub fn create_issue(&mut self, draft: IssueDraft) -> Result<IssueId>;
     pub fn set_fields(&mut self, id: &IssueId, patch: FieldPatch) -> Result<()>;
-    pub fn set_ai_context(&mut self, id: &IssueId, draft: AiContextDraft) -> Result<bool>;   // ADR 0041; false: nothing to change
+    pub fn set_ai_context(&mut self, id: &IssueId, draft: AiContextDraft) -> Result<AiContextChange>;   // ADR 0041; whether it changes, comments not kept
     pub fn clear_ai_context(&mut self, id: &IssueId) -> Result<bool>;
     pub fn comment(&mut self, id: &IssueId, body: &str, reply_to: Option<&IssueId>) -> Result<CommentId>;
     pub fn write_doc(&mut self, slug: &DocSlug, content: &Markdown) -> Result<()>;
