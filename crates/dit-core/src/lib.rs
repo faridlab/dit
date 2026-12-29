@@ -511,11 +511,14 @@ impl<'a> Transaction<'a> {
             number_cursor: _,
         } = self;
         let root = dit.repo.root();
-        let rel_paths: Vec<String> = store_tx.paths().map(|p| rel_to_root(root, p)).collect();
+        let rel_paths: Vec<String> = store_tx
+            .writes()
+            .map(|(p, _)| rel_to_root(root, p))
+            .collect();
         if rel_paths.is_empty() {
             return Ok(None);
         }
-        refuse_old_files(&dit.repo, &rel_paths)?;
+        refuse_unsafe_save(&dit.repo, &rel_paths)?;
         let changeset = store_tx.finish()?;
         let result =
             Self::commit_and_absorb(dit, changeset, &rel_paths, prev_head.as_deref(), message);
@@ -534,8 +537,11 @@ impl<'a> Transaction<'a> {
         prev_head: Option<&str>,
         message: &str,
     ) -> Result<Option<String>, DitError> {
-        match dit.commit_as(&changeset.author, message, rel_paths) {
-            Ok(Some(head)) => {
+        match dit.commit_as(prev_head, &changeset.author, message, rel_paths) {
+            Ok(saved) => {
+                let Some(head) = saved.commit else {
+                    return Ok(None);
+                };
                 if let Err(e) = dit.absorb_commit(prev_head, &head) {
                     // The commit itself succeeded. Git is the source of truth
                     // and the index is a rebuildable cache, so a failed absorb
@@ -546,10 +552,9 @@ impl<'a> Transaction<'a> {
                 }
                 Ok(Some(head))
             }
-            Ok(None) => Ok(None),
             Err(e) => {
                 changeset.rollback();
-                Err(e.into())
+                Err(e)
             }
         }
     }
@@ -565,15 +570,24 @@ impl<'a> Transaction<'a> {
 }
 
 impl Dit {
-    /// Commit exactly `paths` as `author`, a DIT alias; empty names nobody.
+    /// Commit exactly `paths`, read at the commit `base`, as `author`, a DIT
+    /// alias; empty names nobody.
     pub(crate) fn commit_as(
         &self,
+        base: Option<&str>,
         author: &str,
         message: &str,
         paths: &[String],
-    ) -> Result<Option<String>, dit_vcs::VcsError> {
+    ) -> Result<dit_vcs::Saved, DitError> {
         let (message, by) = self.attributed(author, message);
-        self.repo.commit_paths(paths, &message, by.as_ref())
+        self.repo
+            .commit_paths(base, paths, &message, by.as_ref())
+            .map_err(|e| match e {
+                dit_vcs::VcsError::BranchMoved => {
+                    DitError::Refuse(format!("nothing was saved: {e} — try again"))
+                }
+                other => other.into(),
+            })
     }
 
     /// The message and the git author of a commit `author` makes. The alias
@@ -604,8 +618,9 @@ impl Dit {
         message: &str,
         files: &[(String, String)],
     ) -> Result<(), DitError> {
+        let base = self.repo.head().ok();
         let paths: Vec<String> = files.iter().map(|(rel, _)| rel.clone()).collect();
-        refuse_old_files(&self.repo, &paths)?;
+        refuse_unsafe_save(&self.repo, &paths)?;
         let mut before = Vec::new();
         let result = files
             .iter()
@@ -614,7 +629,7 @@ impl Dit {
                 before.push((file.clone(), std::fs::read(&file).ok()));
                 atomic::write(&file, text).map_err(DitError::from)
             })
-            .and_then(|()| Ok(self.commit_as(author, message, &paths).map(drop)?));
+            .and_then(|()| self.commit_as(base.as_deref(), author, message, &paths));
         if result.is_err() {
             for (file, previous) in before {
                 let _ = match previous {
@@ -623,7 +638,7 @@ impl Dit {
                 };
             }
         }
-        result
+        result.map(drop)
     }
 
     /// The person behind `alias` on a team server, as git's author. An alias
@@ -780,6 +795,36 @@ pub(crate) fn refuse_midway(repo: &Repo) -> Result<(), DitError> {
     }
 }
 
+/// How long a save waits for another git to finish with the index: a `git
+/// status` holds it for a moment, a commit with an open editor for minutes.
+const GIT_IS_BRIEF: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Wait for a git that has the index for a moment; the lock it still holds
+/// after [`GIT_IS_BRIEF`].
+pub(crate) fn wait_for_git(repo: &Repo) -> Option<PathBuf> {
+    let deadline = std::time::Instant::now() + GIT_IS_BRIEF;
+    while std::time::Instant::now() < deadline {
+        repo.index_lock()?;
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    repo.index_lock()
+}
+
+/// Refuse a save that would undo somebody's work: a file here is older than
+/// the last commit, or a git is at work. That git may be a commit somebody is
+/// still writing, and a save in between would make it fail.
+pub(crate) fn refuse_unsafe_save(repo: &Repo, paths: &[String]) -> Result<(), DitError> {
+    if let Some(lock) = wait_for_git(repo) {
+        return Err(DitError::Refuse(format!(
+            "nothing was saved: another git is at work in this workspace, or was stopped in the \
+             middle and left {}. Try again when it has finished. On a team server, ask whoever \
+             runs it.",
+            lock.display()
+        )));
+    }
+    refuse_old_files(repo, paths)
+}
+
 /// Refuse to save over files that are older than the last commit: the branch
 /// moved and this folder did not, so what DIT read is not what is committed,
 /// and saving an edit of it would undo that commit's change.
@@ -803,11 +848,11 @@ pub(crate) fn refuse_old_files(repo: &Repo, paths: &[String]) -> Result<(), DitE
     } else {
         format!(
             "nothing was saved: `{path}`{more} is older here than in the last commit, and saving \
-             it would undo that commit's change. Run \
-             `git restore --source=HEAD --staged --worktree -- '{path}'` to take the committed \
-             text (this drops edits you made to it by hand and did not commit), or commit the \
-             file with git to keep the text here, then try again. On a team server, ask whoever \
-             runs it."
+             it would undo that commit's change. If the text here is the one to keep, commit the \
+             file with git. If not, \
+             `git restore --source=HEAD --staged --worktree -- '{path}'` takes the committed \
+             text; edits made here by hand and not committed are then lost. Then try again. On a \
+             team server, ask whoever runs it."
         )
     }))
 }

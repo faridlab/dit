@@ -1490,8 +1490,9 @@ fn a_commit_of_paths_takes_each_name_literally() {
         write(&tmp.path().join(name), "one\n");
     }
     let paths = odd.map(str::to_owned);
-    repo.commit_paths(&paths, "odd names", None)
+    repo.commit_paths(repo.head().ok().as_deref(), &paths, "odd names", None)
         .unwrap()
+        .commit
         .unwrap();
     let mine = repo.changed_paths("HEAD~1", "HEAD").unwrap();
     assert_eq!(mine.len(), odd.len(), "{mine:?}");
@@ -1501,7 +1502,10 @@ fn a_commit_of_paths_takes_each_name_literally() {
     for name in odd {
         fs::remove_file(tmp.path().join(name)).unwrap();
     }
-    repo.commit_paths(&paths, "gone", None).unwrap().unwrap();
+    repo.commit_paths(repo.head().ok().as_deref(), &paths, "gone", None)
+        .unwrap()
+        .commit
+        .unwrap();
     assert_eq!(repo.changed_paths("HEAD~1", "HEAD").unwrap().len(), 4);
     assert_eq!(repo.git(&["status", "--porcelain"]).unwrap(), "?? a1.md");
 }
@@ -1518,7 +1522,10 @@ fn a_commit_of_very_many_paths_is_one_commit_of_all_of_them() {
     }
     write(&tmp.path().join("other.md"), "staged\n");
     repo.add("other.md").unwrap();
-    repo.commit_paths(&paths, "many", None).unwrap().unwrap();
+    repo.commit_paths(repo.head().ok().as_deref(), &paths, "many", None)
+        .unwrap()
+        .commit
+        .unwrap();
     assert_eq!(repo.ls_tree(".").unwrap().len(), paths.len());
     assert!(repo.older_than_head(Some(&paths)).unwrap().is_empty());
     assert_eq!(repo.git(&["status", "--porcelain"]).unwrap(), "A  other.md");

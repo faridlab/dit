@@ -415,18 +415,25 @@ It also clears by itself once the changes are in `main`.
 ### Clear the lock of a git that was killed
 
 While git changes a clone it keeps the file `.git/index.lock`. DIT removes one only when it can prove that its own git
-was killed. Never remove it while a git runs: the next save would undo what that git commits.
+was killed. DIT's own saves do not hold it while a hook runs, so it is mostly somebody else's git. While it is there,
+nothing is saved. Never remove it while a git runs: that git's commit could then not be finished properly.
 
 ```bash
 ps -e -o user,pid,etime,args | grep '[g]it '              # any git in this clone, by anybody? let it finish, stop here
 systemctl stop dit
 rm /var/lib/dit/workspaces/plan/.git/index.lock
-as_dit git -C /var/lib/dit/workspaces/plan reset -q       # needed: the old index may not fit the last commit
+as_dit git -C /var/lib/dit/workspaces/plan reset -q       # needed: the old index may not fit the last commit, and sync stops then
 as_dit git -C /var/lib/dit/workspaces/plan status         # only changes you know? commit them or put them back
 systemctl start dit
 ```
 
 If `status` says a rebase is in progress, use the next section instead of `reset`.
+
+### A file that is too old to save
+
+If a save is refused because a file "is older here than in the last commit", git moved the branch without the folder.
+`dit doctor` lists the files. Look at `git diff HEAD -- <file>` first: commit the file if the text in the folder is the
+one to keep, otherwise use the `git restore` command from the message.
 
 ### Undo an unfinished sync by hand
 

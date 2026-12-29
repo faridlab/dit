@@ -367,7 +367,7 @@ impl Dit {
         }
         // The empty content roots have nothing to commit. In an initialized
         // workspace nothing changed, and that is a skip, not a failure.
-        repo.commit_paths(&own, "dit init", None)?;
+        repo.commit_paths(repo.head().ok().as_deref(), &own, "dit init", None)?;
         repo.configure_merge_driver(&driver_command(driver))?;
         Dit::open(path)
     }
@@ -487,8 +487,9 @@ impl Dit {
                     "old-files",
                     format!(
                         "{}{more}: older here than in the last commit — DIT does not save over \
-                         them. `git restore --source=HEAD --staged --worktree -- <file>` takes \
-                         the committed version and drops edits made by hand",
+                         them. Commit a file with git to keep it as it is here, or take the \
+                         committed version with `git restore --source=HEAD --staged --worktree \
+                         -- <file>`, which drops edits made by hand",
                         names.join(", ")
                     ),
                 ));

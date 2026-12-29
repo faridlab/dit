@@ -525,3 +525,104 @@ fn doctor_names_files_that_are_older_than_the_last_commit() {
     );
     assert!(!found.message.contains("code.rs"), "{}", found.message);
 }
+
+#[cfg(unix)]
+fn hook(repo: &Repo, name: &str, script: &str) {
+    let file = repo.root().join(".git/hooks").join(name);
+    dit_store::atomic::write_executable(&file, &format!("#!/bin/sh\n{script}\n")).unwrap();
+}
+
+fn status(repo: &Repo) -> String {
+    repo.git(&["status", "--porcelain"]).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_a_hook_stages_is_committed_and_stays_committed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (mut dit, repo, _) = seeded(&root);
+    write(&root, "code.rs", "fn main() {}\n");
+    repo.add("code.rs").unwrap();
+    hook(
+        &repo,
+        "pre-commit",
+        "date +%s%N$$ > generated.txt && git add generated.txt",
+    );
+
+    for text in ["# Notes\n\none\n", "# Notes\n\ntwo\n"] {
+        save(&mut dit, NOTES, text).unwrap().unwrap();
+        assert_eq!(changed(&repo), vec![NOTES, "generated.txt"]);
+        assert_eq!(status(&repo), "A  code.rs");
+    }
+    // What a person commits next keeps it.
+    repo.commit("code").unwrap().unwrap();
+    assert!(!at_head(&repo, "generated.txt").is_empty());
+    assert!(repo.is_clean().unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_that_formats_the_saved_file_leaves_nothing_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut dit, repo, _) = seeded(&tmp.path().join("w"));
+    hook(
+        &repo,
+        "pre-commit",
+        "echo formatted >> docs/notes.md && git add docs/notes.md",
+    );
+    save(&mut dit, NOTES, "# Notes\n\nmine\n").unwrap().unwrap();
+    assert!(at_head(&repo, NOTES).ends_with("formatted"));
+    assert!(repo.is_clean().unwrap(), "{}", status(&repo));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_save_keeps_what_was_staged_of_the_same_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (mut dit, repo, _) = seeded(&root);
+    write(&root, NOTES, "# Notes\n\nstaged by hand\n");
+    repo.add(NOTES).unwrap();
+    hook(&repo, "pre-commit", "exit 1");
+    assert!(save(&mut dit, NOTES, "# Notes\n\nmine\n").is_err());
+    assert_eq!(status(&repo), format!("M  {NOTES}"));
+    let left: Vec<_> = std::fs::read_dir(root.join(".git"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("dit-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_save_whose_branch_moved_meanwhile_is_refused_and_undoes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (mut dit, repo, _) = seeded(&root);
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.write_doc(NOTES, "# Notes\n\nmine\n").unwrap();
+    write(&root, PLAN, "# Plan\n\nnew\n");
+    repo.add(PLAN).unwrap();
+    let theirs = repo.commit("meanwhile").unwrap().unwrap();
+
+    let refused = tx.commit("save").unwrap_err();
+    assert!(matches!(refused, DitError::Refuse(_)), "{refused}");
+    assert_eq!(repo.head().unwrap(), theirs);
+    assert!(repo.is_clean().unwrap(), "{}", status(&repo));
+}
+
+#[test]
+fn a_save_waits_for_nobody_who_holds_the_staging_area() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("w");
+    let (mut dit, repo, _) = seeded(&root);
+    let lock = root.join(".git/index.lock");
+    std::fs::write(&lock, "somebody commits").unwrap();
+    let why = refusal(&repo, || {
+        save(&mut dit, NOTES, "# Notes\n\nmine\n").map(drop)
+    });
+    assert!(why.contains("index.lock"), "{why}");
+    std::fs::remove_file(&lock).unwrap();
+    save(&mut dit, NOTES, "# Notes\n\nmine\n").unwrap().unwrap();
+}

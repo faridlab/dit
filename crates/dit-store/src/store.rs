@@ -612,9 +612,17 @@ impl Transaction {
         &self.author
     }
 
-    /// The files the staged writes will change.
-    pub fn paths(&self) -> impl Iterator<Item = &std::path::Path> {
-        self.staged.iter().map(|s| s.path.as_path())
+    /// The files the staged writes will change, each with its new content;
+    /// `None` for one they remove.
+    pub fn writes(&self) -> impl Iterator<Item = (&std::path::Path, Option<&[u8]>)> {
+        self.staged.iter().map(|s| {
+            let content = match &s.write {
+                StagedWrite::Write(text) => Some(text.as_bytes()),
+                StagedWrite::Bytes(bytes) => Some(bytes.as_slice()),
+                StagedWrite::Remove => None,
+            };
+            (s.path.as_path(), content)
+        })
     }
 
     /// How many writes are staged. Purely informational — the abort path

@@ -49,6 +49,9 @@ pub enum VcsError {
     /// process holds the workspace. Carries the holder's name.
     #[error("another DIT process is writing to this workspace: {0}")]
     Busy(String),
+    /// The branch moved between reading the files and committing them.
+    #[error("another commit was made here at the same moment")]
+    BranchMoved,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -217,7 +220,7 @@ impl Repo {
         Ok(String::from_utf8_lossy(&out).trim().to_owned())
     }
 
-    fn output_of(&self, mut git: Command, args: &[&str]) -> Result<Vec<u8>, VcsError> {
+    pub(crate) fn output_of(&self, mut git: Command, args: &[&str]) -> Result<Vec<u8>, VcsError> {
         let out = git
             .args(args)
             .current_dir(&self.root)
@@ -290,29 +293,6 @@ impl Repo {
             .unwrap_or(false)
     }
 
-    /// Take paths back out of the index, to what HEAD has. What a failed
-    /// commit staged must not ride along in the next one. On a repository
-    /// with no commit yet there is no HEAD to reset to, so the paths are
-    /// simply dropped from the index.
-    pub fn unstage(&self, paths: &[String]) -> Result<(), VcsError> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let reset = self.on_paths(Command::new("git"), &["reset", "-q"], paths)?;
-        if reset.status.success() {
-            return Ok(());
-        }
-        let args = ["rm", "--cached", "-q", "--ignore-unmatch"];
-        let removed = self.on_paths(Command::new("git"), &args, paths)?;
-        if removed.status.success() {
-            return Ok(());
-        }
-        Err(VcsError::Git {
-            args: args.join(" "),
-            stderr: String::from_utf8_lossy(&removed.stderr).trim().to_owned(),
-        })
-    }
-
     /// Move or rename a tracked path. Repo-relative, forward-slash — the same
     /// convention as [`Repo::add`]. The layout migration uses this rather than
     /// write-plus-delete precisely because `git mv` keeps the change a rename:
@@ -351,18 +331,21 @@ impl Repo {
             .current_dir(&self.root)
             .output()
             .map_err(|_| VcsError::GitMissing)?;
-        self.commit_result(message, out)
+        match self.committed(message, &out)? {
+            true => self.head().map(Some),
+            false => Ok(None),
+        }
     }
 
-    /// What a `git commit` that ended with `out` did: the new commit, or
-    /// `None` when it had nothing to commit.
-    pub(crate) fn commit_result(
+    /// Whether a `git commit` that ended with `out` made a commit; `false`
+    /// when it had nothing to commit.
+    pub(crate) fn committed(
         &self,
         message: &str,
-        out: std::process::Output,
-    ) -> Result<Option<String>, VcsError> {
+        out: &std::process::Output,
+    ) -> Result<bool, VcsError> {
         if out.status.success() {
-            return Ok(Some(self.run(&["rev-parse", "HEAD"])?));
+            return Ok(true);
         }
         // Depending on git version and state, "nothing to commit" lands on
         // either stream — and it is not an error. A dirty tree with nothing
@@ -377,7 +360,7 @@ impl Repo {
         .iter()
         .any(|phrase| stderr.contains(phrase) || stdout.contains(phrase));
         if nothing_staged {
-            return Ok(None);
+            return Ok(false);
         }
         Err(VcsError::Git {
             args: format!("commit -m {message:?}"),
@@ -1048,10 +1031,20 @@ impl Repo {
         self.in_progress() == Some("rebase")
     }
 
+    /// Where git keeps this worktree's own files: its index, HEAD and state.
+    pub(crate) fn git_dir(&self) -> Result<PathBuf, VcsError> {
+        let usual = self.root.join(".git");
+        if usual.is_dir() {
+            return Ok(usual);
+        }
+        // A file here points a second worktree to its own directory.
+        Ok(self.root.join(self.run(&["rev-parse", "--git-dir"])?))
+    }
+
     /// What git is in the middle of here, if anything: its next commit would
     /// finish that, whoever makes it.
     pub fn in_progress(&self) -> Option<&'static str> {
-        let git_dir = self.root.join(self.run(&["rev-parse", "--git-dir"]).ok()?);
+        let git_dir = self.git_dir().ok()?;
         [
             ("rebase-merge", "rebase"),
             ("rebase-apply", "rebase"),
@@ -1066,8 +1059,7 @@ impl Repo {
     /// The lock git keeps on the index while it changes it, or left there when
     /// it was killed; `None` when the index is free.
     pub fn index_lock(&self) -> Option<PathBuf> {
-        let git_dir = self.run(&["rev-parse", "--git-dir"]).ok()?;
-        let lock = self.root.join(git_dir).join("index.lock");
+        let lock = self.git_dir().ok()?.join("index.lock");
         lock.exists().then_some(lock)
     }
 
