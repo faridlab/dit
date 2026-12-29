@@ -504,3 +504,97 @@ fn an_issue_past_five_hundred_is_reachable() {
     let page = json(&dit, &id_of(1), 3000);
     assert_eq!(page["sections"]["blockers"]["items"][0]["number"], 501);
 }
+
+fn comment(dit: &mut Dit, id: &IssueId, author: &str, reply_to: Option<IssueId>, body: &str) {
+    let mut tx = dit.transaction(author).unwrap();
+    tx.comment(id, author, reply_to.as_ref(), body).unwrap();
+    tx.commit("comment").unwrap();
+}
+
+#[test]
+fn a_follow_up_comment_is_navigable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Drafts", "Body.");
+    let mut tx = dit.transaction("pm-1").unwrap();
+    for n in 1..=6 {
+        tx.comment(&id, "pm-1", None, &format!("Remark {n}."))
+            .unwrap();
+    }
+    let latest = "\nChanged requirement: seven days.\n\nThe reasons are long.";
+    tx.comment(&id, "pm-1", None, latest).unwrap();
+    tx.commit("comments").unwrap();
+    let newest = dit.comments(&id).unwrap().pop().unwrap();
+
+    let page = json(&dit, &id, 3000);
+    let comments = &page["sections"]["comments"];
+    assert_eq!(comments["total"], 7);
+    assert_eq!(comments["shown"], 5);
+    assert_eq!(comments["omitted"]["limit"], 2);
+    assert_eq!(comments["order"], "newest_first");
+    let first = &comments["items"][0];
+    assert_eq!(first["locator"]["kind"], "comment");
+    assert_eq!(first["locator"]["id"], newest.id.as_str());
+    assert_eq!(first["locator"]["issue"], id.as_str());
+    let argv = comments["more"][0]["argv"].as_array().unwrap();
+    assert_eq!(argv[1..], ["issue", "show", id.as_str()]);
+    let changed = "Changed requirement: seven days.";
+    assert!(
+        comments["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["excerpt"] == changed && c["excerpt_truncated"] == false),
+        "{comments}"
+    );
+    assert!(text(&dit, &id, 3000).contains(changed));
+}
+
+#[test]
+fn comments_stay_navigable_without_excerpts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Drafts", "Body.");
+    comment(&mut dit, &id, "farid", None, &"long ".repeat(200));
+
+    let none = json(&dit, &id, 0);
+    let comments = &none["sections"]["comments"];
+    assert_eq!(comments["shown"], 0);
+    assert_eq!(comments["total"], 1);
+    assert!(!comments["more"].as_array().unwrap().is_empty());
+
+    let whole = json(&dit, &id, 3000);
+    let whole = &whole["sections"]["comments"]["items"][0];
+    assert_eq!(whole["excerpt"].as_str().unwrap().chars().count(), 160);
+    assert_eq!(whole["excerpt_truncated"], true);
+
+    // Room for who and when, not for what: the budget said so, and a larger
+    // one is suggested.
+    let tight = json(&dit, &id, 80);
+    let comments = &tight["sections"]["comments"];
+    assert_eq!(comments["shown"], 1);
+    assert_eq!(comments["items"][0]["excerpt"], Value::Null);
+    assert_eq!(tight["budget"]["next"], 3000);
+}
+
+#[test]
+fn an_unanswered_thread_is_an_open_question() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    // The issue's voice is its assignee, farid.
+    let id = create(&mut dit, "Drafts", "Body.");
+    comment(&mut dit, &id, "pm-1", None, "Seven days, or on submit?");
+    let asked = dit.comments(&id).unwrap()[0].id;
+
+    let page = json(&dit, &id, 3000);
+    let questions = &page["sections"]["questions"];
+    assert_eq!(questions["total"], 1);
+    assert_eq!(questions["items"][0]["locator"]["id"], asked.as_str());
+    assert_eq!(questions["items"][0]["author"], "pm-1");
+    assert_eq!(questions["items"][0]["replies"], 0);
+    assert!(text(&dit, &id, 3000).contains("open questions"));
+
+    comment(&mut dit, &id, "farid", Some(asked), "Seven days.");
+    let page = json(&dit, &id, 3000);
+    assert_eq!(page["sections"]["questions"]["total"], 0);
+}

@@ -71,23 +71,14 @@ impl Dit {
                 }
             }
             let comments = self.comments(&issue.id)?;
-            if comments.is_empty() {
-                continue;
-            }
-            let voice = self.voice_of(issue);
-            for (root, thread) in threads(&comments) {
-                // The thread's pulse is its newest comment, by `created`
-                // then id — the same order the index lists them in.
+            for (root, thread) in self.unanswered(issue, &comments) {
                 let last = thread.last().unwrap_or(&root);
-                if voice.contains(last.author.as_str()) {
-                    continue;
-                }
                 items.push(InboxItem {
                     issue: hit.clone(),
-                    root: root.clone(),
                     last_author: last.author.clone(),
                     last_at: last.created.clone(),
                     replies: thread.len().saturating_sub(1),
+                    root,
                 });
             }
         }
@@ -97,6 +88,20 @@ impl Dit {
                 .then_with(|| b.root.id.cmp(&a.root.id))
         });
         Ok(items)
+    }
+
+    /// The issue's threads still waiting for its lane to answer, each as its
+    /// first comment and the whole thread. A thread's pulse is its newest
+    /// comment, by `created` then id — the order the index lists them in.
+    pub(crate) fn unanswered(
+        &self,
+        issue: &Issue,
+        comments: &[Comment],
+    ) -> Vec<(Comment, Vec<Comment>)> {
+        let voice = self.voice_of(issue);
+        let mut open = threads(comments);
+        open.retain(|(root, thread)| !voice.contains(&thread.last().unwrap_or(root).author));
+        open
     }
 
     /// Who speaks for this issue's lane: the registered owners, or — before

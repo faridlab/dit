@@ -135,9 +135,10 @@ pub use maintenance::{
 pub use numbers::{DuplicateRenumber, NumberMention, NumberMove};
 pub use page::{
     Availability, BlockerFacts, BlockerItem, BodySection, BudgetReport, ClaimState, ClaimView,
-    CodeItem, ContextIssue, ContextReadiness, ContextRequest, DecisionItem, IssueContext, Locator,
-    Pointer, RelatedItem, Relation, Section, Unreachable, CONTEXT_SCHEMA, CONTEXT_VERSION,
-    CURRENT_ATTEMPTS, DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MIN_BUDGET,
+    CodeItem, CommentItem, ContextIssue, ContextReadiness, ContextRequest, DecisionItem,
+    IssueContext, Locator, Pointer, QuestionItem, RelatedItem, Relation, Section, Unreachable,
+    CONTEXT_SCHEMA, CONTEXT_VERSION, CURRENT_ATTEMPTS, DEFAULT_BUDGET, MAX_BUDGET,
+    MAX_CONTEXT_BYTES, MIN_BUDGET,
 };
 pub use relations::{
     DependencyHop, DependencyHub, IssueBrief, IssueNeighbourhood, IssueRelations, LinkIn, LinkOut,

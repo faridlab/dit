@@ -6,9 +6,10 @@ use dit_model::{BlockerState, Readiness};
 use serde_json::{json, Map, Value};
 
 use super::{
-    availability, clip, Availability, BlockerItem, ClaimState, ClaimView, CodeItem, DecisionItem,
-    Entry, IssueContext, Locator, Pointer, RelatedItem, Relation, Section, Unreachable,
-    DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MAX_NAMES, MIN_BUDGET, NAME_CHARS,
+    availability, clip, Availability, BlockerItem, ClaimState, ClaimView, CodeItem, CommentItem,
+    DecisionItem, Entry, IssueContext, Locator, Pointer, QuestionItem, RelatedItem, Relation,
+    Section, Unreachable, DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MAX_NAMES, MIN_BUDGET,
+    NAME_CHARS,
 };
 use crate::{DitError, FollowUp, IndexState};
 
@@ -33,6 +34,8 @@ impl IssueContext {
         body.insert("unit".into(), json!("lines"));
         body.insert("text".into(), json!(self.body.text));
         body.insert("source".into(), id.json());
+        let mut comments = list_json(&self.comments);
+        comments.insert("order".into(), json!("newest_first"));
         let page = json!({
             "schema": CONTEXT_SCHEMA,
             "version": CONTEXT_VERSION,
@@ -73,6 +76,8 @@ impl IssueContext {
             "sections": {
                 "blockers": list_json(&self.blockers),
                 "decisions": list_json(&self.decisions),
+                "questions": list_json(&self.questions),
+                "comments": comments,
                 "body": body,
                 "related": list_json(&self.related),
                 "code": list_json(&self.code),
@@ -110,6 +115,8 @@ impl IssueContext {
         self.header_text(&mut out);
         list_text(&self.blockers, &mut out, "waits on");
         list_text(&self.decisions, &mut out, "decisions that apply");
+        list_text(&self.questions, &mut out, "open questions");
+        list_text(&self.comments, &mut out, "comments, newest first");
         self.body_text(&mut out);
         list_text(&self.related, &mut out, "digests");
         list_text(&self.code, &mut out, "code to read");
@@ -232,6 +239,11 @@ fn line(out: &mut String, text: &str) {
 /// `#12`, or the short ref of an issue that has no number yet.
 fn handle(number: Option<u32>, id: &dit_model::IssueId) -> String {
     number.map_or_else(|| id.short_ref().to_string(), |n| format!("#{n}"))
+}
+
+/// The start of a comment's id — what `dit issue comment --reply` takes.
+fn comment_handle(id: &dit_model::IssueId) -> String {
+    clip(id.as_str(), 10).0
 }
 
 fn lane_text(lane: &Option<String>) -> String {
@@ -382,6 +394,9 @@ impl Locator {
         match self {
             Locator::Issue { id } => json!({ "kind": "issue", "id": id.as_str() }),
             Locator::Doc { path } => json!({ "kind": "doc", "path": path }),
+            Locator::Comment { id, issue } => {
+                json!({ "kind": "comment", "id": id.as_str(), "issue": issue.as_str() })
+            }
             Locator::Code {
                 root,
                 path,
@@ -401,6 +416,7 @@ impl Locator {
         match self {
             Locator::Issue { id } => id.short_ref().to_string(),
             Locator::Doc { path } => path.clone(),
+            Locator::Comment { id, .. } => comment_handle(id),
             Locator::Code { root, path, .. } => format!("{root}:{path}"),
         }
     }
@@ -482,6 +498,70 @@ impl Entry for DecisionItem {
 
     fn text(&self) -> String {
         format!("{} — {}", self.path, self.title)
+    }
+}
+
+impl Entry for QuestionItem {
+    fn json(&self) -> Value {
+        Pointer::to(Locator::Comment {
+            id: self.root,
+            issue: self.issue,
+        })
+        .json_with(json!({
+            "author": self.author,
+            "last_author": self.last_author,
+            "last_at": self.last_at,
+            "replies": self.replies,
+        }))
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "{} asked by {} — last {} by {}, {} replies",
+            comment_handle(&self.root),
+            self.author,
+            self.last_at,
+            self.last_author,
+            self.replies
+        )
+    }
+}
+
+impl Entry for CommentItem {
+    fn json(&self) -> Value {
+        Pointer::to(Locator::Comment {
+            id: self.id,
+            issue: self.issue,
+        })
+        .json_with(json!({
+            "author": self.author,
+            "at": self.at,
+            "reply_to": self.reply_to.as_ref().map(|id| id.as_str()),
+            "excerpt": self.excerpt,
+            "excerpt_truncated": self.excerpt_truncated,
+        }))
+    }
+
+    fn shorter(&self) -> Option<CommentItem> {
+        Some(CommentItem {
+            excerpt: None,
+            excerpt_truncated: false,
+            ..self.clone()
+        })
+    }
+
+    fn text(&self) -> String {
+        let excerpt = match &self.excerpt {
+            Some(text) if self.excerpt_truncated => format!(": {text}…"),
+            Some(text) => format!(": {text}"),
+            None => " (text over budget)".to_owned(),
+        };
+        format!(
+            "{} {} {}{excerpt}",
+            self.at,
+            self.author,
+            comment_handle(&self.id)
+        )
     }
 }
 

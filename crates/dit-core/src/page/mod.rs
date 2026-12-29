@@ -11,8 +11,8 @@
 use std::time::Duration;
 
 use dit_model::{
-    claim_liveness, format_rfc3339, parse_rfc3339, BlockerState, ClaimLiveness, Gate, Issue,
-    IssueId, IssueKind, LinkSource, Priority, ProofMode, Readiness, StatusCategory,
+    claim_liveness, format_rfc3339, parse_rfc3339, BlockerState, ClaimLiveness, Comment, Gate,
+    Issue, IssueId, IssueKind, LinkSource, Priority, ProofMode, Readiness, StatusCategory,
 };
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -38,11 +38,14 @@ const CURRENT_PAUSE: Duration = Duration::from_millis(200);
 /// it unbounded: sentences to the first, names to the second.
 const TITLE_CHARS: usize = 240;
 const NAME_CHARS: usize = 80;
+const EXCERPT_CHARS: usize = 160;
 /// The most names in one always-present list.
 const MAX_NAMES: usize = 16;
 
 const MAX_BLOCKERS: usize = 50;
 const MAX_DECISIONS: usize = 20;
+const MAX_QUESTIONS: usize = 5;
+const MAX_COMMENTS: usize = 5;
 const MAX_RELATED: usize = 30;
 const MAX_TITLE_MATCHES: usize = 5;
 
@@ -81,6 +84,11 @@ pub enum Locator {
     },
     Doc {
         path: String,
+    },
+    /// A comment, and the issue it belongs to.
+    Comment {
+        id: IssueId,
+        issue: IssueId,
     },
     Code {
         root: String,
@@ -166,6 +174,8 @@ pub struct IssueContext {
     pub budget: BudgetReport,
     pub blockers: Section<BlockerItem>,
     pub decisions: Section<DecisionItem>,
+    pub questions: Section<QuestionItem>,
+    pub comments: Section<CommentItem>,
     pub body: BodySection,
     pub related: Section<RelatedItem>,
     pub code: Section<CodeItem>,
@@ -274,6 +284,33 @@ pub struct DecisionItem {
     pub title: String,
 }
 
+/// A thread on the issue still waiting for its lane to answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestionItem {
+    pub issue: IssueId,
+    /// The thread's first comment.
+    pub root: IssueId,
+    pub author: String,
+    pub last_author: String,
+    pub last_at: String,
+    pub replies: usize,
+}
+
+/// One comment on the issue: who, when and how it begins. A comment is
+/// discussion — what was decided is in the decisions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentItem {
+    pub issue: IssueId,
+    pub id: IssueId,
+    pub author: String,
+    pub at: String,
+    pub reply_to: Option<IssueId>,
+    /// Its first line that says anything; `None` when the budget had no room
+    /// for it.
+    pub excerpt: Option<String>,
+    pub excerpt_truncated: bool,
+}
+
 /// How a related thing relates to the issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Relation {
@@ -312,8 +349,12 @@ pub struct BodySection {
 }
 
 /// One entry of a section, in both forms.
-trait Entry {
+trait Entry: Sized {
     fn json(&self) -> Value;
+    /// A smaller form to show when the whole does not fit.
+    fn shorter(&self) -> Option<Self> {
+        None
+    }
     /// One line, without its indentation or line ending.
     fn text(&self) -> String;
 }
@@ -345,22 +386,25 @@ impl Purse {
 
     /// Show `items` in order until one does not fit; that one and all after
     /// it are counted, so what is shown is always the front of the list.
-    fn fill<T: Entry>(
-        &mut self,
-        mut items: Vec<T>,
-        limit: usize,
-        more: Vec<FollowUp>,
-    ) -> Section<T> {
+    fn fill<T: Entry>(&mut self, items: Vec<T>, limit: usize, more: Vec<FollowUp>) -> Section<T> {
         let total = items.len();
-        items.truncate(limit);
-        let within = items.len();
-        let shown = items.iter().take_while(|i| self.pay(&i.json())).count();
-        items.truncate(shown);
+        let within = total.min(limit);
+        let mut shown = Vec::new();
+        for item in items.into_iter().take(limit) {
+            if self.pay(&item.json()) {
+                shown.push(item);
+                continue;
+            }
+            match item.shorter() {
+                Some(shorter) if self.pay(&shorter.json()) => shown.push(shorter),
+                _ => break,
+            }
+        }
         Section {
             reason: None,
             total: Some(total),
-            items,
-            omitted_budget: within - shown,
+            omitted_budget: within - shown.len(),
+            items: shown,
             omitted_limit: total - within,
             more: if total == 0 { Vec::new() } else { more },
         }
@@ -395,6 +439,27 @@ fn title_words(title: &str) -> String {
         .filter(|w| w.len() > 3)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The issue's comments, newest first; `comments` is oldest first.
+fn comment_items(issue: &IssueId, comments: &[Comment]) -> Vec<CommentItem> {
+    comments
+        .iter()
+        .rev()
+        .map(|c| {
+            let first = c.body.lines().map(str::trim).find(|l| !l.is_empty());
+            let (excerpt, excerpt_truncated) = clip(first.unwrap_or_default(), EXCERPT_CHARS);
+            CommentItem {
+                issue: *issue,
+                id: c.id,
+                author: clip(&c.author, NAME_CHARS).0,
+                at: c.created.clone(),
+                reply_to: c.reply_to,
+                excerpt: Some(excerpt),
+                excerpt_truncated,
+            }
+        })
+        .collect()
 }
 
 impl Dit {
@@ -469,6 +534,17 @@ impl Dit {
             vec![show.clone(), around.clone()],
         );
         let decisions = purse.fill(decisions, MAX_DECISIONS, vec![show.clone()]);
+        let comments = self.comments(&id)?;
+        let questions = purse.fill(
+            self.question_items(issue, &comments),
+            MAX_QUESTIONS,
+            vec![show.clone()],
+        );
+        let comments = purse.fill(
+            comment_items(&id, &comments),
+            MAX_COMMENTS,
+            vec![show.clone()],
+        );
         let body = purse.fill_body(&issue.body, vec![show.clone()]);
         let related = purse.fill(digests, MAX_RELATED, vec![around, show]);
         let code = purse.fill(self.title_matches(issue)?, MAX_TITLE_MATCHES, Vec::new());
@@ -495,6 +571,8 @@ impl Dit {
             budget,
             blockers,
             decisions,
+            questions,
+            comments,
             body,
             related,
             code,
@@ -575,6 +653,28 @@ impl Dit {
             (rank, b.id)
         });
         Ok(items)
+    }
+
+    /// The issue's unanswered threads, newest activity first — the lane
+    /// inbox's rule and order, for one issue.
+    fn question_items(&self, issue: &Issue, comments: &[Comment]) -> Vec<QuestionItem> {
+        let mut items: Vec<QuestionItem> = self
+            .unanswered(issue, comments)
+            .into_iter()
+            .map(|(root, thread)| {
+                let last = thread.last().unwrap_or(&root);
+                QuestionItem {
+                    issue: issue.id,
+                    root: root.id,
+                    author: clip(&root.author, NAME_CHARS).0,
+                    last_author: clip(&last.author, NAME_CHARS).0,
+                    last_at: last.created.clone(),
+                    replies: thread.len().saturating_sub(1),
+                }
+            })
+            .collect();
+        items.sort_by(|a, b| (&b.last_at, b.root).cmp(&(&a.last_at, a.root)));
+        items
     }
 
     /// The decision pages linking to this issue or named by it, and the

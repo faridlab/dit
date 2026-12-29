@@ -514,6 +514,9 @@ always present when `total > 0`, also when every excerpt was dropped.
 Extra section field: `order`, always `"newest_first"`.
 Order: `at` descending, then `id` descending (the reverse of `Index::comments_for`).
 
+`availability` counts comments, not excerpts: a comment shown without its excerpt is still shown.
+An excerpt the budget dropped sets `budget.next`, like any other cut.
+
 A comment is discussion. It is never treated as a decision.
 
 ### 5.10 `sections.body`
@@ -968,11 +971,11 @@ trimmed, cut to 160 characters with `chars().take(160)`.
 Questions: extract from `inbox` (`coordination.rs:62-99`) a helper
 
 ```rust
-pub(crate) fn unanswered_threads(&self, issue: &Issue, comments: &[Comment]) -> Vec<InboxItemParts>;
+pub(crate) fn unanswered(&self, issue: &Issue, comments: &[Comment]) -> Vec<(Comment, Vec<Comment>)>;
 ```
 
-returning root, last author, last time and reply count for each thread whose last comment is
-not from `voice_of(issue)`. `inbox` calls it per issue; the projection calls it for one.
+returning the first comment and the whole thread for each thread whose last comment is not from
+`voice_of(issue)`. `inbox` calls it per issue; the projection calls it for one.
 
 ### 6.4 Body
 
@@ -1085,7 +1088,7 @@ decisions that apply (2):
   active      docs/decisions/draft-retention-v2.md — Drafts are kept for seven days (supersedes docs/decisions/draft-retention.md)
   superseded  docs/decisions/draft-retention.md — Drafts are kept until submitted (by docs/decisions/draft-retention-v2.md)
 
-comments (5 of 7, newest first):
+comments, newest first (5 of 7):
   2026-12-28T09:55:00Z pm-1 01MB0KJZKY: Changed requirement: the draft now expires after seven days, not on submit.
   +2 more (0 over budget, 2 over the limit): dit -W acme issue show 01MB0KJCS4MH855CXQ2R7VN8AB
 
@@ -1357,8 +1360,8 @@ Tests in the new `crates/dit-core/tests/core/page.rs`:
 - `comments_stay_navigable_without_excerpts`: budget 0 → `shown == 0`, `total == 7`,
   `more` not empty. A budget that fits the items only without excerpts → `excerpt == null` on
   each shown item.
-- `an_unanswered_thread_is_an_open_question`: lane with owner `be-1`; a comment by `pm-1`, no
-  answer → `questions.total == 1`; after `be-1` replies → 0. The existing inbox test passes
+- `an_unanswered_thread_is_an_open_question`: an issue assigned to `farid`; a comment by `pm-1`,
+  no answer → `questions.total == 1`; after `farid` replies → 0. The existing inbox test passes
   unchanged.
 
 ### 7. Decisions listed once, with supersession and conflicts; related pointers
