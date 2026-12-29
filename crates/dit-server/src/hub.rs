@@ -274,14 +274,19 @@ async fn people_list(State(hub): State<Arc<Hub>>) -> Response {
 
 async fn people_role(
     State(hub): State<Arc<Hub>>,
+    axum::Extension(by): axum::Extension<crate::team::Actor>,
     Path(alias): Path<String>,
     Json(body): Json<crate::team::RoleDto>,
 ) -> Response {
-    crate::team::set_role(hub.options.team.clone(), alias, body).await
+    crate::team::set_role(hub.options.team.clone(), by, alias, body).await
 }
 
-async fn people_remove(State(hub): State<Arc<Hub>>, Path(alias): Path<String>) -> Response {
-    crate::team::remove_person(hub.options.team.clone(), alias).await
+async fn people_remove(
+    State(hub): State<Arc<Hub>>,
+    axum::Extension(by): axum::Extension<crate::team::Actor>,
+    Path(alias): Path<String>,
+) -> Response {
+    crate::team::remove_person(hub.options.team.clone(), by, alias).await
 }
 
 async fn auth_logout(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {

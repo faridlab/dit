@@ -13,3 +13,4 @@ lines first, then removes the ones it has cleared.
 | 2026-12-29 | On a team server only an admin gets git's own message about a failed sync | `dit-server/tests/team.rs`: `only_an_admin_sees_gits_message_about_a_failed_sync` |
 | 2026-12-29 | An invite or reset link opened in an open tab shows its form and leaves the address bar | `apps/web/src/App.test.tsx` |
 | 2026-12-29 | The invites and reset links an admin made end when they are removed, demoted or get a new password | `dit-server/tests/team.rs`: `an_admin_who_is_removed_or_loses_the_role_leaves_no_working_invite`, `a_password_reset_ends_the_links_and_invites_the_account_made`; `dit-core/tests/team.rs`: `the_invites_one_admin_made_end_together_and_stay_ended` |
+| 2026-12-29 | A change to people, invites or reset links asks again, once it holds the lock, whether its maker is still signed in and an admin | `dit-server/src/team.rs`: `a_change_that_waited_is_refused_when_its_maker_is_no_longer_an_admin` |

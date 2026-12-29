@@ -198,8 +198,7 @@ pub(crate) fn reset_password(public_url: &str, alias: &str) -> Result<ExitCode, 
         DitError::Refuse("there is no home folder to keep the server's people in".into())
     })?;
     let gate = dit_server::TeamGate::open(public_url, &config).map_err(DitError::Refuse)?;
-    // Not an alias anybody can have.
-    let (url, _) = gate.make_reset_link(alias, "(the server)")?;
+    let url = gate.operator_reset_link(alias)?;
     println!("`{alias}` sets a new password here, once, within a day: {url}");
     Ok(ExitCode::SUCCESS)
 }
