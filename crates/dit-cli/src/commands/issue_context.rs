@@ -23,7 +23,7 @@ pub(crate) fn context(cmd: IssueContextCmd, me: Option<&str>) -> Result<ExitCode
             })
         }
         IssueContextCmd::Clear { reference } => {
-            write(&reference, me, "remove ai context", |tx, id| {
+            write(&reference, me, "ai context removed", |tx, id| {
                 tx.clear_ai_context(id)
             })
         }
