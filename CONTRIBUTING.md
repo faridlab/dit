@@ -23,7 +23,7 @@ design change and needs an ADR, not a pull request.
 
 | Tool | Version | Used for |
 | --- | --- | --- |
-| Rust | 1.82 or newer (`rustup`) | Everything in `crates/` |
+| Rust | 1.89 or newer (`rustup`) | Everything in `crates/` |
 | `wasm32-unknown-unknown` target | — | `rustup target add wasm32-unknown-unknown` |
 | [`just`](https://github.com/casey/just) | any | `just check` and the other recipes |
 | Node.js | 22 | The web app in `apps/web` |

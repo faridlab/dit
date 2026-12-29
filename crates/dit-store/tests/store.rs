@@ -359,6 +359,94 @@ fn exclusive_lock_is_held_by_one_and_reports_the_holder() {
     assert!(atomic::acquire_lock(&lock_path, "dit-server pid 2").is_ok());
 }
 
+/// The other process in the tests below: takes the lock named in the
+/// environment and holds it until it is killed. Does nothing in an ordinary
+/// test run.
+#[test]
+fn hold_the_lock_until_killed() {
+    let Some(path) = std::env::var_os("DIT_TEST_HOLD_LOCK") else {
+        return;
+    };
+    let _held = atomic::acquire_lock(path.as_ref(), "the other one").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+/// Another process that holds the lock at `path`.
+fn another_holder(path: &std::path::Path) -> std::process::Child {
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "hold_the_lock_until_killed"])
+        .env("DIT_TEST_HOLD_LOCK", path)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !fs::read_to_string(path).is_ok_and(|t| t.ends_with('\n')) {
+        assert!(std::time::Instant::now() < deadline, "it never took it");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child
+}
+
+#[test]
+fn a_lock_whose_holder_was_killed_is_taken_over_by_exactly_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("write.lock");
+    let mut other = another_holder(&path);
+    let refused = atomic::acquire_lock(&path, "me").unwrap_err();
+    assert!(refused.contains("the other one"), "{refused}");
+
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(path.exists(), "nobody cleaned up after it");
+
+    // Several at once find the same dead lock; at no moment do two have it.
+    let holders = std::sync::atomic::AtomicUsize::new(0);
+    let taken = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..8 {
+            s.spawn(|| {
+                for _ in 0..200 {
+                    if let Ok(guard) = atomic::acquire_lock(&path, "me") {
+                        use std::sync::atomic::Ordering::SeqCst;
+                        assert_eq!(holders.fetch_add(1, SeqCst), 0, "two holders");
+                        taken.fetch_add(1, SeqCst);
+                        std::thread::yield_now();
+                        holders.fetch_sub(1, SeqCst);
+                        drop(guard);
+                    }
+                }
+            });
+        }
+    });
+    assert!(taken.into_inner() > 0);
+    assert!(!path.exists());
+}
+
+/// A dit from before the operating system's lock was used never takes it, so
+/// a free one says nothing about whether that dit is alive.
+#[test]
+fn a_lock_an_older_dit_left_or_holds_is_not_taken() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("write.lock");
+    fs::write(&path, "dit sync\n").unwrap();
+    let refused = atomic::acquire_lock(&path, "me").unwrap_err();
+    assert!(refused.contains("dit sync"), "{refused}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "dit sync\n");
+}
+
+/// A power cut can leave the file without its content. A holder writes its
+/// name at once, so a file that stays empty has none.
+#[test]
+fn a_lock_file_left_empty_is_taken_over_after_a_moment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("write.lock");
+    let file = fs::File::create(&path).unwrap();
+    assert!(atomic::acquire_lock(&path, "me").is_err(), "just made");
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+        .unwrap();
+    assert!(atomic::acquire_lock(&path, "me").is_ok());
+}
+
 #[test]
 fn status_must_be_plain_ascii_for_folder_safety() {
     // set_fields with a status containing a path separator must be refused

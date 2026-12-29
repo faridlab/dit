@@ -40,7 +40,8 @@ version    = "0.21.0"
 edition    = "2021"
 license    = "Apache-2.0"
 repository = "https://github.com/faridlab/dit-cli"
-rust-version = "1.82"
+# 1.89 for `File::try_lock`, which the write lock needs (DESIGN.md §9, Risk #19).
+rust-version = "1.89"
 
 [workspace.dependencies]
 dit-model = { path = "crates/dit-model" }
@@ -99,7 +100,7 @@ similar = "2.7"
 getrandom = "0.4"
 # Password hashing for a team server's accounts (ADR 0037, DESIGN.md §9 risk
 # 18): Argon2id, because a password store must not invent its own hashing.
-# Pinned — 0.5.3 is the newest honoring rust-version 1.82 (0.6 needs 1.85).
+# Pinned — 0.5.3 was the newest honoring rust-version 1.82 (0.6 needs 1.85).
 # Without default features: salts come from `getrandom` above, so no second
 # RNG stack enters the tree.
 argon2 = { version = "=0.5.3", default-features = false, features = ["alloc", "password-hash"] }

@@ -790,10 +790,7 @@ pub(crate) fn acquire_lock_waiting(
         match atomic::acquire_lock(lock_path, author) {
             Ok(guard) => return Ok(guard),
             Err(_) => {
-                let held_by = std::fs::read_to_string(lock_path)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
+                let held_by = atomic::lock_holder(lock_path);
                 // No name to read: the lock was released between the attempt
                 // and the read, or its holder has not written its name yet.
                 // Either way it is changing hands — try again, never fail as
