@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run the Rust lint and tests on Linux, in a container, from any machine with Docker.
+# Run the Rust lint and tests on Linux, in a container, from any machine with Docker. The image
+# carries the newest stable Rust, as CI does, so its lint can be stricter than the local one.
 #
 #   just check-linux                                  this machine's own architecture
 #   DIT_LINUX_PLATFORM=linux/amd64 just check-linux   another one, emulated and slow
@@ -24,8 +25,10 @@ chown -R dit /src /target /usr/local/cargo/registry
 cd /src
 exec setpriv --reuid=dit --regid=dit --init-groups env HOME=/home/dit bash -euc "
   uname -srm; rustc -V; git --version
-  cargo clippy --workspace --all-targets --locked -- -D warnings
-  cargo test --workspace --no-fail-fast --locked"
+  failed=0
+  cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings || failed=1
+  cargo test --workspace --no-fail-fast --locked || failed=1
+  exit \$failed"
 '
 
 git ls-files -z --cached --others --exclude-standard |
