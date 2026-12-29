@@ -4,7 +4,7 @@
   shape (`dit.issue-context`, version 1); text stays the default. Both name the commit they
   describe, and a page is refused with exit code 3 rather than answered from an older state.
 - A blocker that is missing, cancelled or has no number yet is named as such, by its permanent
-  id. Before, a missing one was left out and one without a number was printed with no name.
+  id. Before, a missing or cancelled one was left out, and one without a number had no reference.
 - Decisions say whether they stand: superseded pages name what replaced them, and records that
   contradict each other are shown as a conflict for a person to settle. `[[docs/adr/<name>]]`
   links count with or without `.md`.
