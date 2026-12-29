@@ -149,16 +149,8 @@ Clients compare two answers by `index.revision`: equal revisions mean the same i
 comments, links and decision pages. A client refreshes by asking again; there is no
 conditional request in version 1.
 
-The same pair (`observed` plus a retry loop) is reused by `ready_list` in section 9. Write the
-loop once as a private generic helper:
-
-```rust
-fn until_current<T>(
-    &mut self,
-    read: impl Fn(&Dit) -> Result<T, DitError>,
-    snapshot: impl Fn(&T) -> &IndexSnapshot,
-) -> Result<T, DitError>;
-```
+`ready_list` in section 9 needs the same loop. It is written inside `issue_context_current`
+until then; the change that adds `ready_list` extracts it.
 
 ## 4. Rust types and where they live
 
@@ -167,7 +159,7 @@ fn until_current<T>(
 | `crates/dit-model/src/readiness.rs` | `BlockerState`, `blocker_state` (pure) |
 | `crates/dit-parse/src/links.rs` | `links_under_heading` (pure) |
 | `crates/dit-core/src/followup.rs` (new) | `FollowUp`, `shell_quote` |
-| `crates/dit-core/src/maintenance.rs` | `IndexSnapshot`, `IndexState`, `observed`, `until_current` |
+| `crates/dit-core/src/maintenance.rs` | `IndexSnapshot`, `IndexState`, `observed`, `index_snapshot` |
 | `crates/dit-core/src/error.rs` | `DitError::NotCurrent` |
 | `crates/dit-core/src/page/mod.rs` (was `page.rs`) | request, projection types, constants, `issue_context`, `issue_context_current`, `ai_page`, the budget spender |
 | `crates/dit-core/src/page/decisions.rs` (new) | reading pages at a revision, dedupe, supersession, conflicts |
@@ -1274,8 +1266,7 @@ Commits 1 to 9 are the context change. Commits 10 to 12 are the `dit ready` chan
 
 ### 4. Say which commit a read describes
 
-`dit-core`: `IndexSnapshot`, `IndexState`, `observed`, `until_current`,
-`DitError::NotCurrent`. Tests in `crates/dit-core/tests/core/maintenance.rs`, through a small
+`dit-core`: `IndexSnapshot`, `IndexState`, `observed`. Tests in `crates/dit-core/tests/core/maintenance.rs`, through a small
 documented public read, `pub fn index_snapshot(&self) -> Result<IndexSnapshot, DitError>`
 ("where the index stands against HEAD"), which calls `observed` with an empty read:
 
@@ -1290,8 +1281,8 @@ documented public read, `pub fn index_snapshot(&self) -> Result<IndexSnapshot, D
 
 ### 5. One projection of an issue: identity, readiness, blockers, body, budget
 
-`dit-core`: `page.rs` becomes `page/`; `issue_context`, `issue_context_current`, both
-renderers, `ai_page` delegating; `readiness_of`. `questions` and `comments` are present and
+`dit-core`: `page.rs` becomes `page/`; `issue_context`, `issue_context_current` with
+`DitError::NotCurrent`, both renderers, `ai_page` delegating; `readiness_of`. `questions` and `comments` are present and
 empty until commit 6. `decisions`, `related` and `code` carry today's rules in the new shape
 (decision pages and digests found through the links as now, title matches only), so the moved
 test below still passes; commits 7 and 8 replace those rules.

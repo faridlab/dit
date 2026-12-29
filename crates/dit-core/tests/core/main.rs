@@ -100,6 +100,29 @@ fn ai_workspace(path: &Path) -> Dit {
     Dit::open(path).unwrap()
 }
 
+/// Commit one file with git alone, as another tool or a pull would: an open
+/// `Dit` has not seen it.
+fn commit_outside_dit(path: &Path, file: &str, text: &str) {
+    std::fs::write(path.join(file), text).unwrap();
+    let repo = Repo::open(path).unwrap();
+    repo.add(file).unwrap();
+    repo.commit("outside dit").unwrap().unwrap();
+}
+
+/// Leave the repository in a rebase git stopped on a conflict, in a plain
+/// file no part of DIT reads. `Repo::git(&["rebase", "--abort"])` ends it.
+fn stop_a_rebase(path: &Path) {
+    let repo = Repo::open(path).unwrap();
+    let main = repo.current_branch().unwrap();
+    commit_outside_dit(path, "notes.txt", "base\n");
+    repo.git(&["checkout", "-q", "-b", "side"]).unwrap();
+    commit_outside_dit(path, "notes.txt", "side\n");
+    repo.git(&["checkout", "-q", &main]).unwrap();
+    commit_outside_dit(path, "notes.txt", "main\n");
+    repo.git(&["rebase", "side"]).unwrap_err();
+    assert!(repo.rebase_in_progress());
+}
+
 fn draft(title: &str) -> IssueDraft {
     IssueDraft {
         title: title.into(),

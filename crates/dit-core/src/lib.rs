@@ -128,7 +128,10 @@ pub use dit_morse::{RunOutcome, StepOutcome};
 pub use flow::FlowShapeRef;
 pub use followup::FollowUp;
 pub use issues::IssuePage;
-pub use maintenance::{run_merge_driver, IndexReport, MigrationReport, ReindexMode, SkippedFile};
+pub use maintenance::{
+    run_merge_driver, IndexReport, IndexSnapshot, IndexState, MigrationReport, ReindexMode,
+    SkippedFile,
+};
 pub use numbers::{DuplicateRenumber, NumberMention, NumberMove};
 pub use relations::{
     DependencyHop, DependencyHub, IssueBrief, IssueNeighbourhood, IssueRelations, LinkIn, LinkOut,
