@@ -12,6 +12,7 @@ use dit_model::{
     IssueKind, Priority,
 };
 
+use crate::ai_context::ai_context_entry;
 use crate::fmt;
 use crate::frontmatter::{serialize_scalar, serialize_seq, Document, FrontmatterError, Value};
 
@@ -155,6 +156,7 @@ pub fn issue_from_document(doc: &Document) -> Result<Issue, IssueParseError> {
         env,
         claimed_by,
         claimed_at,
+        ai_context: ai_context_entry(doc),
         body,
     })
 }

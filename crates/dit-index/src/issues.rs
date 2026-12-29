@@ -222,6 +222,7 @@ fn hydrate(
             flows: member.flows,
             claimed_by: cols.claimed_by,
             claimed_at: cols.claimed_at,
+            ai_context: None,
             body: cols.body,
             needs_scenarios: member.needs,
             proves: member.proves,

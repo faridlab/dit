@@ -200,10 +200,19 @@ impl Document {
 
     /// One entry as written: its key line, then its continuation lines.
     pub fn entry(&self, key: &str) -> Option<&[String]> {
-        self.entries.iter().find_map(|e| match e {
-            Entry::Pair { key: k, raw } if k == key => Some(raw.as_slice()),
-            _ => None,
-        })
+        self.entries_of(key).first().copied()
+    }
+
+    /// Every entry of a key. A file should hold one; a merge done without
+    /// DIT's driver can leave two, and [`Document::get`] reads the first.
+    pub(crate) fn entries_of(&self, key: &str) -> Vec<&[String]> {
+        self.entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Pair { key: k, raw } if k == key => Some(raw.as_slice()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Set (or insert) a key whose value is the block `lines` below it, each
@@ -291,7 +300,7 @@ fn keep_trailing_comment(old: &str, new_line: &str) -> String {
 }
 
 /// Split a value from an unquoted trailing comment. Quoted `#` stays in value.
-fn split_trailing_comment(value: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_trailing_comment(value: &str) -> Option<(&str, &str)> {
     let mut scan = QuoteScan::new();
     let mut prev: Option<char> = None;
     let mut chars = value.char_indices().peekable();
@@ -439,7 +448,7 @@ fn parse_flow_seq(s: &str) -> Vec<String> {
 
 /// Strip one layer of matching quotes, if present. Inside single quotes
 /// `''` is YAML's spelling of one `'`; double quotes undo no escapes.
-fn unquote(s: &str) -> String {
+pub(crate) fn unquote(s: &str) -> String {
     let s = s.trim();
     if s.len() >= 2 {
         let bytes = s.as_bytes();

@@ -35,6 +35,7 @@ fn sample_issue(id: &str, status: &str) -> Issue {
         flows: Vec::new(),
         claimed_by: None,
         claimed_at: None,
+        ai_context: None,
         body: "Users on 3G get logged out.".into(),
         needs_scenarios: Vec::new(),
         proves: Vec::new(),

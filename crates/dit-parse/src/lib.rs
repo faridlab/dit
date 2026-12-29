@@ -12,6 +12,7 @@
 //!
 //! [`fmt`] is `dit fmt`: canonical markdown formatting over the body only.
 
+mod ai_context;
 pub mod codemap;
 pub mod comment;
 pub mod digest;
@@ -33,6 +34,7 @@ pub mod release;
 pub mod schema;
 pub mod yaml;
 
+pub use ai_context::{ai_context_entry, read_ai_context, read_ai_context_entry};
 pub use comment::{parse_comment, serialize_comment, CommentError};
 pub use flowshape::{fences, flow_fences, parse_flow_shape, Fence, FlowShapeError, FLOW_FENCE};
 pub use frontmatter::{serialize_scalar, serialize_seq, Document, FrontmatterError, Value};
