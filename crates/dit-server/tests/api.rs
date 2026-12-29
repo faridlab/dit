@@ -1750,3 +1750,55 @@ async fn arrivals_name_what_another_session_changed_since_a_head() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(arrived["reset"], true);
 }
+
+/// The browser does not know an issue's AI context, and must neither lose it
+/// nor stumble over it: every write it can make leaves the block as it is.
+#[tokio::test]
+async fn an_ai_context_survives_every_write_the_browser_makes() {
+    let (app, tmp) = test_app();
+    let new = json!({ "title": "Ship it", "body": "Text." });
+    let (status, created, _) = req(&app, "POST", "/api/issues", Some(new)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = dit_core::IssueId::parse(created["id"].as_str().unwrap()).unwrap();
+    let stored = {
+        // As the command line writes it, beside the running server.
+        let mut dit = dit_core::Dit::open(tmp.path()).unwrap();
+        let mut tx = dit.transaction("ani").unwrap();
+        let draft = dit_core::AiContextDraft {
+            summary: "下書き: <img src=x onerror=alert(1)>".into(),
+            acceptance: vec!["It ships".into()],
+            ..Default::default()
+        };
+        assert!(tx.set_ai_context(&id, draft).unwrap());
+        tx.commit("ai context").unwrap();
+        dit.get(id.as_str()).unwrap().unwrap().issue.ai_context
+    };
+    assert!(stored.is_some());
+
+    let at = format!("/api/issues/{}", id.as_str());
+    for (method, path, body) in [
+        ("PUT", format!("{at}/body"), json!({ "body": "New text." })),
+        (
+            "PATCH",
+            at.clone(),
+            json!({ "set": { "title": "Ship all" } }),
+        ),
+        ("PATCH", at.clone(), json!({ "set": { "labels": ["a"] } })),
+        ("POST", format!("{at}/claim"), json!({})),
+        ("POST", format!("{at}/comments"), json!({ "body": "Hi." })),
+    ] {
+        let (status, answer, _) = req(&app, method, &path, Some(body)).await;
+        assert!(status.is_success(), "{method} {path}: {status} {answer}");
+        let mut dit = dit_core::Dit::open(tmp.path()).unwrap();
+        dit.catch_up().unwrap();
+        let now = dit.get(id.as_str()).unwrap().unwrap().issue.ai_context;
+        assert_eq!(now, stored, "{method} {path}");
+    }
+    for path in [at.clone(), format!("{at}/history"), "/api/issues".into()] {
+        let (status, answer, _) = req(&app, "GET", &path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+    let (_, issue, _) = req(&app, "GET", &at, None).await;
+    assert_eq!(issue["title"], "Ship all");
+    assert!(issue["body_html"].as_str().unwrap().contains("New text."));
+}
