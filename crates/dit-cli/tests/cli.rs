@@ -2576,7 +2576,9 @@ fn a_merge_of_two_ai_contexts_stops_and_either_side_can_be_kept() {
 
     let (merged, said) = git_in(path, &["merge", "other"]);
     assert!(!merged, "a conflict is never settled silently: {said}");
+    // git on Windows may write the merged file with CRLF.
     let text = std::fs::read_to_string(&file).unwrap();
+    let text = text.replace("\r\n", "\n");
     for part in [
         "<<<<<<< ours\nai_context:\n  version: 1\n  summary: Ours\n",
         "=======\nai_context:\n  version: 1\n  summary: Theirs\n",

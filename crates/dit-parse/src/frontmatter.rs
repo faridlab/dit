@@ -71,8 +71,12 @@ pub enum Value {
 impl Document {
     /// Parse a full file. A file with no frontmatter delimiters at all is
     /// legal (body-only documents exist); an opening delimiter without a
-    /// closing one is not.
+    /// closing one is not. A file git checked out with CRLF line endings, as
+    /// it does on Windows, is read as the LF file that is committed.
     pub fn parse(input: &str) -> Result<Document, FrontmatterError> {
+        if input.starts_with("---\r\n") {
+            return Document::parse(&input.replace("\r\n", "\n"));
+        }
         let text = input.strip_suffix('\n').unwrap_or(input);
         let mut lines = text.split('\n');
 

@@ -212,6 +212,41 @@ fn init_scaffolds_the_visible_layout() {
         .contains(".dit-cache/"));
 }
 
+/// Git for Windows rewrites text files to CRLF on checkout by default. An
+/// issue in such a clone is read and changed like any other, and the commit
+/// holds the change and no line endings.
+#[test]
+fn an_issue_in_a_clone_with_windows_line_endings_can_be_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (made, clone) = (tmp.path().join("made"), tmp.path().join("clone"));
+    std::fs::create_dir(&made).unwrap();
+    let mut dit = Dit::init(&made, &std::env::current_exe().unwrap()).unwrap();
+    let id = crate::issue_with(&mut dit, "Ship it", Default::default());
+    let (from, to) = (made.to_string_lossy(), clone.to_string_lossy());
+    Repo::open(&made)
+        .unwrap()
+        .git(&["clone", "-q", "-c", "core.autocrlf=true", &from, &to])
+        .unwrap();
+    let repo = Repo::open(&clone).unwrap();
+    repo.set_identity("DIT Test", "dit@test.local").unwrap();
+
+    let mut dit = Dit::open(&clone).unwrap();
+    let mut tx = dit.transaction("farid").unwrap();
+    let patch = dit_core::FieldPatch {
+        status: Some("in_progress".into()),
+        ..Default::default()
+    };
+    tx.set_fields(&id, patch).unwrap();
+    tx.commit("start").unwrap().unwrap();
+
+    let changed = repo.git(&["show", "--format=", "--numstat", "HEAD"]);
+    let changed = changed.unwrap();
+    // The status, and `updated` when the clock has moved on a second.
+    let small = ["1\t1\t", "2\t2\t"];
+    assert!(small.iter().any(|n| changed.starts_with(n)), "{changed}");
+    assert!(repo.is_clean().unwrap());
+}
+
 #[test]
 fn init_can_lay_out_dotdir_for_guest_repos() {
     let tmp = tempfile::tempdir().unwrap();
