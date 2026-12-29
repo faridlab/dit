@@ -36,7 +36,8 @@ const PATHS_AT_ONCE: usize = 100;
 /// A save's own index, in the git directory. After the commit it becomes a
 /// link to git's index: a hook may have left a process behind that commits
 /// later with the index it was given, and from an index that is gone or out of
-/// date that commit would remove files.
+/// date that commit would remove files. Without links it ends as a file git
+/// refuses, and that late commit fails.
 const OWN_INDEX: &str = "dit-index";
 
 /// How far back, and for how many files, the check of a whole workspace looks.
@@ -477,17 +478,26 @@ fn git_with(index: Option<&Path>) -> Command {
 }
 
 /// Make `own` another name of git's index, in one step. git follows the link,
-/// also for its lock. Where links are not to be had the file stays as it is.
+/// also for its lock. Where links are not to be had it is made unusable.
 fn link_to_the_index(own: &Path) {
     #[cfg(unix)]
     {
         let new = own.with_extension("new");
-        if std::os::unix::fs::symlink("index", &new).is_ok() {
-            let _ = std::fs::rename(new, own);
+        if std::os::unix::fs::symlink("index", &new).is_ok() && std::fs::rename(new, own).is_ok() {
+            return;
         }
     }
-    #[cfg(not(unix))]
-    let _ = own;
+    make_unusable(own);
+}
+
+/// Leave something at `own` that git refuses to read. A commit made with it
+/// later fails; with the old index, or none, it would undo what came after.
+/// The text of git's `HEAD` file will do: it is there and is no index.
+fn make_unusable(own: &Path) {
+    let new = own.with_extension("new");
+    if std::fs::copy(own.with_file_name("HEAD"), &new).is_ok() {
+        let _ = std::fs::rename(new, own);
+    }
 }
 
 /// A pathspec that means this one path from the top of the tree, also when
@@ -503,3 +513,47 @@ fn blob(id: &str) -> Option<String> {
 
 /// Drop paths from an index, whether or not it has them.
 const DROP: &[&str] = &["rm", "-q", "--cached", "--ignore-unmatch"];
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Where links are not to be had, a process a hook left behind must fail
+    /// to commit with the index of a save that is over, not undo later ones.
+    #[test]
+    fn a_late_commit_with_an_unusable_index_fails_and_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = Repo::init(tmp.path()).unwrap();
+        repo.git(&["config", "user.name", "A"]).unwrap();
+        repo.git(&["config", "user.email", "a@example.com"])
+            .unwrap();
+        let save = |text: &str| {
+            std::fs::write(tmp.path().join("a.md"), text).unwrap();
+            let base = repo.head().ok();
+            repo.commit_paths(base.as_deref(), &["a.md".into()], text, None)
+                .unwrap();
+        };
+        save("one");
+        let own = tmp.path().join(".git").join(OWN_INDEX);
+        std::fs::copy(tmp.path().join(".git/index"), &own).unwrap();
+        make_unusable(&own);
+        save("two");
+        let head = repo.head().unwrap();
+
+        std::fs::write(tmp.path().join("log.txt"), "late").unwrap();
+        for args in [
+            &["add", "log.txt"][..],
+            &["commit", "-qm", "late"],
+            &["commit", "-qam", "late"],
+        ] {
+            let out = git_with(Some(&own))
+                .args(args)
+                .current_dir(tmp.path())
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "git {args:?} went through");
+        }
+        assert_eq!(repo.head().unwrap(), head);
+    }
+}
