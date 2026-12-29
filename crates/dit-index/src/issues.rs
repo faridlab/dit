@@ -3,7 +3,7 @@
 //! with issues — by id, by DQL query, by full-text search, by number.
 
 use crate::write::Write;
-use dit_model::{Issue, IssueId};
+use dit_model::{AiContextRead, Issue, IssueId};
 use dit_query::{compile, Compiled, Query, SqlVal};
 use rusqlite::{params, OptionalExtension};
 use time::OffsetDateTime;
@@ -23,7 +23,7 @@ pub struct IndexedIssue {
 /// SELECTs drifting out of step with the schema is the known failure mode of
 /// this file, so there is exactly one list — pinned against `SCHEMA` by test.
 pub(crate) const ISSUE_SELECT: &str = "path, blob_sha, title, type, status, priority, reporter, epic, \
-     estimate, sprint, due, start, lane, claimed_by, claimed_at, created, updated, body, number, env";
+     estimate, sprint, due, start, lane, claimed_by, claimed_at, created, updated, body, number, env, ai_context";
 
 /// The default row cap when a query names no limit. A cap exists because the
 /// API serves people, not exports; a workspace that genuinely holds more
@@ -91,6 +91,8 @@ struct IssueCols {
     number: Option<u32>,
     /// After `number`, so no earlier column moves (ADR 0024).
     env: Option<String>,
+    /// The entry as written (ADR 0041).
+    ai_context: Option<String>,
 }
 
 /// The name lists an issue belongs to, read from their side tables: its
@@ -124,6 +126,7 @@ fn issue_columns(r: &rusqlite::Row<'_>) -> rusqlite::Result<IssueCols> {
         body: r.get(17)?,
         number: r.get::<_, Option<i64>>(18)?.map(|n| n as u32),
         env: r.get(19)?,
+        ai_context: r.get(20)?,
     })
 }
 
@@ -159,6 +162,7 @@ fn issue_columns_with_skip(r: &rusqlite::Row<'_>, n: usize) -> IssueCols {
             .unwrap_or(None)
             .map(|n| n as u32),
         env: get_opt(19).unwrap_or(None),
+        ai_context: get_opt(20).unwrap_or(None),
     }
 }
 
@@ -222,7 +226,7 @@ fn hydrate(
             flows: member.flows,
             claimed_by: cols.claimed_by,
             claimed_at: cols.claimed_at,
-            ai_context: None,
+            ai_context: cols.ai_context,
             body: cols.body,
             needs_scenarios: member.needs,
             proves: member.proves,
@@ -231,6 +235,24 @@ fn hydrate(
         path: cols.path,
         blob_sha: cols.blob_sha,
     })
+}
+
+/// What an issue links to: the wiki links of its body, then the pages its AI
+/// context starts from. A page the body names already, in either spelling, is
+/// one link.
+fn issue_links(issue: &Issue) -> Vec<String> {
+    let mut links = dit_parse::wiki_links(&issue.body);
+    if let AiContextRead::Present { context, .. } =
+        dit_parse::read_ai_context_entry(issue.ai_context.as_deref())
+    {
+        for page in context.docs().iter().map(dit_model::DocPath::as_str) {
+            let stem = page.strip_suffix(".md").unwrap_or(page);
+            if !links.iter().any(|l| l == page || l == stem) {
+                links.push(page.to_owned());
+            }
+        }
+    }
+    links
 }
 
 impl Index {
@@ -255,8 +277,8 @@ impl Index {
         tx.execute(
             "INSERT INTO issues (id, number, path, blob_sha, short_ref, title, type, status, \
              priority, reporter, epic, estimate, sprint, due, start, lane, claimed_by, claimed_at, \
-             created, updated, body, env) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+             created, updated, body, env, ai_context) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
             params![
                 issue.id.as_str(),
                 issue.number,
@@ -280,6 +302,7 @@ impl Index {
                 issue.updated,
                 issue.body,
                 issue.env,
+                issue.ai_context,
             ],
         )?;
         replace_set(
@@ -336,7 +359,7 @@ impl Index {
             dit_model::LinkSource::Issue,
             issue.id.as_str(),
             Some(issue.id.as_str()),
-            &dit_parse::wiki_links(&issue.body),
+            &issue_links(issue),
         )?;
         tx.commit()?;
         Ok(())
