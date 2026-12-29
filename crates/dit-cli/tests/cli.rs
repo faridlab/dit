@@ -2134,3 +2134,33 @@ fn ready_takes_a_limit_for_json_only() {
     assert_eq!(stdout(&text), "");
     assert!(stderr(&text).contains("--format json"), "{}", stderr(&text));
 }
+
+/// "nothing ready" is not the truth when an issue file could not be read.
+#[test]
+fn ready_says_on_stderr_what_it_could_not_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    dit(path, &["init"]);
+    assert_eq!(stderr(&dit(path, &["ready"])), "");
+    let folder = path.join("issues/2026/01/issue-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("README.md"), "---\nid: [unclosed\n---\n").unwrap();
+    for args in [
+        "add .",
+        "-c user.name=T -c user.email=t@x commit -qm broken",
+    ] {
+        let git = Command::new("git")
+            .args(args.split(' '))
+            .current_dir(path)
+            .output();
+        assert!(git.unwrap().status.success());
+    }
+
+    let out = dit(path, &["ready"]);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), "nothing ready\n");
+    assert_eq!(
+        stderr(&out),
+        "dit: 1 issue file cannot be read, so this list may miss work — `dit reindex` names it\n"
+    );
+}

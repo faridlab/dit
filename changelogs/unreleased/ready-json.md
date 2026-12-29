@@ -15,3 +15,5 @@
 - The list `dit ready` prints cannot be changed by what someone wrote in a title, lane, scenario or
   environment: control characters print as spaces, and an environment name is quoted in the command
   that proves it.
+- `dit ready` says on standard error how many issue files it could not read, so "nothing ready" is
+  not taken for the whole truth. Standard output is unchanged.

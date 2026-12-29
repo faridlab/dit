@@ -146,7 +146,7 @@ impl Dit {
         let ((judged, unreadable_issues), index) = self.observed(|_| {
             Ok((
                 self.judge_readiness(request.lane.as_deref(), request.until.as_deref())?,
-                self.broken_files()?.issues(),
+                self.unreadable_issues()?,
             ))
         })?;
         let mut ready = Vec::new();
@@ -184,6 +184,12 @@ impl Dit {
     /// not offered from an older state.
     pub fn ready_list_current(&mut self, request: &ReadyRequest) -> Result<ReadyList, DitError> {
         self.settled(|dit| dit.ready_list(request), |list| &list.index)
+    }
+
+    /// How many issue files at HEAD do not parse. The index holds nothing of
+    /// them (I2), so every list of issues is missing them.
+    pub fn unreadable_issues(&self) -> Result<usize, DitError> {
+        Ok(self.broken_files()?.issues())
     }
 
     fn ready_item(&self, judged: &Judged, request: &ReadyRequest) -> ReadyItem {

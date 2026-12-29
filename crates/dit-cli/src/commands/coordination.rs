@@ -210,6 +210,18 @@ pub(crate) fn ready(
             .map(|n| format!("#{n}"))
             .unwrap_or_else(|| issue.id.short_ref().as_str().to_owned())
     };
+    // Beside the list, not in it: scripts read standard output.
+    let unreadable = dit.unreadable_issues()?;
+    if unreadable > 0 {
+        let (files, them) = match unreadable {
+            1 => ("file", "it"),
+            _ => ("files", "them"),
+        };
+        eprintln!(
+            "dit: {unreadable} issue {files} cannot be read, so this list may miss work — \
+             `dit reindex` names {them}"
+        );
+    }
     if ready.is_empty() {
         println!(
             "nothing ready{}",
