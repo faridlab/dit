@@ -845,3 +845,121 @@ fn a_typed_name_cannot_write_into_the_commit() {
     }
     repo.git(&["fsck", "--strict"]).unwrap();
 }
+
+/// Leave `local` stopped in a rebase: both sides changed the same file and
+/// the merge driver could not settle it. Returns local's own commit.
+#[cfg(unix)]
+fn collide(root: &Path, upstream: &Repo, local: &Repo) -> String {
+    install_script_driver(
+        local,
+        root,
+        "#!/bin/sh\nprintf '<<<<<<< ours\\n%s=======\\n%s>>>>>>> theirs\\n' \"$(cat \"$2\")\" \"$(cat \"$3\")\" > \"$2\"\nexit 1\n",
+    );
+    commit_file(upstream, "issue.md", "upstream version\n", "remote edit");
+    upstream.push("origin", "main").unwrap();
+    commit_file(local, "issue.md", "local version\n", "local edit")
+}
+
+/// Commit one DIT file and return the commit.
+fn commit_file(repo: &Repo, name: &str, contents: &str, message: &str) -> String {
+    dit_file(repo.root(), name, contents);
+    repo.add(".").unwrap();
+    repo.commit(message).unwrap().unwrap()
+}
+
+#[test]
+#[cfg(unix)]
+fn aborting_a_stopped_rebase_restores_the_branch_and_a_clean_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let mine = collide(tmp.path(), &upstream, &local);
+    local.fetch("origin", "main").unwrap();
+    assert!(matches!(
+        local.rebase("origin/main").unwrap(),
+        RebaseOutcome::Conflicted(_)
+    ));
+
+    local.rebase_abort().unwrap();
+    assert!(!local.rebase_in_progress());
+    assert!(local.is_clean().unwrap());
+    assert_eq!(local.current_branch().unwrap(), "main");
+    assert_eq!(local.head().unwrap(), mine);
+}
+
+#[test]
+fn the_oldest_unpushed_commit_stays_the_same_while_commits_are_added() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let oldest = || local.oldest_unpushed("origin", "main").unwrap();
+    assert_eq!(oldest(), None, "level with the remote");
+    let first = commit_file(&local, "a.md", "1\n", "first");
+    assert_eq!(oldest().as_deref(), Some(first.as_str()));
+    commit_file(&local, "a.md", "2\n", "second");
+    assert_eq!(oldest().as_deref(), Some(first.as_str()));
+}
+
+#[test]
+fn pushing_to_a_held_branch_never_overwrites_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let mine = commit_file(&local, "a.md", "mine\n", "mine");
+    assert_eq!(local.remote_tip("origin", "dit-held/x").unwrap(), None);
+    local.push_commit_to("origin", &mine, "dit-held/x").unwrap();
+    let tip = || local.remote_tip("origin", "dit-held/x").unwrap();
+    assert_eq!(tip().as_deref(), Some(mine.as_str()));
+
+    // Someone else adds to the branch; ours no longer fits on top.
+    upstream.fetch("origin", "dit-held/x").unwrap();
+    upstream
+        .git(&["checkout", "-b", "x", "FETCH_HEAD"])
+        .unwrap();
+    let theirs = commit_file(&upstream, "b.md", "theirs\n", "theirs");
+    upstream
+        .push_commit_to("origin", &theirs, "dit-held/x")
+        .unwrap();
+    let more = commit_file(&local, "a.md", "more\n", "more");
+    assert!(local.push_commit_to("origin", &more, "dit-held/x").is_err());
+    assert_eq!(tip().as_deref(), Some(theirs.as_str()));
+}
+
+#[test]
+fn a_remote_branch_is_deleted_only_at_the_tip_that_was_checked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    let old = commit_file(&local, "a.md", "1\n", "first");
+    let new = commit_file(&local, "a.md", "2\n", "second");
+    local.push_commit_to("origin", &new, "dit-held/x").unwrap();
+
+    // The tip moved from `old` to `new` after somebody looked.
+    assert!(local
+        .delete_remote_branch_at("origin", "dit-held/x", &old)
+        .is_err());
+    assert_eq!(
+        local.remote_tip("origin", "dit-held/x").unwrap(),
+        Some(new.clone())
+    );
+
+    local
+        .delete_remote_branch_at("origin", "dit-held/x", &new)
+        .unwrap();
+    assert_eq!(local.remote_tip("origin", "dit-held/x").unwrap(), None);
+}
+
+#[test]
+fn a_held_mark_is_listed_and_is_not_pushed_with_main() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    assert!(local.held_marks().unwrap().is_empty());
+    let mine = commit_file(&local, "a.md", "mine\n", "mine");
+    local.mark_held("abc123", &mine).unwrap();
+    assert_eq!(
+        local.held_marks().unwrap(),
+        [("abc123".to_owned(), mine.clone())]
+    );
+
+    local.push("origin", "main").unwrap();
+    let refs = local.git(&["ls-remote", "origin"]).unwrap();
+    assert!(!refs.contains("refs/dit"), "{refs}");
+    local.unmark_held("abc123").unwrap();
+    assert!(local.held_marks().unwrap().is_empty());
+}

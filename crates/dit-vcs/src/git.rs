@@ -52,6 +52,9 @@ pub enum VcsError {
     Io(#[from] std::io::Error),
 }
 
+/// Where a clone records the held branches it made (ADR 0040).
+const HELD_MARKS: &str = "refs/dit/held";
+
 /// A git repository on disk.
 #[derive(Debug, Clone)]
 pub struct Repo {
@@ -195,10 +198,11 @@ impl Repo {
     /// Run a git command that talks to a remote. git translates its messages
     /// and exits 128 for every failure, so [`VcsError::remote_failure`] reads
     /// the words: they have to be English on every machine.
-    fn run_remote(&self, args: &[&str]) -> Result<(), VcsError> {
+    fn run_remote(&self, args: &[&str]) -> Result<String, VcsError> {
         let mut git = Command::new("git");
         git.env("LC_ALL", "C");
-        self.output_of(git, args).map(drop)
+        let out = self.output_of(git, args)?;
+        Ok(String::from_utf8_lossy(&out).trim().to_owned())
     }
 
     fn output_of(&self, mut git: Command, args: &[&str]) -> Result<Vec<u8>, VcsError> {
@@ -812,7 +816,7 @@ impl Repo {
     }
 
     pub fn fetch(&self, remote: &str, branch: &str) -> Result<(), VcsError> {
-        self.run_remote(&["fetch", remote, branch])
+        self.run_remote(&["fetch", remote, branch]).map(drop)
     }
 
     /// How many commits `remote/branch` has that HEAD does not.
@@ -822,7 +826,82 @@ impl Repo {
 
     /// Push, refusing to overwrite remote history.
     pub fn push(&self, remote: &str, branch: &str) -> Result<(), VcsError> {
-        self.run_remote(&["push", remote, branch])
+        self.run_remote(&["push", remote, branch]).map(drop)
+    }
+
+    // -- held branches (ADR 0040) ----------------------------------------------
+
+    /// The oldest commit HEAD has that `remote/branch` does not.
+    pub fn oldest_unpushed(&self, remote: &str, branch: &str) -> Result<Option<String>, VcsError> {
+        let range = format!("{remote}/{branch}..HEAD");
+        let out = self.run(&["rev-list", "--topo-order", "--reverse", &range])?;
+        Ok(out.lines().next().map(str::to_owned))
+    }
+
+    /// Push one commit to another branch of the remote. Never forced: a
+    /// branch that has something else on it refuses.
+    pub fn push_commit_to(&self, remote: &str, commit: &str, branch: &str) -> Result<(), VcsError> {
+        self.run_remote(&["push", remote, &format!("{commit}:refs/heads/{branch}")])
+            .map(drop)
+    }
+
+    /// The commit a branch of the remote is at now; `None` when the remote
+    /// has no such branch.
+    pub fn remote_tip(&self, remote: &str, branch: &str) -> Result<Option<String>, VcsError> {
+        let name = format!("refs/heads/{branch}");
+        let out = self.run_remote(&["ls-remote", remote, &name])?;
+        // The name is a pattern to git: `refs/heads/x/refs/heads/<branch>`
+        // matches it too.
+        Ok(out
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, found)| *found == name)
+            .map(|(tip, _)| tip.to_owned()))
+    }
+
+    /// Delete a branch on the remote, only while it is still at `tip`: the
+    /// remote refuses when somebody pushed to it since `tip` was read.
+    pub fn delete_remote_branch_at(
+        &self,
+        remote: &str,
+        branch: &str,
+        tip: &str,
+    ) -> Result<(), VcsError> {
+        self.run_remote(&[
+            "push",
+            &format!("--force-with-lease=refs/heads/{branch}:{tip}"),
+            remote,
+            &format!(":refs/heads/{branch}"),
+        ])
+        .map(drop)
+    }
+
+    /// Record `pushed` as the last commit this clone pushed to the held
+    /// branch `id` — in a local ref, which no push of the branch sends.
+    pub fn mark_held(&self, id: &str, pushed: &str) -> Result<(), VcsError> {
+        self.run(&["update-ref", &format!("{HELD_MARKS}/{id}"), pushed])
+            .map(drop)
+    }
+
+    /// Forget the held branch `id`.
+    pub fn unmark_held(&self, id: &str) -> Result<(), VcsError> {
+        self.run(&["update-ref", "-d", &format!("{HELD_MARKS}/{id}")])
+            .map(drop)
+    }
+
+    /// The held branches this clone made: each id with the last commit this
+    /// clone pushed to it.
+    pub fn held_marks(&self) -> Result<Vec<(String, String)>, VcsError> {
+        let out = self.run(&[
+            "for-each-ref",
+            "--format=%(refname:lstrip=3) %(objectname)",
+            HELD_MARKS,
+        ])?;
+        Ok(out
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(id, pushed)| (id.to_owned(), pushed.to_owned()))
+            .collect())
     }
 
     // -- merge machinery --------------------------------------------------------
@@ -893,6 +972,12 @@ impl Repo {
             args: format!("rebase {onto}"),
             stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         })
+    }
+
+    /// Undo a stopped rebase: back on the branch, at the commit it had, with
+    /// a clean tree. Edits made by hand in the stopped files are discarded.
+    pub fn rebase_abort(&self) -> Result<(), VcsError> {
+        self.run(&["rebase", "--abort"]).map(drop)
     }
 
     // -- merge driver installation -----------------------------------------------
