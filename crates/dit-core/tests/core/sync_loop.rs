@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use dit_core::{Dit, DitError, Registry, SyncLoop, SyncState};
 use dit_vcs::Repo;
 
-use crate::{issue_with, sync_opts, two_machines, workspace};
+use crate::{ai_workspace, issue_with, stop_a_rebase, sync_opts, two_machines, workspace};
 
 /// Poll the loop about as the supervisor does, until `want` matches a state
 /// it reports or `within` runs out. Returns every state seen.
@@ -430,6 +430,206 @@ fn only_a_team_server_holds_and_only_under_its_own_folder() {
         assert_eq!(stopped, !holds);
     }
 }
+
+/// The other process of the test below. Does nothing in an ordinary run.
+#[cfg(unix)]
+#[test]
+fn sync_until_killed() {
+    if let Some(dir) = std::env::var_os("DIT_TEST_SYNC_UNTIL_KILLED") {
+        let _ = Dit::open(dir.as_ref()).unwrap().sync(sync_opts());
+    }
+}
+
+/// The server was killed in the middle of a rebase, with the write lock in
+/// its hands: after the restart nobody has to repair anything.
+#[cfg(unix)]
+#[test]
+fn a_server_killed_in_the_middle_of_a_rebase_recovers_by_itself() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    collide(tmp.path(), &mut mac, &mut pc);
+    let pc_dir = tmp.path().join("pc");
+    let repo = Repo::open(&pc_dir).unwrap();
+    // A merge driver that never finishes keeps the rebase where it is.
+    let (driver, reached) = (tmp.path().join("slow.sh"), tmp.path().join("reached"));
+    let script = format!("#!/bin/sh\ntouch '{}'\nsleep 60\n", reached.display());
+    std::fs::write(&driver, script).unwrap();
+    std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o755)).unwrap();
+    repo.configure_merge_driver(&format!("{} %O %A %B", driver.display()))
+        .unwrap();
+
+    std::fs::create_dir_all(pc_dir.join(".git/info")).unwrap();
+    std::fs::write(pc_dir.join(".git/info/attributes"), "*.md merge=dit-md\n").unwrap();
+
+    // Its own group, so git and the driver die with it, as in a service.
+    let mut server = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "sync_loop::sync_until_killed"])
+        .env("DIT_TEST_SYNC_UNTIL_KILLED", &pc_dir)
+        .stdout(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !reached.exists() {
+        assert!(Instant::now() < deadline, "the rebase never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let killed = std::process::Command::new("kill")
+        .args(["-9", "--", &format!("-{}", server.id())])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    server.wait().unwrap();
+    assert!(repo.rebase_in_progress());
+    assert!(pc_dir.join(".dit-cache/write.lock").exists());
+
+    repo.configure_merge_driver("/usr/bin/false %O %A %B")
+        .unwrap();
+    // git died too, and leaves its own lock; a minute later that is clear.
+    std::fs::File::options()
+        .write(true)
+        .open(pc_dir.join(".git/index.lock"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_millis(200)).holding();
+    poll_until_held(&mut sync);
+    issue_with(&mut pc, "Saved after the restart", Default::default());
+}
+
+/// A lock nobody can recognise as left behind — an older DIT's, or one on a
+/// file system without locks — stops every save. That is said, whether or
+/// not the forge has anything new.
+#[test]
+fn a_lock_held_for_minutes_needs_attention() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, _pc) = two_machines(tmp.path());
+    let pc_dir = tmp.path().join("pc");
+    let lock = pc_dir.join(".dit-cache/write.lock");
+    std::fs::write(&lock, "farid\n").unwrap();
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_millis(1)).holding();
+    poll_until(&mut sync, Duration::from_secs(5), |s| {
+        matches!(s, SyncState::Synced { .. })
+    });
+
+    std::fs::File::options()
+        .write(true)
+        .open(&lock)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(600))
+        .unwrap();
+    for arrives in [false, true] {
+        if arrives {
+            issue_with(&mut mac, "Arrives", Default::default());
+            mac.sync(sync_opts()).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        let state = sync.poll().unwrap();
+        assert!(state.detail().contains("farid"), "{state:?}");
+        assert!(state.detail().contains("write.lock"), "{state:?}");
+        assert!(dit_core::last_sync_of(&pc_dir).unwrap().needs_attention());
+    }
+}
+
+/// Another process stamped a sync a moment ago, and the interval is long.
+/// Every save fails until the undo, so that does not wait its turn.
+#[cfg(unix)]
+#[test]
+fn a_holding_loop_undoes_a_stopped_rebase_even_when_another_process_syncs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    collide(tmp.path(), &mut mac, &mut pc);
+    assert!(!pc.sync(sync_opts()).unwrap().needs_human.is_empty());
+    let pc_dir = tmp.path().join("pc");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    std::fs::write(
+        pc_dir.join(".dit-cache/sync.json"),
+        format!(r#"{{"pid":1,"at":{},"state":"synced"}}"#, now.as_secs()),
+    )
+    .unwrap();
+
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_secs(600)).holding();
+    let state = sync.poll().unwrap();
+    assert!(matches!(state, SyncState::Held(_)), "{state:?}");
+}
+
+/// What a sync set aside waits for a person, so it is shown to an admin at
+/// every sync, not only logged once.
+#[cfg(unix)]
+#[test]
+fn what_was_set_aside_needs_attention_until_it_is_dealt_with() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_mac, _pc) = two_machines(tmp.path());
+    let pc_dir = tmp.path().join("pc");
+    let repo = Repo::open(&pc_dir).unwrap();
+    std::fs::write(pc_dir.join("lost.md"), "lost\n").unwrap();
+    repo.add("lost.md").unwrap();
+    repo.commit("a change that is nowhere else").unwrap();
+    let name = repo.set_aside(&repo.head().unwrap()).unwrap();
+    repo.git(&["reset", "--hard", "HEAD~1"]).unwrap();
+
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_millis(1)).holding();
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(10));
+        let state = sync.poll().unwrap();
+        assert!(state.detail().contains(&name), "{state:?}");
+        for word in ["commit", "rebase", "conflict"] {
+            assert!(!state.detail().contains(word), "{state:?}");
+        }
+        assert!(dit_core::last_sync_of(&pc_dir).unwrap().needs_attention());
+    }
+    repo.git(&["update-ref", "-d", &name]).unwrap();
+    std::thread::sleep(Duration::from_millis(10));
+    let state = sync.poll().unwrap();
+    assert!(matches!(state, SyncState::Synced { .. }), "{state:?}");
+}
+
+/// Not only a save: whatever commits would do it on top of the stopped
+/// rebase, or put conflict markers into the commit.
+#[test]
+fn nothing_writes_during_a_stopped_rebase() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = ai_workspace(tmp.path());
+    issue_with(&mut dit, "One", Default::default());
+    std::fs::write(tmp.path().join("api.json"), SPEC).unwrap();
+    let repo = Repo::open(tmp.path()).unwrap();
+    repo.add(".").unwrap();
+    repo.commit("an API").unwrap();
+    stop_a_rebase(tmp.path());
+    let before = repo.git(&["status", "--porcelain"]).unwrap();
+    let head = repo.head().unwrap();
+
+    let lanes: &[dit_core::LaneSpec] = &[];
+    let outcomes = [
+        (
+            "numbering",
+            dit.set_numbering(dit_model::Numbering::OnMerge, "")
+                .map(drop),
+        ),
+        ("index page", dit.build_docs_index().map(drop)),
+        (
+            "spec",
+            dit.morse_register_spec("api", "api.json", None, "farid"),
+        ),
+        ("lanes", dit.init_workflow(lanes).map(drop)),
+        ("guide", dit.write_agent_docs(&Default::default()).map(drop)),
+    ];
+    for (what, outcome) in outcomes {
+        assert!(
+            matches!(&outcome, Err(DitError::Refuse(why)) if why.contains("nothing was saved")),
+            "{what}: {outcome:?}"
+        );
+    }
+    assert_eq!(repo.head().unwrap(), head);
+    assert_eq!(repo.git(&["status", "--porcelain"]).unwrap(), before);
+}
+
+const SPEC: &str = r#"{"openapi":"3.0.0","info":{"title":"a","version":"1"},
+"paths":{"/x":{"get":{"operationId":"getX","responses":{"200":{"description":"ok"}}}}}}"#;
 
 #[test]
 fn doctor_reports_a_background_sync_that_is_stuck() {

@@ -215,8 +215,12 @@ const ATTENTION_WORDS: Record<string, string> = {
   "dirty tree": "a file on the server is not saved in git",
   "needs a human": "a change here and one on the forge collide",
   held: "changes made here wait for a developer to combine them with the forge",
+  "set aside": "some changes made here are not in the workspace",
   failed: "syncing stopped",
 };
+
+/** States whose own sentence an admin needs in full, under the row. */
+const SAYS_MORE = ["held", "set aside"];
 
 /** The sentence for a person; git's own words are on the lines after it. */
 const firstLine = (detail: string) => detail.split("\n", 1)[0] ?? "";
@@ -275,7 +279,7 @@ export function ServerWorkspacesSection() {
           <li key={w.name} className="flex flex-wrap items-center gap-2" data-workspace={w.name}>
             <strong className="flex-1">{w.name}</strong>
             {w.sync?.needs_attention ? (
-              <span className="flex items-start gap-1 text-crit-text" title={w.sync.state === "held" ? undefined : w.sync.detail}>
+              <span className="flex items-start gap-1 text-crit-text" title={SAYS_MORE.includes(w.sync.state) ? undefined : w.sync.detail}>
                 <AlertTriangle className="i shrink-0" aria-hidden />
                 <span>Needs attention: {syncWords(w.sync)}</span>
               </span>
@@ -284,7 +288,7 @@ export function ServerWorkspacesSection() {
             ) : (
               <span className="text-faint">not synced yet</span>
             )}
-            {w.sync?.state === "held" ? <p className="w-full break-words">{firstLine(w.sync.detail)}</p> : null}
+            {w.sync && SAYS_MORE.includes(w.sync.state) ? <p className="w-full break-words">{firstLine(w.sync.detail)}</p> : null}
           </li>
         ))}
       </ul>

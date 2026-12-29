@@ -57,6 +57,9 @@ pub enum SyncState {
     /// this clone: it keeps its own commits and put them on a branch of the
     /// remote for a developer to merge (ADR 0040).
     Held(HeldCommits),
+    /// Synced, but earlier syncs left something for a person to look at: one
+    /// sentence each. Repeated until it is dealt with (ADR 0040).
+    SetAside(Vec<String>),
     /// A writer held the workspace, or another process here already syncs.
     Deferred(String),
     /// Something that will not fix itself, such as a missing merge driver.
@@ -74,6 +77,7 @@ impl SyncState {
             SyncState::Dirty(_) => "dirty tree",
             SyncState::NeedsHuman(_) => "needs a human",
             SyncState::Held(_) => "held",
+            SyncState::SetAside(_) => "set aside",
             SyncState::Deferred(_) => "deferred",
             SyncState::Failed(_) => "failed",
         }
@@ -93,6 +97,7 @@ impl SyncState {
             ),
             SyncState::NeedsHuman(paths) => listed(paths),
             SyncState::Held(held) => held_detail(held),
+            SyncState::SetAside(notices) => notices.join(" "),
         }
     }
 }
@@ -262,7 +267,7 @@ impl SyncLoop {
         .unwrap_or_else(|e| SyncState::Failed(e.to_string()));
         match &state {
             SyncState::Held(held) => self.held = Some(held.clone()),
-            SyncState::Synced { .. } => self.held = None,
+            SyncState::Synced { .. } | SyncState::SetAside(_) => self.held = None,
             // Offline, busy, …: nothing was learned about what is held.
             _ => {}
         }
@@ -286,11 +291,14 @@ pub(crate) fn sync_once(
     }
     // A person finishes a rebase stopped at their own clone; a holding sync
     // undoes it, so there it goes on.
-    if on_conflict == OnConflict::Stop && dit.repo.rebase_in_progress() {
+    let stopped = dit.repo.rebase_in_progress();
+    if on_conflict == OnConflict::Stop && stopped {
         return Ok(SyncState::NeedsHuman(dit.repo.unmerged_paths()?));
     }
     let stamp = dit.store.layout().cache_dir().join(SYNC_STAMP);
-    if someone_else_syncs(&stamp, every) {
+    // No save works until a stopped rebase is undone, so that never waits
+    // for another process's turn to pass.
+    if !stopped && someone_else_syncs(&stamp, every) {
         return Ok(SyncState::Deferred(
             "another process is syncing this workspace".to_owned(),
         ));
@@ -307,19 +315,20 @@ pub(crate) fn sync_once(
             notices,
             ..
         }) => {
-            log_notices(dit, &notices);
+            // The held changes come first for an admin; the log has it all.
+            for notice in notices {
+                warn!("sync {}: {notice}", dit.repo.root().display());
+            }
             SyncState::Held(held)
         }
         Ok(report) if !report.needs_human.is_empty() => {
             SyncState::NeedsHuman(report.needs_human.into_iter().map(|c| c.path).collect())
         }
-        Ok(report) => {
-            log_notices(dit, &report.notices);
-            SyncState::Synced {
-                pulled: report.pulled,
-                pushed: report.pushed,
-            }
-        }
+        Ok(report) if !report.notices.is_empty() => SyncState::SetAside(report.notices),
+        Ok(report) => SyncState::Synced {
+            pulled: report.pulled,
+            pushed: report.pushed,
+        },
         Err(DitError::Busy { held_by }) => SyncState::Deferred(format!("busy: {held_by}")),
         Err(DitError::Vcs(VcsError::DirtyWorktree(files))) => SyncState::Dirty(files),
         Err(DitError::Vcs(e @ VcsError::Git { .. })) => match e.remote_failure() {
@@ -332,14 +341,32 @@ pub(crate) fn sync_once(
         },
         Err(e) => return Err(e),
     };
+    let state = match state {
+        SyncState::Synced { .. } | SyncState::SetAside(_) | SyncState::Deferred(_) => {
+            stuck_lock(dit).unwrap_or(state)
+        }
+        other => other,
+    };
     stamp_sync(&stamp, &state);
     Ok(state)
 }
 
-fn log_notices(dit: &Dit, notices: &[String]) {
-    for notice in notices {
-        warn!("sync {}: {notice}", dit.repo.root().display());
-    }
+/// How long the write lock may be held before somebody has to look. Writes
+/// and rebuilds take seconds.
+const LOCK_IS_STUCK: Duration = Duration::from_secs(5 * 60);
+
+/// A write lock that stays: whose holder hangs, or one left behind that
+/// nobody can tell from a live one. Every save fails, also when the sync
+/// itself had nothing to do under the lock.
+fn stuck_lock(dit: &Dit) -> Option<SyncState> {
+    let path = dit.store.layout().write_lock();
+    atomic::locked_for(&path).filter(|held| *held > LOCK_IS_STUCK)?;
+    Some(SyncState::Blocked(format!(
+        "Nothing can be saved here: `{}` has kept this workspace locked for more than five \
+         minutes. If that program is no longer running, remove {}.",
+        atomic::lock_holder(&path),
+        path.display()
+    )))
 }
 
 fn now_secs() -> u64 {
@@ -392,7 +419,7 @@ impl LastSync {
     pub fn needs_attention(&self) -> bool {
         matches!(
             self.state.as_str(),
-            "dirty tree" | "needs a human" | "held" | "cannot sync" | "failed"
+            "dirty tree" | "needs a human" | "held" | "set aside" | "cannot sync" | "failed"
         )
     }
 }
