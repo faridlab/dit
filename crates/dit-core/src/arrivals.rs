@@ -464,8 +464,8 @@ impl Dit {
         opts: &WaitOptions,
         on_tick: &mut dyn FnMut(&WaitTick),
     ) -> Result<Option<SyncReport>, DitError> {
-        let (every, stop) = (opts.every, OnConflict::Stop);
-        match sync_once(self, &opts.remote, &opts.branch, every, stop, None)? {
+        let (every, stop, now) = (opts.every, OnConflict::Stop, std::time::SystemTime::now());
+        match sync_once(self, &opts.remote, &opts.branch, every, stop, None, now)? {
             SyncState::NoRemote => {}
             SyncState::Synced { pulled, pushed } => {
                 on_tick(&WaitTick::Synced { pulled, pushed });

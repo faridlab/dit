@@ -6,7 +6,7 @@
 //! and a hidden conflict is how someone else's work gets committed away.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::git::{RebaseOutcome, Repo, VcsError};
 use crate::remote::RemoteFailure;
@@ -86,6 +86,10 @@ pub struct SyncOptions {
     /// unpushed commit nor the remote's branch moved, another rebase would
     /// stop in the same place, so none is tried.
     pub last_held: Option<HeldCommits>,
+    /// Between when a writer that was killed in this clone may have run git,
+    /// once no git it started can still be running. What such a git left in
+    /// the way is then removed by a `Hold` sync.
+    pub killed_writer: Option<(SystemTime, SystemTime)>,
 }
 
 // The test hook is a closure, which has no useful debug form — report only
@@ -100,6 +104,7 @@ impl std::fmt::Debug for SyncOptions {
             .field("after_fetch", &self.after_fetch.is_some())
             .field("on_conflict", &self.on_conflict)
             .field("last_held", &self.last_held)
+            .field("killed_writer", &self.killed_writer)
             .finish()
     }
 }
@@ -114,6 +119,7 @@ impl Default for SyncOptions {
             after_fetch: None,
             on_conflict: OnConflict::Stop,
             last_held: None,
+            killed_writer: None,
         }
     }
 }
@@ -143,14 +149,18 @@ pub fn sync_guarded<G>(
     }
 
     let hold = opts.on_conflict == OnConflict::Hold;
-    if hold && (repo.rebase_in_progress() || repo.index_lock_older_than(ABANDONED).is_some()) {
+    let left = || match opts.killed_writer {
+        Some((from, until)) if hold => repo.left_by_killed_git(from, until),
+        _ => Vec::new(),
+    };
+    if hold && (repo.rebase_in_progress() || !left().is_empty()) {
         let _held = guard()?;
-        // Without this neither the undo nor any save could change the index.
-        if let Some(lock) = repo.index_lock_older_than(ABANDONED) {
-            std::fs::remove_file(lock)?;
+        // With the lock neither the undo nor any save can change the index,
+        // and with a stray copy in the tree nothing syncs.
+        for file in left() {
+            std::fs::remove_file(file)?;
         }
         undo_rebase(repo, opts, false)?;
-        remove_merge_copies(repo)?;
     }
 
     let mut attempts = 0usize;
@@ -226,11 +236,6 @@ pub fn sync_guarded<G>(
     }
 }
 
-/// How old git's lock on the index has to be before a `Hold` sync, which
-/// itself keeps every writer out, takes it for one a killed git left. git
-/// needs seconds at most.
-const ABANDONED: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// Undo a stopped rebase, if there is one. The caller holds the guard.
 ///
 /// Commits made on top of it — a save after somebody marked the files
@@ -304,20 +309,6 @@ fn known_collision(repo: &Repo, opts: &SyncOptions) -> Result<Option<Vec<PathBuf
     Ok(oldest
         .is_some_and(|c| last.branch == format!("{HELD_PREFIX}{}", short(&c)))
         .then(|| last.paths.clone()))
-}
-
-/// git copies what a merge driver reads into `.merge_file_XXXXXX` at the top
-/// of the tree. A killed git leaves them, and an untracked file stops every
-/// sync.
-fn remove_merge_copies(repo: &Repo) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(repo.root())?.flatten() {
-        let name = entry.file_name();
-        let copy = name.to_str().and_then(|n| n.strip_prefix(".merge_file_"));
-        if copy.is_some_and(|x| x.len() == 6 && x.bytes().all(|b| b.is_ascii_alphanumeric())) {
-            std::fs::remove_file(entry.path())?;
-        }
-    }
-    Ok(())
 }
 
 /// Put the unpushed commits on their held branch and report them as held. A

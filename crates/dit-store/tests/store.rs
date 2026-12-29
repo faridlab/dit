@@ -398,6 +398,8 @@ fn a_lock_whose_holder_was_killed_is_taken_over_by_exactly_one() {
     other.kill().unwrap();
     other.wait().unwrap();
     assert!(path.exists(), "nobody cleaned up after it");
+    let taken_at = fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(atomic::dead_holder(&path), None);
 
     // Several at once find the same dead lock; at no moment do two have it.
     let holders = std::sync::atomic::AtomicUsize::new(0);
@@ -420,6 +422,9 @@ fn a_lock_whose_holder_was_killed_is_taken_over_by_exactly_one() {
     });
     assert!(taken.into_inner() > 0);
     assert!(!path.exists());
+    let (from, until) = atomic::dead_holder(&path).unwrap();
+    assert_eq!(from, taken_at, "since when the dead one had it");
+    assert!(until > from && until <= std::time::SystemTime::now());
 }
 
 /// A child process started at the wrong moment has a copy of the open lock

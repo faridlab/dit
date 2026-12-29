@@ -1264,30 +1264,51 @@ fn a_save_on_top_of_a_stopped_rebase_is_kept() {
 }
 
 /// git killed in the middle leaves its lock on the index, and then neither
-/// the undo nor any save works. A fresh one may belong to a running git.
+/// the undo nor any save works. A lock is only taken for such a one when a
+/// killed writer can have left it, and never when git had filled it: then
+/// somebody may still be writing the message of a commit.
 #[test]
 #[cfg(unix)]
-fn an_index_lock_a_killed_git_left_is_removed_where_nobody_works() {
+fn only_what_a_killed_git_left_is_removed_and_only_where_nobody_works() {
+    let minutes = |n: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(60 * n);
     let tmp = tempfile::tempdir().unwrap();
     let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
     collide(tmp.path(), &upstream, &local);
     dit_vcs::sync(&local, &mut SyncOptions::default()).unwrap();
     assert!(local.rebase_in_progress());
     let lock = local.root().join(".git/index.lock");
-    let file = std::fs::File::create(&lock).unwrap();
-    assert!(
-        dit_vcs::sync(&local, &mut hold_opts(None)).is_err(),
-        "just made"
-    );
-
-    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
-        .unwrap();
-    assert!(dit_vcs::sync(&local, &mut SyncOptions::default()).is_err());
-    assert!(lock.exists(), "a person's own clone is left alone");
     // The copies a merge driver works on are left as well.
-    std::fs::write(local.root().join(".merge_file_1LvrC2"), "").unwrap();
-    assert!(hold(&local, None).held.is_some());
-    assert!(!lock.exists());
+    let copy = local.root().join(".merge_file_1LvrC2");
+    let leave = |content: &str, made| {
+        for file in [&lock, &copy] {
+            std::fs::write(file, content).unwrap();
+            let file = std::fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(made).unwrap();
+        }
+    };
+    let killed = |on_conflict| SyncOptions {
+        on_conflict,
+        killed_writer: Some((minutes(6), minutes(4))),
+        ..hold_opts(None)
+    };
+
+    for (content, made, on_conflict) in [
+        ("DIRC", minutes(5), OnConflict::Hold),
+        ("", minutes(7), OnConflict::Hold),
+        ("", minutes(3), OnConflict::Hold),
+        ("", minutes(5), OnConflict::Stop),
+    ] {
+        leave(content, made);
+        assert!(dit_vcs::sync(&local, &mut killed(on_conflict)).is_err());
+        assert!(lock.exists() && copy.exists(), "{content:?} {made:?}");
+    }
+    leave("", minutes(5));
+    assert!(dit_vcs::sync(&local, &mut hold_opts(None)).is_err());
+    assert!(lock.exists(), "no writer was killed");
+
+    let report = dit_vcs::sync(&local, &mut killed(OnConflict::Hold)).unwrap();
+    assert!(report.held.is_some(), "{report:?}");
+    assert!(!lock.exists() && !copy.exists());
 }
 
 /// Some of this clone's own commits were replayed before the stop, one of

@@ -12,13 +12,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use dit_store::atomic;
 use dit_vcs::{HeldCommits, OnConflict, Repo, SyncOptions, SyncReport, VcsError};
 use tracing::{info, warn};
 
-use crate::{Dit, DitError, Registry};
+use crate::{Dit, DitError, Registry, SYNC_HOLDER};
 
 /// How long the local HEAD must stay put after moving before the loop
 /// pushes it: a burst of commits goes out as one push.
@@ -147,6 +147,8 @@ pub struct SyncLoop {
     branch: String,
     dit: Option<Dit>,
     due: Instant,
+    /// What a killed git left can only be from before.
+    started: SystemTime,
     seen_head: Option<String>,
     moved_at: Option<Instant>,
     /// On a team server: the loop's own workspace handle is confined too,
@@ -182,6 +184,7 @@ impl SyncLoop {
             branch: "main".to_owned(),
             dit: None,
             due: Instant::now(),
+            started: SystemTime::now(),
             seen_head: None,
             moved_at: None,
             confined: false,
@@ -270,6 +273,7 @@ impl SyncLoop {
             self.every,
             self.on_conflict,
             self.held.clone(),
+            self.started,
         )
         .unwrap_or_else(|e| SyncState::Failed(e.to_string()));
         match &state {
@@ -292,6 +296,7 @@ pub(crate) fn sync_once(
     every: Duration,
     on_conflict: OnConflict,
     last_held: Option<HeldCommits>,
+    started: SystemTime,
 ) -> Result<SyncState, DitError> {
     if !dit.repo.has_remote(remote) {
         return Ok(SyncState::NoRemote);
@@ -310,11 +315,18 @@ pub(crate) fn sync_once(
             "another process is syncing this workspace".to_owned(),
         ));
     }
+    let write_lock = dit.store.layout().write_lock();
+    if atomic::locked_for(&write_lock).is_some() {
+        // Takes over a lock whose holder died, and says when that was; a
+        // sync with nothing to do under the lock would never find out.
+        drop(atomic::acquire_lock(&write_lock, SYNC_HOLDER));
+    }
     let state = match dit.sync(SyncOptions {
         remote: remote.to_owned(),
         branch: branch.to_owned(),
         on_conflict,
         last_held,
+        killed_writer: killed_writer(&write_lock, started),
         ..SyncOptions::default()
     }) {
         Ok(SyncReport {
@@ -348,8 +360,39 @@ pub(crate) fn sync_once(
         }
         other => other,
     };
+    let state = match on_conflict {
+        OnConflict::Hold => stuck_index(dit).unwrap_or(state),
+        // The person at this clone sees git's own message.
+        OnConflict::Stop => state,
+    };
     stamp_sync(&stamp, &state);
     Ok(state)
+}
+
+/// How long after a writer was found dead a git it started may still run.
+const GIT_OUTLIVES: Duration = Duration::from_secs(60);
+
+/// Between when the last writer killed in this clone may have run git: from
+/// when it took the write lock until somebody took over, and never after this
+/// process `started`, which may since have run git itself. `None` as long as
+/// that git may still be running.
+fn killed_writer(write_lock: &Path, started: SystemTime) -> Option<(SystemTime, SystemTime)> {
+    let (from, noticed) = atomic::dead_holder(write_lock)?;
+    let over = noticed.elapsed().is_ok_and(|t| t > GIT_OUTLIVES);
+    over.then(|| (from, noticed.min(started)))
+}
+
+/// git's lock on the index, kept so long that no save and no sync works: a
+/// person's git waits in this clone, or one was killed and nothing shows
+/// that it was DIT's.
+fn stuck_index(dit: &Dit) -> Option<SyncState> {
+    let lock = dit.repo.index_lock()?;
+    atomic::locked_for(&lock).filter(|held| *held > GIT_OUTLIVES)?;
+    Some(SyncState::Blocked(format!(
+        "Nothing can be saved here for now: git is at work in this workspace, or was stopped in \
+         the middle and left {}. The guide for running a team server says how to tell.",
+        lock.display()
+    )))
 }
 
 /// How long the write lock may be held before somebody has to look. Writes

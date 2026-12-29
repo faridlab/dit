@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use dit_core::{Dit, DitError, Registry, SyncLoop, SyncState};
 use dit_vcs::Repo;
 
-use crate::{ai_workspace, issue_with, stop_a_rebase, sync_opts, two_machines, workspace};
+use crate::{
+    ai_workspace, commit_outside_dit, issue_with, stop_a_rebase, sync_opts, two_machines, workspace,
+};
 
 /// Poll the loop about as the supervisor does, until `want` matches a state
 /// it reports or `within` runs out. Returns every state seen.
@@ -488,16 +490,101 @@ fn a_server_killed_in_the_middle_of_a_rebase_recovers_by_itself() {
 
     repo.configure_merge_driver("/usr/bin/false %O %A %B")
         .unwrap();
-    // git died too, and leaves its own lock; a minute later that is clear.
-    std::fs::File::options()
-        .write(true)
-        .open(pc_dir.join(".git/index.lock"))
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
-        .unwrap();
+    // git died too and leaves its own lock. It is not touched until no git
+    // that server started can still be running.
+    let lock = pc_dir.join(".git/index.lock");
+    assert!(lock.exists());
     let mut sync = SyncLoop::new(&pc_dir, Duration::from_millis(200)).holding();
+    let state = sync.poll().unwrap();
+    assert!(matches!(state, SyncState::Failed(_)), "{state:?}");
+    assert!(lock.exists());
+    minutes_pass(&pc_dir);
     poll_until_held(&mut sync);
     issue_with(&mut pc, "Saved after the restart", Default::default());
+}
+
+/// An operator commits in the server's clone by hand and takes minutes over
+/// the message. git keeps its lock on the index all that time, and a sync or
+/// a restart of the server must not take it away: git could not write the
+/// index, and the next save would commit the old one over the operator's.
+#[cfg(unix)]
+#[test]
+fn a_commit_with_an_open_editor_keeps_its_lock_and_its_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (_mac, mut pc) = two_machines(tmp.path());
+    let pc_dir = tmp.path().join("pc");
+    commit_outside_dit(&pc_dir, "plan.md", Some("before\n"));
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_millis(1)).holding();
+    poll_until(&mut sync, Duration::from_secs(5), |s| {
+        matches!(s, SyncState::Synced { .. })
+    });
+
+    let (editor, saved) = (tmp.path().join("editor.sh"), tmp.path().join("saved"));
+    let script = format!(
+        "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\necho by hand > \"$1\"\n",
+        saved.display()
+    );
+    std::fs::write(&editor, script).unwrap();
+    std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(pc_dir.join("plan.md"), "after\n").unwrap();
+    let mut git = std::process::Command::new("git")
+        .args(["commit", "-q", "-a"])
+        .env("GIT_EDITOR", &editor)
+        .current_dir(&pc_dir)
+        .spawn()
+        .unwrap();
+    let lock = pc_dir.join(".git/index.lock");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !std::fs::metadata(&lock).is_ok_and(|m| m.len() > 0) {
+        assert!(Instant::now() < deadline, "git never took its lock");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    minutes_pass(&pc_dir);
+
+    let restarted = SyncLoop::new(&pc_dir, Duration::from_millis(1)).holding();
+    for mut sync in [sync, restarted] {
+        std::thread::sleep(Duration::from_millis(10));
+        let state = sync.poll().unwrap();
+        assert!(lock.exists(), "{state:?}");
+        assert!(state.detail().contains("index.lock"), "{state:?}");
+        assert!(dit_core::last_sync_of(&pc_dir).unwrap().needs_attention());
+    }
+
+    std::fs::write(&saved, "").unwrap();
+    assert!(git.wait().unwrap().success());
+    issue_with(&mut pc, "Saved after it", Default::default());
+    let repo = Repo::open(&pc_dir).unwrap();
+    assert_eq!(repo.git(&["show", "HEAD:plan.md"]).unwrap().trim(), "after");
+}
+
+/// Everything in the clone that has to do with a killed or a slow git is two
+/// minutes older than it was.
+fn minutes_pass(dir: &std::path::Path) {
+    let ago = Duration::from_secs(120);
+    let mut files = vec![dir.join(".git/index.lock")];
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".merge_file_")
+        {
+            files.push(entry.path());
+        }
+    }
+    for file in files.iter().filter(|f| f.exists()) {
+        let file = std::fs::File::options().write(true).open(file).unwrap();
+        let made = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(made - ago).unwrap();
+    }
+    let dead = dir.join(".dit-cache/write.lock.dead");
+    if let Ok(times) = std::fs::read_to_string(&dead) {
+        let earlier: Vec<String> = times
+            .split_whitespace()
+            .map(|t| (t.parse::<u128>().unwrap() - ago.as_nanos()).to_string())
+            .collect();
+        std::fs::write(&dead, earlier.join(" ")).unwrap();
+    }
 }
 
 /// A lock nobody can recognise as left behind — an older DIT's, or one on a

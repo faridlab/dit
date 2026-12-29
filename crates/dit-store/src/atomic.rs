@@ -11,7 +11,7 @@
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Write `contents` to `path`, creating parent directories as needed.
 ///
@@ -177,6 +177,7 @@ pub fn acquire_lock(path: &Path, holder: &str) -> Result<LockGuard, String> {
         Err(TryLockError::Error(_)) => None,
     };
     if os.is_some() && holder_is_gone(path) {
+        remember_dead_holder(path);
         let _ = fs::remove_file(path);
     }
     match fs::OpenOptions::new()
@@ -218,6 +219,29 @@ fn holder_is_gone(path: &Path) -> bool {
     }
     let unnamed = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
     unnamed.is_empty() && locked_for(path).is_some_and(|t| t > UNNAMED_FOR)
+}
+
+/// Keep when the dead holder of the lock at `path` took it and when that was
+/// noticed, beside the lock: what a program it ran left behind was made in
+/// between. Best effort — without it nothing is taken for left behind.
+fn remember_dead_holder(path: &Path) {
+    let taken = fs::metadata(path).and_then(|m| m.modified());
+    let nanos = |t: SystemTime| t.duration_since(UNIX_EPOCH).map(|d| d.as_nanos());
+    if let (Ok(Ok(from)), Ok(until)) = (taken.map(nanos), nanos(SystemTime::now())) {
+        let _ = write(&dead_holder_file(path), &format!("{from} {until}"));
+    }
+}
+
+/// When the last holder that died with the lock at `path` took it, and when
+/// another process noticed and took over.
+pub fn dead_holder(path: &Path) -> Option<(SystemTime, SystemTime)> {
+    let text = fs::read_to_string(dead_holder_file(path)).ok()?;
+    let (from, until) = text.split_once(' ')?;
+    let time = |nanos: &str| {
+        let nanos = nanos.trim().parse().ok()?;
+        UNIX_EPOCH.checked_add(Duration::from_nanos(nanos))
+    };
+    Some((time(from)?, time(until)?))
 }
 
 /// Who holds the write lock at `path`, by the name it gave; empty when
@@ -262,8 +286,17 @@ fn try_os_lock(path: &Path) -> Result<OsLock, TryLockError> {
 
 /// `write.lock` → `write.lock.os`.
 fn beside(path: &Path) -> PathBuf {
+    with_suffix(path, ".os")
+}
+
+/// `write.lock` → `write.lock.dead`.
+fn dead_holder_file(path: &Path) -> PathBuf {
+    with_suffix(path, ".dead")
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
-    name.push(".os");
+    name.push(suffix);
     PathBuf::from(name)
 }
 

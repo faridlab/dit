@@ -18,6 +18,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 /// One diagnostic line per error, with git's own words attached.
 /// One matching line of [`Repo::grep_head`].
@@ -1029,13 +1030,48 @@ impl Repo {
             || self.root.join(&git_dir).join("rebase-apply").exists()
     }
 
-    /// The lock git keeps on the index while it changes it, when it is older
-    /// than `age`: then the git that made it was killed.
-    pub fn index_lock_older_than(&self, age: std::time::Duration) -> Option<PathBuf> {
+    /// The lock git keeps on the index while it changes it, or left there when
+    /// it was killed; `None` when the index is free.
+    pub fn index_lock(&self) -> Option<PathBuf> {
         let git_dir = self.run(&["rev-parse", "--git-dir"]).ok()?;
         let lock = self.root.join(git_dir).join("index.lock");
-        let made = std::fs::metadata(&lock).ok()?.modified().ok()?;
-        (made.elapsed().ok()? > age).then_some(lock)
+        lock.exists().then_some(lock)
+    }
+
+    /// What a killed git that ran between `from` and `until` left in the way:
+    /// its lock on the index, and the copies it makes at the top of the tree
+    /// for a merge driver (`.merge_file_XXXXXX`).
+    ///
+    /// Only an empty lock counts. git fills it before it waits for a person's
+    /// editor or moves the branch, so a lock with content may belong to a
+    /// commit somebody is still writing, or hold the only index that fits the
+    /// branch. With such a lock nothing is reported at all.
+    pub fn left_by_killed_git(&self, from: SystemTime, until: SystemTime) -> Vec<PathBuf> {
+        let made_then = |file: &Path| {
+            let made = std::fs::metadata(file).and_then(|m| m.modified());
+            made.is_ok_and(|made| made >= from && made <= until)
+        };
+        let mut left = Vec::new();
+        if let Some(lock) = self.index_lock() {
+            if !(made_then(&lock) && std::fs::metadata(&lock).is_ok_and(|m| m.len() == 0)) {
+                return left;
+            }
+            left.push(lock);
+        }
+        for entry in std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name();
+            let copy = name.to_str().and_then(|n| n.strip_prefix(".merge_file_"));
+            if copy.is_some_and(|x| x.len() == 6 && x.bytes().all(|b| b.is_ascii_alphanumeric()))
+                && made_then(&entry.path())
+            {
+                left.push(entry.path());
+            }
+        }
+        left
     }
 
     /// MERGE_HEAD while a merge is in progress.
