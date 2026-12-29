@@ -5,7 +5,7 @@
 use dit_index::IndexedIssue;
 use dit_model::{DocEntry, DocPath, WorkflowStatus, DOC_ROOTS, GENERATED_INDEX_MARKER};
 
-use crate::{acquire_lock_or_busy, rel_to_root, Dit, DitError, Transaction};
+use crate::{rel_to_root, Dit, DitError, Transaction};
 
 /// This build's version, stamped into the generated index marker so a reader
 /// can tell which dit wrote the file (ADR 0008).
@@ -113,8 +113,7 @@ impl Dit {
         if prior.as_deref() == Some(rendered.as_str()) {
             return Ok(false);
         }
-        let lock_path = self.store.layout().write_lock();
-        let lock = acquire_lock_or_busy(&lock_path, "")?;
+        let lock = self.lock_for_writing("dit docs build")?;
         let result = (|| {
             dit_store::atomic::write(&path, &rendered)?;
             let rel = rel_to_root(self.repo.root(), &path);

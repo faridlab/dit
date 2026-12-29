@@ -436,8 +436,26 @@ impl Dit {
     /// config, because a server may commit on behalf of the person who
     /// clicked — attribution must follow the action, not the machine.
     pub fn transaction(&mut self, author: &str) -> Result<Transaction<'_>, DitError> {
+        let lock = self.lock_for_writing(author)?;
+        let prev_head = self.repo.head().ok();
+        let store_tx = self.store.transaction(OffsetDateTime::now_utc(), author);
+        Ok(Transaction {
+            dit: self,
+            store_tx,
+            lock,
+            prev_head,
+            number_cursor: None,
+        })
+    }
+
+    /// The write lock, for everything that writes files and commits them —
+    /// a [`Transaction`] and the few writes that are not one. `holder` is
+    /// the name a refused writer reads. A sync holding the lock is waited
+    /// for: its rebase is short, and failing an agent's write because a
+    /// background sync was mid-tick would be a spurious error.
+    pub(crate) fn lock_for_writing(&self, holder: &str) -> Result<LockGuard, DitError> {
         let lock_path = self.store.layout().write_lock();
-        let lock = acquire_lock_or_busy(&lock_path, author)?;
+        let lock = acquire_lock_waiting(&lock_path, holder, |h| h == SYNC_HOLDER)?;
         // Looked at under the lock, so a rebase the sync is in the middle of
         // is never seen here. git would refuse the commit, or make it on a
         // history the rebase is about to replace.
@@ -449,15 +467,7 @@ impl Dit {
                     .into(),
             ));
         }
-        let prev_head = self.repo.head().ok();
-        let store_tx = self.store.transaction(OffsetDateTime::now_utc(), author);
-        Ok(Transaction {
-            dit: self,
-            store_tx,
-            lock,
-            prev_head,
-            number_cursor: None,
-        })
+        Ok(lock)
     }
 }
 
@@ -767,15 +777,6 @@ pub(crate) const SYNC_HOLDER: &str = "dit sync";
 /// How long a lock that is only ever held briefly is waited for: a sync's
 /// rebase by a writer, and any writer by a sync.
 const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Take the single-writer lock, or say who holds it. The lock file's content
-/// is the holder's name — the exact thing a "workspace is busy" message
-/// wants to show. A sync holding it is waited for: its rebase is short, and
-/// failing an agent's write because a background sync was mid-tick would
-/// turn the sync into a source of spurious errors.
-fn acquire_lock_or_busy(lock_path: &Path, author: &str) -> Result<LockGuard, DitError> {
-    acquire_lock_waiting(lock_path, author, |holder| holder == SYNC_HOLDER)
-}
 
 /// Take the write lock, retrying for up to [`LOCK_PATIENCE`] while
 /// `wait_for` accepts the current holder; any other holder is reported as

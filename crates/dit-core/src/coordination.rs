@@ -575,6 +575,7 @@ impl Dit {
     /// new blocks are appended textually, only when their top-level keys are
     /// absent.
     pub fn init_workflow(&mut self, lanes: &[LaneSpec]) -> Result<WorkflowInitReport, DitError> {
+        let _lock = self.lock_for_writing("dit workflow init")?;
         let mut report = WorkflowInitReport::default();
 
         // 1. workflow.yaml — create with the canonical default when absent,

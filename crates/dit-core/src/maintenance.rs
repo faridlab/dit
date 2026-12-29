@@ -10,8 +10,8 @@ use dit_store::Store;
 use dit_vcs::Repo;
 
 use crate::{
-    acquire_lock_or_busy, agent, diagnostics, ensure_identity, issue_owning, rel_to_root,
-    Diagnostic, Dit, DitError, AGENT_DOC_PATH, MORSE_LOCAL_PATH,
+    agent, diagnostics, ensure_identity, issue_owning, rel_to_root, Diagnostic, Dit, DitError,
+    AGENT_DOC_PATH, MORSE_LOCAL_PATH,
 };
 
 /// Which parts of the index to rebuild. The state half is cheap (read every
@@ -926,8 +926,7 @@ impl Dit {
         if self.config.numbering == numbering {
             return Ok(());
         }
-        let lock_path = self.store.layout().write_lock();
-        let lock = acquire_lock_or_busy(&lock_path, "set-numbering")?;
+        let lock = self.lock_for_writing("set-numbering")?;
         let result = (|| {
             let mut config = self.config.clone();
             config.numbering = numbering;
@@ -1017,8 +1016,7 @@ impl Dit {
                 "the working tree is not clean — commit or stash before migrating".into(),
             ));
         }
-        let lock_path = self.store.layout().write_lock();
-        let lock = acquire_lock_or_busy(&lock_path, "migrate-layout")?;
+        let lock = self.lock_for_writing("migrate-layout")?;
         let result = self.migrate_layout_locked(from, to, author);
         drop(lock);
         result
