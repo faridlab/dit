@@ -207,7 +207,7 @@ When the list still says **In sync** a minute later, remove the old key from the
 | `member` | Also write: issues, docs, comments, claims, the board. The page offers this role first, so change it for a viewer. |
 | `admin` | Also manage people, invites, workspaces and settings, and see the deploy key |
 
-- **Who made a change.** DIT shows the person by alias. From 0.21.0, git's author is the person, with the name and
+- **Who made a change.** DIT shows the person by alias. From 0.22.0, git's author is the person, with the name and
   email of their account, and the committer is the server (`dit <dit@dit.local>`); before, the server was both. The message ends with
   `Dit-Author: <alias>`. An account without an email is recorded as `<alias>@dit.local`. To show another server name on
   the forge, set `user.name` and `user.email` with `git config` in that clone.
@@ -215,11 +215,11 @@ When the list still says **In sync** a minute later, remove the old key from the
   under whichever of its accounts has that email, so look at the addresses in **Settings → People** after someone joins.
 - **Sessions** end when a person signs out, when an admin removes them, or after 30 days unused. A restart keeps them. A
   changed role applies at once.
-- **A forgotten password** (from 0.21.0). In **Settings → People**, press the key button beside the person and send them
+- **A forgotten password** (from 0.22.0). In **Settings → People**, press the key button beside the person and send them
   the link yourself. They choose the new password; you never see it. The link works once, for 24 hours, and a new link
   ends the one before. Using it signs them out everywhere else. Until then the old password still works, so if someone
   else may know it, remove the person instead and invite them again: with the same alias their work stays theirs.
-- **Links end with the admin who made them** (from 0.21.0). Removing an admin, taking the role away, or resetting an
+- **Links end with the admin who made them** (from 0.22.0). Removing an admin, taking the role away, or resetting an
   admin's password ends the invites and reset links they made that nobody has used yet. Make new ones for the people
   still waiting. Look at **Settings → People** afterwards for accounts you do not know.
 - **A link opened where DIT is already open** shows its form there, and leaves the address bar at once. Joining or setting
@@ -337,7 +337,7 @@ The journal has sync problems, failed sign-ins with the address they came from, 
 names the person only when that alias exists, because people sometimes type a password there.
 
 **Settings → Workspaces** shows each workspace's sync state and what to do about it. Hold the pointer over **Needs
-attention** for the file or git's own words; `dit doctor` prints them too. Before 0.21.0 every forge problem showed as
+attention** for the file or git's own words; `dit doctor` prints them too. Before 0.22.0 every forge problem showed as
 `offline`.
 
 | You see | It means | Do |
