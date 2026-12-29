@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dit_store::atomic;
-use dit_vcs::{Repo, SyncOptions, VcsError};
+use dit_vcs::{HeldCommits, OnConflict, Repo, SyncOptions, SyncReport, VcsError};
 use tracing::{info, warn};
 
 use crate::{Dit, DitError, Registry};
@@ -53,6 +53,10 @@ pub enum SyncState {
     Dirty(String),
     /// A rebase stopped on these files; a person resolves them.
     NeedsHuman(Vec<PathBuf>),
+    /// This clone and the remote changed the same lines, and nobody sits at
+    /// this clone: it keeps its own commits and put them on a branch of the
+    /// remote for a developer to merge (ADR 0040).
+    Held(HeldCommits),
     /// A writer held the workspace, or another process here already syncs.
     Deferred(String),
     /// Something that will not fix itself, such as a missing merge driver.
@@ -69,6 +73,7 @@ impl SyncState {
             SyncState::Blocked(_) => "cannot sync",
             SyncState::Dirty(_) => "dirty tree",
             SyncState::NeedsHuman(_) => "needs a human",
+            SyncState::Held(_) => "held",
             SyncState::Deferred(_) => "deferred",
             SyncState::Failed(_) => "failed",
         }
@@ -86,13 +91,40 @@ impl SyncState {
             SyncState::Dirty(files) => format!(
                 "uncommitted changes ({files}) — commit or remove them so this machine can sync"
             ),
-            SyncState::NeedsHuman(paths) => paths
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
+            SyncState::NeedsHuman(paths) => listed(paths),
+            SyncState::Held(held) => held_detail(held),
         }
     }
+}
+
+fn listed(paths: &[PathBuf]) -> String {
+    let names: Vec<_> = paths.iter().map(|p| p.display().to_string()).collect();
+    names.join(", ")
+}
+
+/// What an admin needs to know about held changes. The first line avoids
+/// git's vocabulary (DESIGN.md §9, Risk #7); git's own words, if any, follow.
+fn held_detail(held: &HeldCommits) -> String {
+    let (branch, paths) = (&held.branch, listed(&held.paths));
+    let (changes, wait) = match held.commits {
+        1 => ("1 change".to_owned(), "waits"),
+        n => (format!("{n} changes"), "wait"),
+    };
+    let Some(error) = held.push_error.as_deref() else {
+        return format!(
+            "{changes} made on this server {wait} on the forge as branch `{branch}`. The same \
+             lines changed here and on the forge in: {paths}. A developer merges that branch into \
+             main from their own clone; this server then catches up by itself."
+        );
+    };
+    let (reason, git) = error.split_once('\n').unwrap_or((error, ""));
+    format!(
+        "{changes} made on this server could not be combined with the forge (the same lines \
+         changed in: {paths}) and could not be sent there as branch `{branch}`: {reason}. Nothing \
+         is lost and saving still works; the server tries again at every sync.\n{git}"
+    )
+    .trim_end()
+    .to_owned()
 }
 
 /// One workspace's loop. [`SyncLoop::poll`] it about once a second.
@@ -108,6 +140,11 @@ pub struct SyncLoop {
     /// On a team server: the loop's own workspace handle is confined too,
     /// so its reindex never reads a linked checkout (ADR 0037).
     confined: bool,
+    /// What a collision with the remote does: a team server holds.
+    on_conflict: OnConflict,
+    /// What the last sync held. Forgotten at a restart, which costs one more
+    /// attempt to rebase.
+    held: Option<HeldCommits>,
 }
 
 // The workspace handle has no useful debug form; the rest says which loop.
@@ -136,6 +173,8 @@ impl SyncLoop {
             seen_head: None,
             moved_at: None,
             confined: false,
+            on_conflict: OnConflict::Stop,
+            held: None,
         }
     }
 
@@ -143,6 +182,14 @@ impl SyncLoop {
     /// with every workspace it serves.
     pub fn confined(mut self) -> SyncLoop {
         self.confined = true;
+        self
+    }
+
+    /// Hold changes that collide with the remote on a branch there, instead
+    /// of staying stopped in the rebase (ADR 0040): for a clone nobody sits
+    /// at, where every save would fail until somebody finished it.
+    pub fn holding(mut self) -> SyncLoop {
+        self.on_conflict = OnConflict::Hold;
         self
     }
 
@@ -204,10 +251,22 @@ impl SyncLoop {
         let Some(dit) = self.dit.as_mut() else {
             return SyncState::Failed("cannot open the workspace".to_owned());
         };
-        match sync_once(dit, &self.remote, &self.branch, self.every) {
-            Ok(state) => state,
-            Err(e) => SyncState::Failed(e.to_string()),
+        let state = sync_once(
+            dit,
+            &self.remote,
+            &self.branch,
+            self.every,
+            self.on_conflict,
+            self.held.clone(),
+        )
+        .unwrap_or_else(|e| SyncState::Failed(e.to_string()));
+        match &state {
+            SyncState::Held(held) => self.held = Some(held.clone()),
+            SyncState::Synced { .. } => self.held = None,
+            // Offline, busy, …: nothing was learned about what is held.
+            _ => {}
         }
+        state
     }
 }
 
@@ -219,11 +278,15 @@ pub(crate) fn sync_once(
     remote: &str,
     branch: &str,
     every: Duration,
+    on_conflict: OnConflict,
+    last_held: Option<HeldCommits>,
 ) -> Result<SyncState, DitError> {
     if !dit.repo.has_remote(remote) {
         return Ok(SyncState::NoRemote);
     }
-    if dit.repo.rebase_in_progress() {
+    // A person finishes a rebase stopped at their own clone; a holding sync
+    // undoes it, so there it goes on.
+    if on_conflict == OnConflict::Stop && dit.repo.rebase_in_progress() {
         return Ok(SyncState::NeedsHuman(dit.repo.unmerged_paths()?));
     }
     let stamp = dit.store.layout().cache_dir().join(SYNC_STAMP);
@@ -235,15 +298,28 @@ pub(crate) fn sync_once(
     let state = match dit.sync(SyncOptions {
         remote: remote.to_owned(),
         branch: branch.to_owned(),
+        on_conflict,
+        last_held,
         ..SyncOptions::default()
     }) {
+        Ok(SyncReport {
+            held: Some(held),
+            notices,
+            ..
+        }) => {
+            log_notices(dit, &notices);
+            SyncState::Held(held)
+        }
         Ok(report) if !report.needs_human.is_empty() => {
             SyncState::NeedsHuman(report.needs_human.into_iter().map(|c| c.path).collect())
         }
-        Ok(report) => SyncState::Synced {
-            pulled: report.pulled,
-            pushed: report.pushed,
-        },
+        Ok(report) => {
+            log_notices(dit, &report.notices);
+            SyncState::Synced {
+                pulled: report.pulled,
+                pushed: report.pushed,
+            }
+        }
         Err(DitError::Busy { held_by }) => SyncState::Deferred(format!("busy: {held_by}")),
         Err(DitError::Vcs(VcsError::DirtyWorktree(files))) => SyncState::Dirty(files),
         Err(DitError::Vcs(e @ VcsError::Git { .. })) => match e.remote_failure() {
@@ -258,6 +334,12 @@ pub(crate) fn sync_once(
     };
     stamp_sync(&stamp, &state);
     Ok(state)
+}
+
+fn log_notices(dit: &Dit, notices: &[String]) {
+    for notice in notices {
+        warn!("sync {}: {notice}", dit.repo.root().display());
+    }
 }
 
 fn now_secs() -> u64 {
@@ -297,7 +379,7 @@ fn stamp_sync(path: &Path, state: &SyncState) {
 /// The last sync of a workspace, as its stamp records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastSync {
-    /// `synced`, `offline`, `cannot sync`, `dirty tree`, `needs a human`, …
+    /// `synced`, `offline`, `cannot sync`, `dirty tree`, `held`, …
     pub state: String,
     pub detail: String,
     /// Seconds since the epoch.
@@ -310,7 +392,7 @@ impl LastSync {
     pub fn needs_attention(&self) -> bool {
         matches!(
             self.state.as_str(),
-            "dirty tree" | "needs a human" | "cannot sync" | "failed"
+            "dirty tree" | "needs a human" | "held" | "cannot sync" | "failed"
         )
     }
 }
@@ -350,11 +432,12 @@ type Supervised = HashMap<PathBuf, (SyncLoop, Option<String>)>;
 
 /// Run a loop for every workspace in the list at `config_dir` that this
 /// machine syncs, until `stop` is set. The list is reread every few
-/// seconds; a state is logged when it changes.
+/// seconds; a state is logged when it changes. On a team server the loops
+/// are confined (ADR 0037) and hold what collides (ADR 0040).
 pub fn supervise(
     config_dir: PathBuf,
     stop: Arc<AtomicBool>,
-    confined: bool,
+    team_server: bool,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("dit-sync".into())
@@ -364,7 +447,7 @@ pub fn supervise(
             while !stop.load(Ordering::Relaxed) {
                 if Instant::now() >= next_reload {
                     next_reload = Instant::now() + RELOAD_EVERY;
-                    reload_loops(&config_dir, &mut loops, confined);
+                    reload_loops(&config_dir, &mut loops, team_server);
                 }
                 poll_loops(&mut loops);
                 std::thread::sleep(Duration::from_millis(500));
@@ -374,7 +457,7 @@ pub fn supervise(
 
 /// Bring the set of loops in line with the workspace list: start the ones
 /// switched on, drop the ones switched off, take up changed intervals.
-fn reload_loops(config_dir: &Path, loops: &mut Supervised, confined: bool) {
+fn reload_loops(config_dir: &Path, loops: &mut Supervised, team_server: bool) {
     let registry = match Registry::load(config_dir) {
         Ok(registry) => registry,
         Err(e) => {
@@ -394,7 +477,12 @@ fn reload_loops(config_dir: &Path, loops: &mut Supervised, confined: bool) {
             .entry(path.clone())
             .or_insert_with(|| {
                 let sync = SyncLoop::new(&path, every);
-                (if confined { sync.confined() } else { sync }, None)
+                let sync = if team_server {
+                    sync.confined().holding()
+                } else {
+                    sync
+                };
+                (sync, None)
             })
             .0
             .set_every(every);

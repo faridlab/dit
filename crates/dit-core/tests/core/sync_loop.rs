@@ -194,6 +194,160 @@ fn a_loop_leaves_a_conflict_alone() {
     assert_eq!(repo.head().unwrap(), mid_rebase);
 }
 
+/// Poll a team server's loop until it reports a held sync.
+#[cfg(unix)]
+fn poll_until_held(sync: &mut SyncLoop) -> dit_core::HeldCommits {
+    let seen = poll_until(sync, Duration::from_secs(10), |s| {
+        matches!(s, SyncState::Held(_))
+    });
+    match seen.last() {
+        Some(SyncState::Held(held)) => held.clone(),
+        other => panic!("not held: {other:?}"),
+    }
+}
+
+/// A team server is nobody's desk (ADR 0040): a collision must not stop the
+/// people who save there.
+#[cfg(unix)]
+#[test]
+fn a_holding_loop_keeps_the_workspace_writable_after_a_conflict() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    let id = collide(tmp.path(), &mut mac, &mut pc);
+    let pc_dir = tmp.path().join("pc");
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_millis(200)).holding();
+    let held = poll_until_held(&mut sync);
+    assert_eq!((held.commits, &held.push_error), (1, &None));
+
+    issue_with(&mut pc, "Saved while held", Default::default());
+    assert_eq!(pc.count("", None).unwrap(), 2);
+    let kept = pc.get(id.as_str()).unwrap().unwrap();
+    assert_eq!(kept.issue.status, "cancelled", "its own version stays");
+    poll_until(
+        &mut sync,
+        Duration::from_secs(10),
+        |s| matches!(s, SyncState::Held(h) if h.commits == 2 && h.push_error.is_none()),
+    );
+    let repo = Repo::open(&pc_dir).unwrap();
+    assert_eq!(
+        repo.remote_tip("origin", &held.branch).unwrap(),
+        Some(repo.head().unwrap())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_holding_loop_catches_up_once_the_held_branch_is_merged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    let id = collide(tmp.path(), &mut mac, &mut pc);
+    let mut sync = SyncLoop::new(&tmp.path().join("pc"), Duration::from_millis(200)).holding();
+    let held = poll_until_held(&mut sync);
+
+    // A developer merges the branch and keeps the server's side.
+    let dev = Repo::open(&tmp.path().join("mac")).unwrap();
+    dev.fetch("origin", &held.branch).unwrap();
+    assert!(dev.git(&["merge", "FETCH_HEAD"]).is_err(), "it collides");
+    dev.git(&["checkout", "--theirs", "."]).unwrap();
+    dev.add(".").unwrap();
+    dev.commit("merge what the server held").unwrap();
+    dev.push("origin", "main").unwrap();
+
+    poll_until(&mut sync, Duration::from_secs(10), |s| {
+        matches!(s, SyncState::Synced { .. })
+    });
+    let repo = Repo::open(&tmp.path().join("pc")).unwrap();
+    assert_eq!(repo.head().unwrap(), dev.head().unwrap());
+    assert_eq!(repo.remote_tip("origin", &held.branch).unwrap(), None);
+    let pc = Dit::open(&tmp.path().join("pc")).unwrap();
+    let issue = pc.get(id.as_str()).unwrap().unwrap();
+    assert_eq!(issue.issue.status, "cancelled");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_sync_needs_attention() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    collide(tmp.path(), &mut mac, &mut pc);
+    let pc_dir = tmp.path().join("pc");
+    let mut sync = SyncLoop::new(&pc_dir, Duration::from_secs(600)).holding();
+    let held = poll_until_held(&mut sync);
+
+    let last = dit_core::last_sync_of(&pc_dir).unwrap();
+    assert_eq!(last.state, "held");
+    assert!(last.needs_attention());
+    assert!(last.detail.contains(&held.branch), "{}", last.detail);
+    let file = held.paths[0].display().to_string();
+    assert!(last.detail.contains(&file), "{}", last.detail);
+}
+
+/// What an admin reads first says no git; git's own words follow it.
+#[test]
+fn what_a_held_sync_says_is_for_an_admin() {
+    let mut held = dit_core::HeldCommits {
+        branch: "dit-held/abf65a564742".into(),
+        commits: 3,
+        paths: vec!["docs/plan.md".into()],
+        push_error: None,
+    };
+    let sent = SyncState::Held(held.clone()).detail();
+    assert!(
+        sent.starts_with("3 changes made on this server wait"),
+        "{sent}"
+    );
+    held.commits = 1;
+    held.push_error = Some("the forge refused\n`git push` failed:\n[remote rejected]".into());
+    let stuck = SyncState::Held(held).detail();
+    let (plain, git) = stuck.split_once('\n').unwrap();
+    assert!(
+        plain.starts_with("1 change made on this server could not"),
+        "{plain}"
+    );
+    assert!(plain.contains("the forge refused"), "{plain}");
+    assert!(git.contains("[remote rejected]"), "{git}");
+    for text in [sent.as_str(), plain] {
+        assert!(text.contains("dit-held/abf65a564742") && text.contains("docs/plan.md"));
+        for word in ["commit", "rebase", "conflict"] {
+            assert!(!text.contains(word), "`{word}` in: {text}");
+        }
+    }
+}
+
+/// The first rebase of a sync was clean and moved HEAD; then the push lost a
+/// race and the second rebase collided. What the first one brought is there.
+#[cfg(unix)]
+#[test]
+fn a_race_that_ends_held_still_updates_the_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut mac, mut pc) = two_machines(tmp.path());
+    collide(tmp.path(), &mut mac, &mut pc);
+    // The change that collides is on its way, but not there yet.
+    let dev = Repo::open(&tmp.path().join("mac")).unwrap();
+    let colliding = dev.head().unwrap();
+    dev.git(&["push", "--force", "origin", "HEAD~1:main"])
+        .unwrap();
+    dev.git(&["reset", "--hard", "HEAD~1"]).unwrap();
+    issue_with(&mut mac, "Arrives first", Default::default());
+    dev.push("origin", "main").unwrap();
+
+    let mut opts = dit_core::SyncOptions {
+        on_conflict: dit_core::OnConflict::Hold,
+        ..sync_opts()
+    };
+    let mut raced = false;
+    opts.after_fetch = Some(Box::new(move || {
+        if !std::mem::replace(&mut raced, true) {
+            dev.git(&["cherry-pick", &colliding]).unwrap();
+            dev.push("origin", "main").unwrap();
+        }
+    }));
+    let report = pc.sync(opts).unwrap();
+    assert!(report.held.is_some(), "{report:?}");
+    assert_eq!(report.pulled, 1, "{report:?}");
+    assert_eq!(pc.count("", None).unwrap(), 2, "the arrival is listed");
+}
+
 #[test]
 fn the_supervisor_syncs_only_the_workspaces_switched_on() {
     let tmp = tempfile::tempdir().unwrap();
@@ -234,6 +388,38 @@ fn the_supervisor_syncs_only_the_workspaces_switched_on() {
         off_before,
         "a clone with sync off is left alone"
     );
+}
+
+/// `dit serve` holds; every other server leaves the rebase to the person at
+/// the clone.
+#[cfg(unix)]
+#[test]
+fn only_a_team_servers_supervisor_holds() {
+    for (team_server, state) in [(true, "held"), (false, "needs a human")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut mac, mut pc) = two_machines(tmp.path());
+        collide(tmp.path(), &mut mac, &mut pc);
+        drop(pc);
+        let pc_dir = tmp.path().join("pc");
+        let config = tmp.path().join("config");
+        let mut registry = Registry::load(&config).unwrap();
+        registry.add(Some("pc"), &pc_dir, false).unwrap();
+        registry.set_sync("pc", Some(1)).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let supervisor =
+            dit_core::sync_loop::supervise(config, Arc::clone(&stop), team_server).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while dit_core::last_sync_of(&pc_dir).is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        stop.store(true, Ordering::Relaxed);
+        supervisor.join().unwrap();
+
+        assert_eq!(dit_core::last_sync_of(&pc_dir).unwrap().state, state);
+        let stopped = Repo::open(&pc_dir).unwrap().rebase_in_progress();
+        assert_eq!(stopped, !team_server);
+    }
 }
 
 #[test]

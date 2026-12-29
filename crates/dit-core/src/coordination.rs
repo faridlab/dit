@@ -689,8 +689,10 @@ impl Dit {
         // A pull moved HEAD (or a rebase rewrote it), and a conflicted
         // rebase leaves the repo mid-flight — both mean the index no longer
         // describes reality. Rebuild only when the tree is usable; during a
-        // conflict stop, the index stays at the last good point.
-        if report.pulled > 0 && report.needs_human.is_empty() {
+        // conflict stop, the index stays at the last good point. A held sync
+        // undid the stop, but a clean rebase before it may have moved HEAD.
+        let usable = report.needs_human.is_empty() || report.held.is_some();
+        if report.pulled > 0 && usable {
             let _lock = acquire_lock_waiting(&lock_path, SYNC_HOLDER, |_| true)?;
             self.reindex(ReindexMode::All)?;
         }

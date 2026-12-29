@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use dit_model::{Gate, IssueId, StoredFieldEvent};
-use dit_vcs::{ConflictInfo, SyncReport};
+use dit_vcs::{ConflictInfo, HeldCommits, OnConflict, SyncReport};
 
 use crate::coordination::ReadyIssue;
 use crate::sync_loop::{sync_once, SyncState};
@@ -464,12 +464,15 @@ impl Dit {
         opts: &WaitOptions,
         on_tick: &mut dyn FnMut(&WaitTick),
     ) -> Result<Option<SyncReport>, DitError> {
-        match sync_once(self, &opts.remote, &opts.branch, opts.every)? {
+        let (every, stop) = (opts.every, OnConflict::Stop);
+        match sync_once(self, &opts.remote, &opts.branch, every, stop, None)? {
             SyncState::NoRemote => {}
             SyncState::Synced { pulled, pushed } => {
                 on_tick(&WaitTick::Synced { pulled, pushed });
             }
-            SyncState::NeedsHuman(paths) => {
+            // A waiter never asks for a hold, so `Held` cannot come here; it
+            // would mean the same: a person is needed.
+            SyncState::NeedsHuman(paths) | SyncState::Held(HeldCommits { paths, .. }) => {
                 return Ok(Some(SyncReport {
                     needs_human: paths
                         .into_iter()

@@ -173,14 +173,14 @@ fn serve_hub(
 /// machine switched on; the sync stops with the server.
 fn with_background_sync(
     config: &std::path::Path,
-    confined: bool,
+    team_server: bool,
     serve: impl FnOnce() -> Result<ExitCode, DitError>,
 ) -> Result<ExitCode, DitError> {
     let stop_sync = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let supervisor = dit_core::sync_loop::supervise(
         config.to_path_buf(),
         std::sync::Arc::clone(&stop_sync),
-        confined,
+        team_server,
     );
     let served = serve();
     stop_sync.store(true, std::sync::atomic::Ordering::Relaxed);
