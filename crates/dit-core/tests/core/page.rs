@@ -196,7 +196,7 @@ fn missing_cancelled_and_unnumbered_blockers_are_named() {
     tx.delete_issue(&missing).unwrap();
     tx.commit("delete").unwrap();
     let issue = create(&mut dit, "Waits on four", "Body.");
-    dit.set_numbering(Numbering::OnMerge).unwrap();
+    dit.set_numbering(Numbering::OnMerge, "").unwrap();
     let unnumbered = with_status(&mut dit, "Not numbered yet", "todo");
     blocked_by(&mut dit, &issue, vec![done, unnumbered, cancelled, missing]);
 
@@ -237,7 +237,7 @@ fn missing_cancelled_and_unnumbered_blockers_are_named() {
 fn an_unnumbered_issue_is_headed_by_its_short_ref() {
     let tmp = tempfile::tempdir().unwrap();
     let mut dit = workspace(tmp.path());
-    dit.set_numbering(Numbering::OnMerge).unwrap();
+    dit.set_numbering(Numbering::OnMerge, "").unwrap();
     let id = create(&mut dit, "Fresh", "Body.");
     let text = text(&dit, &id, 3000);
     assert!(
