@@ -2352,3 +2352,55 @@ fn ready_says_on_stderr_what_it_could_not_read() {
         "dit: 1 issue file cannot be read, so this list may miss work — `dit reindex` names it\n"
     );
 }
+
+/// JSON in which every string holds more JSON, `layers` deep, under the key serde_json keeps for
+/// itself. Each layer alone stays under the parser's nesting limit of 128; a parser that follows
+/// the key goes `layers` times as deep.
+fn json_in_strings(layers: usize) -> String {
+    let (open, close) = ("[".repeat(120), "]".repeat(120));
+    let mut nested = "1".to_owned();
+    for _ in 0..layers {
+        let text = format!("{open}{nested}{close}")
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    nested
+}
+
+/// A repository's `tsconfig.json` can come from anyone who may push. A crafted one overflowed the
+/// stack, which ends the whole process. It has to be the real binary that reads it: the web server
+/// linked into it turns on the serde_json feature the crash needs, and `dit-core` tested alone
+/// builds without that feature.
+#[test]
+fn a_crafted_tsconfig_does_not_crash_the_code_map() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    dit(path, &["init"]);
+    std::fs::create_dir_all(path.join("src")).unwrap();
+    std::fs::write(
+        path.join("src/thing.ts"),
+        "export function useThing() { return 1; }\n",
+    )
+    .unwrap();
+    std::fs::write(path.join("tsconfig.json"), json_in_strings(400)).unwrap();
+    std::fs::write(
+        path.join(".dit/config.yaml"),
+        "schema_version: 1\nlayout: root\nnumbering: local\ncode:\n  - { id: web, include: [\"src/**\"] }\n",
+    )
+    .unwrap();
+    for args in [
+        "add .",
+        "-c user.name=T -c user.email=t@x commit -qm crafted",
+    ] {
+        let git = Command::new("git")
+            .args(args.split(' '))
+            .current_dir(path)
+            .output();
+        assert!(git.unwrap().status.success());
+    }
+
+    let out = dit(path, &["code", "explain", "useThing"]);
+    assert!(out.status.success(), "{:?}\n{}", out.status, stderr(&out));
+    assert!(stdout(&out).contains("src/thing.ts"), "{}", stdout(&out));
+}
