@@ -14,3 +14,11 @@ lines first, then removes the ones it has cleared.
 | 2026-12-29 | An invite or reset link opened in an open tab shows its form and leaves the address bar | `apps/web/src/App.test.tsx` |
 | 2026-12-29 | The invites and reset links an admin made end when they are removed, demoted or get a new password | `dit-server/tests/team.rs`: `an_admin_who_is_removed_or_loses_the_role_leaves_no_working_invite`, `a_password_reset_ends_the_links_and_invites_the_account_made`; `dit-core/tests/team.rs`: `the_invites_one_admin_made_end_together_and_stay_ended` |
 | 2026-12-29 | A change to people, invites or reset links asks again, once it holds the lock, whether its maker is still signed in and an admin | `dit-server/src/team.rs`: `a_change_that_waited_is_refused_when_its_maker_is_no_longer_an_admin` |
+
+## Known and accepted
+
+Risks that are open on purpose. The weekly run does not clear these; a fix does.
+
+| Date | Risk | Why it stays, and what would close it |
+| --- | --- | --- |
+| 2026-12-29 | `dit serve --reset-password` and the running server each read, change and write `team/resets.json`, and the lock between them is only inside one process. In the same few milliseconds one can undo the other: a new link does not work, or a link that was just used or ended works again until it runs out, at most 24 hours after it was made. | It needs the server's operator at a terminal in that instant. The lock file workspaces use would close it, but a crash leaves that file behind, and here it would stop every sign-up and reset until someone deleted it by hand. A lock the operating system drops with the process (`File::lock`, Rust 1.89; the workspace is on 1.82) closes it properly. |

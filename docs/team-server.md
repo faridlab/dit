@@ -232,6 +232,7 @@ When the list still says **In sync** a minute later, remove the old key from the
 
   It prints the link and exits. Run it as the `dit` user: as root it looks for the accounts in another folder.
   Whoever can run commands as that user can do this for anyone, so keep that access small. Two admins avoid the need.
+  If the link is refused, an admin made or used another one in the same instant: run the command again.
 - **After repeated failed sign-ins** (5 for one alias, 50 from one address) sign-in waits up to 15 minutes.
 
 ## 7. AI sessions and developers
