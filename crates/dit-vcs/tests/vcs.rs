@@ -1162,6 +1162,26 @@ fn a_held_branch_whose_changes_never_reached_main_is_kept() {
     );
 }
 
+/// A squash or a cherry-pick makes new commits. The change arrived, so a
+/// running loop has to notice that `main` moved and try again.
+#[test]
+#[cfg(unix)]
+fn a_held_sync_tries_again_when_the_remote_moves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    let held = hold(&local, None).held.expect("held");
+    merge_held(&upstream, &held.branch, "local version\n");
+    // The same content in one ordinary commit, as a forge's squash makes it.
+    upstream.git(&["reset", "--soft", "origin/main"]).unwrap();
+    upstream.commit("squash of the held branch").unwrap();
+    upstream.push("origin", "main").unwrap();
+
+    let report = hold(&local, Some(&held));
+    assert_eq!(report.held, None, "{report:?}");
+    assert_eq!(local.head().unwrap(), upstream.head().unwrap());
+}
+
 /// The change is in main as another commit with the same patch: nothing is
 /// lost with the branch.
 #[test]
@@ -1199,7 +1219,7 @@ fn a_held_branch_with_only_this_clones_commits_goes_when_it_recovers_by_itself()
     commit_file(&upstream, "issue.md", "base\n", "take it back");
     upstream.push("origin", "main").unwrap();
 
-    let report = hold(&local, None);
+    let report = hold(&local, Some(&held));
     assert_eq!((report.held, report.pushed), (None, 1));
     assert!(report.notices.is_empty(), "{:?}", report.notices);
     assert_eq!(tip_of(&local, &held.branch), None);

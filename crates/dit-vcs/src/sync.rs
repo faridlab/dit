@@ -60,6 +60,8 @@ pub struct HeldCommits {
     pub commits: usize,
     /// The files the rebase stopped on.
     pub paths: Vec<PathBuf>,
+    /// The commit of the remote's branch they collided with.
+    pub against: String,
     /// Why the branch on the remote does not have all of them: a plain
     /// sentence, then git's own words. `None` when it has.
     pub push_error: Option<String>,
@@ -80,9 +82,9 @@ pub struct SyncOptions {
     /// it to simulate the remote moving in the middle of a sync.
     pub after_fetch: Option<Box<dyn FnMut() + Send>>,
     pub on_conflict: OnConflict,
-    /// What the caller's previous `Hold` sync held. While the oldest
-    /// unpushed commit is the same, another rebase would stop in the same
-    /// place, so none is tried.
+    /// What the caller's previous `Hold` sync held. While neither the oldest
+    /// unpushed commit nor the remote's branch moved, another rebase would
+    /// stop in the same place, so none is tried.
     pub last_held: Option<HeldCommits>,
 }
 
@@ -280,11 +282,14 @@ fn report_set_aside(repo: &Repo, opts: &SyncOptions, report: &mut SyncReport) {
 }
 
 /// The files the previous sync stopped on, when a rebase would stop there
-/// again: the same commit comes first.
+/// again: nothing moved on either side.
 fn known_collision(repo: &Repo, opts: &SyncOptions) -> Result<Option<Vec<PathBuf>>, VcsError> {
     let (OnConflict::Hold, Some(last)) = (opts.on_conflict, opts.last_held.as_ref()) else {
         return Ok(None);
     };
+    if repo.resolve(&format!("{}/{}", opts.remote, opts.branch))? != last.against {
+        return Ok(None);
+    }
     let oldest = repo.oldest_unpushed(&opts.remote, &opts.branch)?;
     Ok(oldest
         .is_some_and(|c| last.branch == format!("{HELD_PREFIX}{}", short(&c)))
@@ -320,6 +325,7 @@ fn publish_held(
         .collect();
     report.held = Some(HeldCommits {
         commits: repo.rev_list_count(&format!("{}/{}..{head}", opts.remote, opts.branch))?,
+        against: repo.resolve(&format!("{}/{}", opts.remote, opts.branch))?,
         branch,
         paths,
         push_error: push_error.as_ref().map(why_not_pushed),
