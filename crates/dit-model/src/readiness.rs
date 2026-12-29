@@ -61,35 +61,63 @@ pub fn apply_proof(
     }
 }
 
+/// What one `blocked_by` entry means for the issue waiting on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockerState {
+    /// Through the gate.
+    Satisfied,
+    /// Still on its way to the gate.
+    Waiting,
+    /// In an exit status: abandoned, so it will never reach the gate.
+    Cancelled,
+    /// Not in the index: deleted, or never existed.
+    Missing,
+}
+
+/// Judge one blocker — the one place that decides, for [`readiness`] and for
+/// anything that explains it. `status` is `None` when the blocker is not in
+/// the index; `gate_override` works as in [`readiness`].
+pub fn blocker_state(
+    status: Option<&str>,
+    workflow: &Workflow,
+    gate_override: Option<&Gate>,
+) -> BlockerState {
+    let Some(status) = status else {
+        return BlockerState::Missing;
+    };
+    let gate = gate_override.unwrap_or(&workflow.coordination.readiness.gate);
+    if workflow.gate_statuses(gate).contains(&status) {
+        BlockerState::Satisfied
+    } else if workflow.exit_statuses().contains(&status) {
+        BlockerState::Cancelled
+    } else {
+        BlockerState::Waiting
+    }
+}
+
 /// Derive readiness. `blockers` pairs each `blocked_by` entry with that
-/// issue's current status. `gate_override` is the per-call escape hatch
+/// issue's current status, `None` when it is not in the index. `gate_override` is the per-call escape hatch
 /// (`dit ready --until review`); `None` uses the workflow's configured gate.
 pub fn readiness(
     status: &str,
-    blockers: &[(IssueId, String)],
+    blockers: &[(IssueId, Option<String>)],
     workflow: &Workflow,
     gate_override: Option<&Gate>,
 ) -> Readiness {
-    let cfg = &workflow.coordination.readiness;
-    let gate = gate_override.unwrap_or(&cfg.gate);
+    let pick_from = workflow.coordination.readiness.pick_from;
     let pickable = workflow
         .status(status)
-        .is_some_and(|s| s.category == cfg.pick_from);
+        .is_some_and(|s| s.category == pick_from);
     if !pickable {
         return Readiness::NotPickable;
     }
-    let satisfying = workflow.gate_statuses(gate);
-    let exits = workflow.exit_statuses();
     let mut unsatisfied = Vec::new();
     let mut broken = Vec::new();
     for (id, blocker_status) in blockers {
-        if satisfying.contains(&blocker_status.as_str()) {
-            continue;
-        }
-        if exits.contains(&blocker_status.as_str()) {
-            broken.push(*id);
-        } else {
-            unsatisfied.push(*id);
+        match blocker_state(blocker_status.as_deref(), workflow, gate_override) {
+            BlockerState::Satisfied => {}
+            BlockerState::Waiting => unsatisfied.push(*id),
+            BlockerState::Cancelled | BlockerState::Missing => broken.push(*id),
         }
     }
     if unsatisfied.is_empty() && broken.is_empty() {
@@ -128,7 +156,8 @@ pub fn claim_liveness(
         return ClaimLiveness::None;
     };
     let ttl = time::Duration::minutes(i64::from(ttl_minutes));
-    if now > ts + ttl {
+    // An expiry past the last date the calendar holds never comes.
+    if ts.checked_add(ttl).is_some_and(|expiry| now > expiry) {
         ClaimLiveness::Stale
     } else {
         ClaimLiveness::Live
@@ -214,12 +243,32 @@ mod tests {
         );
     }
 
-    fn blocker(suffix: char, status: &str) -> (IssueId, String) {
+    #[test]
+    fn a_blocker_is_missing_cancelled_waiting_or_satisfied() {
+        let wf = Workflow::default_workflow();
+        let until_review = Gate::Until("review".into());
+        for (status, gate, expected) in [
+            (None, None, BlockerState::Missing),
+            (Some("cancelled"), None, BlockerState::Cancelled),
+            (Some("todo"), None, BlockerState::Waiting),
+            (Some("done"), None, BlockerState::Satisfied),
+            (Some("review"), Some(&until_review), BlockerState::Satisfied),
+            (Some("review"), None, BlockerState::Waiting),
+        ] {
+            assert_eq!(
+                blocker_state(status, &wf, gate),
+                expected,
+                "{status:?} {gate:?}"
+            );
+        }
+    }
+
+    fn blocker(suffix: char, status: &str) -> (IssueId, Option<String>) {
         // Same valid 26-char ULID shape, varied in the random tail so ids differ.
         let mut raw = "01K3M5QQQQ00000000000ZZZZW".to_string();
         raw.pop();
         raw.push(suffix);
-        (IssueId::parse(&raw).unwrap(), status.to_owned())
+        (IssueId::parse(&raw).unwrap(), Some(status.to_owned()))
     }
 
     fn now() -> OffsetDateTime {
@@ -228,6 +277,16 @@ mod tests {
             &time::format_description::well_known::Rfc3339,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_claim_at_the_end_of_time_does_not_panic() {
+        // `claimed_at` is authored text: a date whose expiry no calendar
+        // here can hold must not take a read down.
+        assert_eq!(
+            claim_liveness(Some("be-1"), Some("9999-12-31T23:59:59Z"), now(), 15),
+            ClaimLiveness::Live
+        );
     }
 
     #[test]

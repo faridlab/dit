@@ -1,10 +1,10 @@
 //! Keeping a workspace healthy: `init`, `doctor`, reindex, catch-up, numbering, layout migration.
 
-use dit_core::{DataLayout, DiagnosticLevel, Dit, ReindexMode};
+use dit_core::{DataLayout, DiagnosticLevel, Dit, IndexState, ReindexMode};
 use dit_model::{FieldPatch, IssueId, Numbering};
 use dit_vcs::Repo;
 
-use crate::{draft, draft_with, issue_with, workspace};
+use crate::{commit_outside_dit, draft, draft_with, issue_with, stop_a_rebase, workspace};
 
 #[test]
 fn reindex_rebuilds_a_deleted_index_from_git_alone() {
@@ -833,4 +833,49 @@ fn doctor_flags_a_note_whose_pin_moved() {
             "a note pinned to `{gone}` must be refused"
         );
     }
+}
+
+#[test]
+fn a_fresh_workspace_reads_current() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.create_issue(draft("Login timeout")).unwrap();
+    let head = tx.commit("create").unwrap();
+
+    let at = dit.index_snapshot().unwrap();
+    assert_eq!(at.state, IndexState::Current);
+    assert_eq!(at.revision, head);
+    assert_eq!(at.head, head);
+}
+
+#[test]
+fn an_outside_commit_reads_behind_until_caught_up() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    commit_outside_dit(tmp.path(), "notes.txt", Some("someone else's work\n"));
+
+    let at = dit.index_snapshot().unwrap();
+    assert_eq!(at.state, IndexState::Behind);
+    assert_ne!(at.revision, at.head);
+
+    dit.catch_up().unwrap();
+    let at = dit.index_snapshot().unwrap();
+    assert_eq!(at.state, IndexState::Current);
+    assert_eq!(at.revision, at.head);
+}
+
+#[test]
+fn a_stopped_rebase_reads_rebasing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    stop_a_rebase(tmp.path());
+    // Caught up or not, HEAD is a commit the rebase has not finished with.
+    dit.catch_up().unwrap();
+    assert_eq!(dit.index_snapshot().unwrap().state, IndexState::Rebasing);
+
+    let repo = Repo::open(tmp.path()).unwrap();
+    repo.git(&["rebase", "--abort"]).unwrap();
+    dit.catch_up().unwrap();
+    assert_eq!(dit.index_snapshot().unwrap().state, IndexState::Current);
 }

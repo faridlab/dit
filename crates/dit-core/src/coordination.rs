@@ -4,10 +4,12 @@
 //! Readiness and the inbox are computed at read time from the index; a claim
 //! is the only coordination fact that is written.
 
+use std::collections::HashSet;
+
 use dit_index::IndexedIssue;
 use dit_model::{
-    claim_liveness, ClaimLiveness, ClearableField, Comment, FieldPatch, Gate, IssueId, Readiness,
-    Workflow,
+    claim_liveness, ClaimLiveness, ClearableField, Comment, FieldPatch, Gate, Issue, IssueId,
+    Readiness, Workflow,
 };
 use dit_store::atomic;
 use dit_vcs::{SyncOptions, SyncReport, VcsError};
@@ -69,23 +71,14 @@ impl Dit {
                 }
             }
             let comments = self.comments(&issue.id)?;
-            if comments.is_empty() {
-                continue;
-            }
-            let voice = self.voice_of(issue);
-            for (root, thread) in threads(&comments) {
-                // The thread's pulse is its newest comment, by `created`
-                // then id — the same order the index lists them in.
+            for (root, thread) in self.unanswered(issue, &comments) {
                 let last = thread.last().unwrap_or(&root);
-                if voice.contains(last.author.as_str()) {
-                    continue;
-                }
                 items.push(InboxItem {
                     issue: hit.clone(),
-                    root: root.clone(),
                     last_author: last.author.clone(),
                     last_at: last.created.clone(),
                     replies: thread.len().saturating_sub(1),
+                    root,
                 });
             }
         }
@@ -95,6 +88,20 @@ impl Dit {
                 .then_with(|| b.root.id.cmp(&a.root.id))
         });
         Ok(items)
+    }
+
+    /// The issue's threads still waiting for its lane to answer, each as its
+    /// first comment and the whole thread. A thread's pulse is its newest
+    /// comment, by `created` then id — the order the index lists them in.
+    pub(crate) fn unanswered(
+        &self,
+        issue: &Issue,
+        comments: &[Comment],
+    ) -> Vec<(Comment, Vec<Comment>)> {
+        let voice = self.voice_of(issue);
+        let mut open = threads(comments);
+        open.retain(|(root, thread)| !voice.contains(&thread.last().unwrap_or(root).author));
+        open
     }
 
     /// Who speaks for this issue's lane: the registered owners, or — before
@@ -332,18 +339,7 @@ impl Dit {
             }
             None => None,
         };
-        let proof = self.workflow.coordination.readiness.proof;
-        let holding: std::collections::HashSet<(String, String)> =
-            if proof == dit_model::ProofMode::Off {
-                std::collections::HashSet::new()
-            } else {
-                self.index
-                    .morse_proofs()?
-                    .into_iter()
-                    .filter(|p| p.broken.is_none() && p.stale_by == Some(0))
-                    .map(|p| (p.scenario, p.env))
-                    .collect()
-            };
+        let holding = self.holding_proofs()?;
         let all = self.all_issues()?;
         let by_id: std::collections::HashMap<IssueId, &str> = all
             .iter()
@@ -356,36 +352,72 @@ impl Dit {
                     continue;
                 }
             }
-            let blockers: Vec<(IssueId, String)> = hit
+            let blockers: Vec<(IssueId, Option<String>)> = hit
                 .issue
                 .blocked_by
                 .iter()
-                .map(|b| {
-                    // A blocker that is not in the index (deleted) is broken:
-                    // the dependency needs a human to re-point it, not a
-                    // silent unblock.
-                    let status = by_id
-                        .get(b)
-                        .map(|s| (*s).to_owned())
-                        .unwrap_or_else(|| "cancelled".to_owned());
-                    (*b, status)
-                })
+                .map(|b| (*b, by_id.get(b).map(|s| (*s).to_owned())))
                 .collect();
             let r =
                 dit_model::readiness(&hit.issue.status, &blockers, &self.workflow, gate.as_ref());
-            let r = dit_model::apply_proof(
-                r,
-                &hit.issue.needs_scenarios,
-                hit.issue.env.as_deref(),
-                proof,
-                |scenario, env| holding.contains(&(scenario.to_owned(), env.to_owned())),
-            );
+            let r = self.apply_proof(r, &hit.issue, &holding);
             out.push(ReadyIssue {
                 issue: hit.clone(),
                 readiness: r,
             });
         }
         Ok(out)
+    }
+
+    /// Readiness of one issue, by the same rules as the whole-lane listing:
+    /// the configured gate, then proof.
+    pub(crate) fn readiness_of(&self, issue: &Issue) -> Result<Readiness, DitError> {
+        let blockers = self.blocker_statuses(issue)?;
+        let r = dit_model::readiness(&issue.status, &blockers, &self.workflow, None);
+        Ok(self.apply_proof(r, issue, &self.holding_proofs()?))
+    }
+
+    /// The status of each issue this one waits on, looked up one by one;
+    /// `None` for one that is not in the index.
+    fn blocker_statuses(&self, issue: &Issue) -> Result<Vec<(IssueId, Option<String>)>, DitError> {
+        issue
+            .blocked_by
+            .iter()
+            .map(|b| {
+                let found = self.index.get_issue(b)?;
+                Ok((*b, found.map(|t| t.issue.status)))
+            })
+            .collect()
+    }
+
+    /// The (scenario, environment) pairs with a proof that still holds; empty
+    /// when the workflow does not ask for proof.
+    fn holding_proofs(&self) -> Result<HashSet<(String, String)>, DitError> {
+        if self.workflow.coordination.readiness.proof == dit_model::ProofMode::Off {
+            return Ok(HashSet::new());
+        }
+        Ok(self
+            .index
+            .morse_proofs()?
+            .into_iter()
+            .filter(|p| p.broken.is_none() && p.stale_by == Some(0))
+            .map(|p| (p.scenario, p.env))
+            .collect())
+    }
+
+    fn apply_proof(
+        &self,
+        readiness: Readiness,
+        issue: &Issue,
+        holding: &HashSet<(String, String)>,
+    ) -> Readiness {
+        dit_model::apply_proof(
+            readiness,
+            &issue.needs_scenarios,
+            issue.env.as_deref(),
+            self.workflow.coordination.readiness.proof,
+            |scenario, env| holding.contains(&(scenario.to_owned(), env.to_owned())),
+        )
     }
 
     /// Claim an issue as an actor's exclusive intent, renew a claim, take one
@@ -449,19 +481,7 @@ impl Dit {
                     issue.status
                 )));
             }
-            let blockers: Vec<(IssueId, String)> = issue
-                .blocked_by
-                .iter()
-                .map(|b| {
-                    let status = self
-                        .index
-                        .get_issue(b)?
-                        .map(|t| t.issue.status.clone())
-                        // A blocker missing from the index is broken.
-                        .unwrap_or_else(|| "cancelled".to_owned());
-                    Ok((*b, status))
-                })
-                .collect::<Result<_, DitError>>()?;
+            let blockers = self.blocker_statuses(issue)?;
             if let Readiness::Blocked {
                 unsatisfied,
                 broken,

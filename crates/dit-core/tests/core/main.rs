@@ -31,6 +31,7 @@ mod issues;
 mod maintenance;
 mod morse;
 mod numbers;
+mod page;
 mod relations;
 mod releases;
 mod sync_loop;
@@ -100,6 +101,31 @@ fn ai_workspace(path: &Path) -> Dit {
     Dit::open(path).unwrap()
 }
 
+/// Commit one path with git alone, as another tool or a pull would: an open
+/// `Dit` has not seen it. `text` is written to it first, when given.
+fn commit_outside_dit(path: &Path, file: &str, text: Option<&str>) {
+    if let Some(text) = text {
+        std::fs::write(path.join(file), text).unwrap();
+    }
+    let repo = Repo::open(path).unwrap();
+    repo.add(file).unwrap();
+    repo.commit("outside dit").unwrap().unwrap();
+}
+
+/// Leave the repository in a rebase git stopped on a conflict, in a plain
+/// file no part of DIT reads. `Repo::git(&["rebase", "--abort"])` ends it.
+fn stop_a_rebase(path: &Path) {
+    let repo = Repo::open(path).unwrap();
+    let main = repo.current_branch().unwrap();
+    commit_outside_dit(path, "notes.txt", Some("base\n"));
+    repo.git(&["checkout", "-q", "-b", "side"]).unwrap();
+    commit_outside_dit(path, "notes.txt", Some("side\n"));
+    repo.git(&["checkout", "-q", &main]).unwrap();
+    commit_outside_dit(path, "notes.txt", Some("main\n"));
+    repo.git(&["rebase", "side"]).unwrap_err();
+    assert!(repo.rebase_in_progress());
+}
+
 fn draft(title: &str) -> IssueDraft {
     IssueDraft {
         title: title.into(),
@@ -158,6 +184,20 @@ fn issue_with(dit: &mut Dit, title: &str, patch: dit_core::FieldPatch) -> dit_co
     tx.set_fields(&id, patch).unwrap();
     tx.commit("create").unwrap().unwrap();
     id
+}
+
+/// Give an issue a number another one may hold, the way two clones do.
+fn force_number(dit: &mut Dit, id: &dit_core::IssueId, n: u32) {
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.set_fields(
+        id,
+        dit_core::FieldPatch {
+            number: Some(n),
+            ..dit_core::FieldPatch::default()
+        },
+    )
+    .unwrap();
+    tx.commit("force a number").unwrap();
 }
 
 /// Put a document in the workspace and reindex, the way a pull request would.
