@@ -91,8 +91,9 @@ comrak  = { version = "=0.54.0", default-features = false }
 # and the watcher already degrades to polling when watch limits hit.
 notify = { version = "8.2.0", features = ["macos_kqueue"] }
 # Embedded SQLite — the index is disposable, so "bundled" avoids depending on
-# the user's system SQLite version.
-rusqlite = { version = "0.40", features = ["bundled"] }
+# the user's system SQLite version. Pre-1.0 and pinned (DESIGN.md §9, risk 20):
+# the release decides which SQLite ships inside the binary.
+rusqlite = { version = "=0.41.1", features = ["bundled"] }
 # Diff engine for the merge driver's three-way body merge.
 # Line-level three-way merges in the DIT merge driver. Pinned to the audited
 # 2.7 release; its diff-op ranges are what the driver's cluster walk consumes.
