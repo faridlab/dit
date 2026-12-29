@@ -18,10 +18,11 @@ pub mod merge_driver;
 pub mod remote;
 pub mod sync;
 
-pub use git::{RebaseOutcome, Repo, VcsError};
+pub use git::{CommitAuthor, RebaseOutcome, Repo, VcsError};
 pub use history::{walk_field_events, EMPTY_TREE};
 pub use merge_driver::{
     drive, merge_documents, FieldConflict, FieldPolicy, MergeContext, MergeError, MergeOutcome,
     Side,
 };
+pub use remote::RemoteFailure;
 pub use sync::{sync, sync_guarded, ConflictInfo, FieldResolution, SyncOptions, SyncReport};

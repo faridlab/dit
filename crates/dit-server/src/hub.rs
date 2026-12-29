@@ -136,6 +136,7 @@ impl Hub {
                 )));
             }
             dit.confine().map_err(HubError::Dit)?;
+            dit.commit_for_team(&self.options.config_dir);
         }
         let me = self
             .options
@@ -181,6 +182,8 @@ pub fn hub_app(hub: Arc<Hub>) -> Router {
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/setup", post(auth_setup))
         .route("/api/auth/join", post(auth_join))
+        .route("/api/auth/reset", post(auth_reset))
+        .route("/api/people/{alias}/reset", post(people_reset))
         .route("/api/invites", get(invites_list).post(invites_create))
         .route("/api/invites/{id}", delete(invites_revoke))
         .route("/api/people", get(people_list))
@@ -233,6 +236,22 @@ async fn auth_join(
     crate::team::join(hub.options.team.clone(), body).await
 }
 
+async fn auth_reset(
+    State(hub): State<Arc<Hub>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<crate::team::ResetDto>,
+) -> Response {
+    crate::team::reset_password(hub.options.team.clone(), headers, body).await
+}
+
+async fn people_reset(
+    State(hub): State<Arc<Hub>>,
+    axum::Extension(by): axum::Extension<crate::team::Actor>,
+    Path(alias): Path<String>,
+) -> Response {
+    crate::team::create_reset(hub.options.team.clone(), by, alias).await
+}
+
 async fn invites_list(State(hub): State<Arc<Hub>>) -> Response {
     crate::team::list_invites(hub.options.team.clone()).await
 }
@@ -255,14 +274,19 @@ async fn people_list(State(hub): State<Arc<Hub>>) -> Response {
 
 async fn people_role(
     State(hub): State<Arc<Hub>>,
+    axum::Extension(by): axum::Extension<crate::team::Actor>,
     Path(alias): Path<String>,
     Json(body): Json<crate::team::RoleDto>,
 ) -> Response {
-    crate::team::set_role(hub.options.team.clone(), alias, body).await
+    crate::team::set_role(hub.options.team.clone(), by, alias, body).await
 }
 
-async fn people_remove(State(hub): State<Arc<Hub>>, Path(alias): Path<String>) -> Response {
-    crate::team::remove_person(hub.options.team.clone(), alias).await
+async fn people_remove(
+    State(hub): State<Arc<Hub>>,
+    axum::Extension(by): axum::Extension<crate::team::Actor>,
+    Path(alias): Path<String>,
+) -> Response {
+    crate::team::remove_person(hub.options.team.clone(), by, alias).await
 }
 
 async fn auth_logout(State(hub): State<Arc<Hub>>, req: Request<Body>) -> Response {
@@ -394,9 +418,20 @@ fn list_dto(hub: &Hub, registry: &Registry) -> WorkspacesDto {
     }
 }
 
-async fn list_workspaces(State(hub): State<Arc<Hub>>) -> Result<Json<WorkspacesDto>, HubError> {
+async fn list_workspaces(
+    State(hub): State<Arc<Hub>>,
+    actor: Option<axum::Extension<crate::team::Actor>>,
+) -> Result<Json<WorkspacesDto>, HubError> {
     let registry = hub.registry()?;
-    Ok(Json(list_dto(&hub, &registry)))
+    let mut list = list_dto(&hub, &registry);
+    // git's own message names the forge, the repository and files on the
+    // server: on a team server, an admin's to read.
+    if hub.options.team.is_some() && !actor.is_some_and(|a| a.role.can_admin()) {
+        for sync in list.workspaces.iter_mut().filter_map(|w| w.sync.as_mut()) {
+            sync.detail.clear();
+        }
+    }
+    Ok(Json(list))
 }
 
 /// `POST /api/workspaces/clone` (team mode, admin — ADR 0037): a workspace

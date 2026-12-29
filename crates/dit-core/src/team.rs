@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use crate::{check_alias, DitError};
+use crate::{check_alias, Diagnostic, DitError};
 
 /// Where the open sessions live, inside the config directory.
 pub const SESSIONS_FILE: &str = "team/sessions.json";
@@ -44,6 +44,13 @@ pub const INVITES_FILE: &str = "team/invites.json";
 
 /// How long an invite link works.
 pub const INVITE_VALID_DAYS: i64 = 7;
+
+/// Where open password reset links live, inside the config directory.
+pub const RESETS_FILE: &str = "team/resets.json";
+
+/// How long a password reset link works. Shorter than an invite: it opens an
+/// account that already exists, to someone who is waiting for it.
+pub const RESET_VALID_HOURS: i64 = 24;
 
 /// Where the accounts live, inside the config directory.
 pub const ACCOUNTS_FILE: &str = "team/accounts.json";
@@ -255,6 +262,15 @@ impl Team {
             stored.hash = hash;
         }
         self.save()
+    }
+
+    /// Whether `alias` still has the password it has here in `now`, a later
+    /// reading of the accounts. False when either has no such person.
+    pub fn same_password(&self, now: &Team, alias: &str) -> bool {
+        match (self.find(alias), now.find(alias)) {
+            (Some(before), Some(after)) => before.hash == after.hash,
+            _ => false,
+        }
     }
 
     /// Take a person off the server. Their commits keep their name; the last
@@ -579,6 +595,17 @@ impl Invites {
         self.save()
     }
 
+    /// End the invites `gone` picks — made by an admin who no longer is one,
+    /// or from a session that may not have been theirs.
+    pub fn end_where(&mut self, gone: impl Fn(&Invite) -> bool) -> Result<(), DitError> {
+        let before = self.open.len();
+        self.open.retain(|_, i| !gone(i));
+        if self.open.len() != before {
+            self.save()?;
+        }
+        Ok(())
+    }
+
     fn save(&self) -> Result<(), DitError> {
         let invites: Vec<Value> = self
             .open
@@ -598,6 +625,146 @@ impl Invites {
     }
 }
 
+/// One open password reset link — never its token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reset {
+    /// Whose password it sets.
+    pub alias: String,
+    /// The admin who made it.
+    pub by: String,
+    /// Seconds since the epoch when it stops working.
+    pub expires: i64,
+}
+
+/// Password reset links an admin has handed out (ADR 0037). As with invites,
+/// the file holds each token's SHA-256 only, and a link works once, for
+/// [`RESET_VALID_HOURS`]. A person has at most one: making another ends it.
+pub struct Resets {
+    file: PathBuf,
+    /// SHA-256 of the token (hex) → the link.
+    open: HashMap<String, Reset>,
+}
+
+impl std::fmt::Debug for Resets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Resets")
+            .field("file", &self.file)
+            .field("open", &self.open.len())
+            .finish()
+    }
+}
+
+impl Resets {
+    /// Read the open links under `config_dir`; a missing file is none.
+    pub fn load(config_dir: &Path) -> Result<Resets, DitError> {
+        let file = config_dir.join(RESETS_FILE);
+        let mut resets = Resets {
+            file: file.clone(),
+            open: HashMap::new(),
+        };
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            return Ok(resets);
+        };
+        refuse_if_readable_by_others(&file)?;
+        if let Ok(root) = serde_json::from_str::<Value>(&text) {
+            for item in root["resets"].as_array().into_iter().flatten() {
+                if let (Some(digest), Some(alias), Some(by), Some(expires)) = (
+                    item["digest"].as_str(),
+                    item["alias"].as_str(),
+                    item["by"].as_str(),
+                    item["expires"].as_i64(),
+                ) {
+                    resets.open.insert(
+                        digest.to_owned(),
+                        Reset {
+                            alias: alias.to_owned(),
+                            by: by.to_owned(),
+                            expires,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(resets)
+    }
+
+    /// Make a link for `alias`, by admin `by`, ending any earlier one for
+    /// them. Returns its token — for the link, shown once — and when it
+    /// stops working, in seconds since the epoch.
+    pub fn create(
+        &mut self,
+        alias: &str,
+        by: &str,
+        now: OffsetDateTime,
+    ) -> Result<(String, i64), DitError> {
+        let token = crate::generate_token()?;
+        let now = now.unix_timestamp();
+        let expires = now + RESET_VALID_HOURS * 3600;
+        self.open.retain(|_, r| r.alias != alias && r.expires > now);
+        self.open.insert(
+            digest(&token),
+            Reset {
+                alias: alias.to_owned(),
+                by: by.to_owned(),
+                expires,
+            },
+        );
+        self.save()?;
+        Ok((token, expires))
+    }
+
+    /// Whose password the link behind `token` sets, without using it up — so
+    /// a password that is refused does not burn the link.
+    pub fn peek(&self, token: &str, now: OffsetDateTime) -> Option<&str> {
+        self.open
+            .get(&digest(token))
+            .filter(|r| r.expires > now.unix_timestamp())
+            .map(|r| r.alias.as_str())
+    }
+
+    /// Use up the link behind `token`: whose password it sets, or `None` when
+    /// the token is unknown, used or expired.
+    pub fn take(&mut self, token: &str, now: OffsetDateTime) -> Result<Option<String>, DitError> {
+        let now = now.unix_timestamp();
+        let before = self.open.len();
+        self.open.retain(|_, r| r.expires > now);
+        let taken = self.open.remove(&digest(token)).map(|r| r.alias);
+        if self.open.len() != before {
+            self.save()?;
+        }
+        Ok(taken)
+    }
+
+    /// End the links `gone` picks — for a person who left, or made by an
+    /// admin who no longer is one.
+    pub fn end_where(&mut self, gone: impl Fn(&Reset) -> bool) -> Result<(), DitError> {
+        let before = self.open.len();
+        self.open.retain(|_, r| !gone(r));
+        if self.open.len() != before {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    fn save(&self) -> Result<(), DitError> {
+        let resets: Vec<Value> = self
+            .open
+            .iter()
+            .map(|(digest, r)| {
+                json!({ "digest": digest, "alias": r.alias, "by": r.by, "expires": r.expires })
+            })
+            .collect();
+        let doc = json!({
+            "_": "DIT team server password reset links (ADR 0037): SHA-256 of each token, never the token. Keep private.",
+            "resets": resets,
+        });
+        let text =
+            serde_json::to_string_pretty(&doc).map_err(|e| DitError::Refuse(e.to_string()))?;
+        atomic::write_private(&self.file, &(text + "\n"))?;
+        Ok(())
+    }
+}
+
 fn digest(id: &str) -> String {
     Sha256::digest(id.as_bytes())
         .iter()
@@ -605,7 +772,8 @@ fn digest(id: &str) -> String {
         .collect()
 }
 
-fn check_password(password: &str) -> Result<(), DitError> {
+/// Whether `password` may be one: long enough, and not absurdly long.
+pub fn check_password(password: &str) -> Result<(), DitError> {
     if password.chars().count() < MIN_PASSWORD_CHARS {
         return Err(DitError::Refuse(format!(
             "a password needs at least {MIN_PASSWORD_CHARS} characters"
@@ -647,6 +815,45 @@ fn verify_hash(hash: &str, password: &str) -> bool {
 fn dummy_hash() -> &'static str {
     static DUMMY: OnceLock<String> = OnceLock::new();
     DUMMY.get_or_init(|| hash_password("no account has this password").unwrap_or_default())
+}
+
+/// What `dit doctor` says about a team server's private files (ADR 0037):
+/// one line per file that is open to other users or closed to this one, or
+/// one that they are in order. Empty on a machine with no team accounts.
+pub fn doctor(config_dir: &Path) -> Vec<Diagnostic> {
+    const CODE: &str = "team-accounts";
+    if !config_dir.join(ACCOUNTS_FILE).exists() {
+        return Vec::new();
+    }
+    let wrong: Vec<Diagnostic> = [ACCOUNTS_FILE, SESSIONS_FILE, INVITES_FILE, RESETS_FILE]
+        .iter()
+        .map(|name| config_dir.join(name))
+        .filter(|file| file.exists())
+        .filter_map(|file| {
+            if let Err(e) = refuse_if_readable_by_others(&file) {
+                return Some(Diagnostic::error(
+                    CODE,
+                    format!("{e}; until then the server refuses to use it"),
+                ));
+            }
+            let e = std::fs::File::open(&file).err()?;
+            Some(Diagnostic::error(
+                CODE,
+                format!(
+                    "{} cannot be read ({e}) — it must belong to the user the server runs as, \
+                     with `chmod 600`",
+                    file.display()
+                ),
+            ))
+        })
+        .collect();
+    if wrong.is_empty() {
+        return vec![Diagnostic::ok(
+            CODE,
+            "only this user can read the team's accounts",
+        )];
+    }
+    wrong
 }
 
 #[cfg(unix)]

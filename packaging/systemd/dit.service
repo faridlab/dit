@@ -1,0 +1,33 @@
+# The DIT team server (docs/team-server.md). Install it as
+# /etc/systemd/system/dit.service and change the public URL.
+[Unit]
+Description=DIT team server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=dit
+Group=dit
+# HOME must be the home folder the `dit` user has in /etc/passwd: DIT makes the
+# deploy key under HOME, and ssh looks for it under the passwd entry.
+Environment=HOME=/var/lib/dit/home
+# The people, sessions and workspace list live in $XDG_CONFIG_HOME/dit.
+Environment=XDG_CONFIG_HOME=/var/lib/dit/config
+WorkingDirectory=/var/lib/dit
+# Never add --init here: its setup link would land in the journal.
+ExecStart=/usr/local/bin/dit serve --public-url https://dit.example.com --root /var/lib/dit/workspaces --port 7700
+Restart=on-failure
+RestartSec=5
+
+# The only place the service may write.
+StateDirectory=dit
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1130,3 +1130,426 @@ async fn a_held_up_sync_is_on_the_workspace_list_for_an_admin_to_see() {
     assert_eq!(acme["sync"]["state"], "dirty tree", "{list}");
     assert_eq!(acme["sync"]["needs_attention"], true, "{list}");
 }
+
+// -- who git says made a change ----------------------------------------------------
+
+/// The newest commit of the `acme` workspace, in `format`.
+fn last_commit(f: &Fixture, format: &str) -> String {
+    let out = std::process::Command::new("git")
+        .args(["log", "-1", &format!("--format={format}")])
+        .current_dir(f._tmp.path().join("srv/acme"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn add_person(f: &Fixture, alias: &str, name: &str, email: &str, role: Role) {
+    Team::load(&f._tmp.path().join("config"))
+        .unwrap()
+        .add(
+            NewAccount {
+                alias: alias.into(),
+                name: name.into(),
+                email: email.into(),
+                role,
+            },
+            "a password for them",
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn git_names_the_signed_in_person_as_the_author_and_the_server_as_the_committer() {
+    let f = fixture();
+    let server = last_commit(&f, "%cn <%ce>");
+    add_person(&f, "putri", "Putri Ayu", "putri@example.com", Role::Admin);
+    let putri = sign_in(&f.app, "putri", "a password for them").await;
+
+    let (status, issue) = write(
+        &f.app,
+        "POST",
+        "/w/acme/api/issues",
+        &putri,
+        json!({ "title": "Login page", "type": "task" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{issue}");
+    assert_eq!(
+        last_commit(&f, "%an <%ae>"),
+        "Putri Ayu <putri@example.com>"
+    );
+    assert_eq!(last_commit(&f, "%cn <%ce>"), server);
+    assert!(last_commit(&f, "%B").contains("Dit-Author: putri"));
+
+    // A change of the workspace's settings is somebody's change too.
+    let (status, body) = write(
+        &f.app,
+        "PUT",
+        "/w/acme/api/settings",
+        &putri,
+        json!({ "numbering": "on-merge" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(last_commit(&f, "%s").contains("numbering"));
+    assert_eq!(
+        last_commit(&f, "%an <%ae>"),
+        "Putri Ayu <putri@example.com>"
+    );
+    let (status, body) = write(
+        &f.app,
+        "PUT",
+        "/w/acme/api/settings",
+        &putri,
+        json!({ "layout": "dotdir" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(last_commit(&f, "%s").contains("migrate layout"));
+    assert_eq!(
+        last_commit(&f, "%an <%ae>"),
+        "Putri Ayu <putri@example.com>"
+    );
+    assert!(last_commit(&f, "%B").contains("Dit-Author: putri"));
+}
+
+/// A name is free text a person typed. None of it may break the commit, or
+/// end the author line early and write a header of its own.
+#[tokio::test]
+async fn a_strange_name_or_no_email_still_makes_an_honest_commit() {
+    let f = fixture();
+    for (alias, name, email, want) in [
+        ("empty", "", "", "empty <empty@dit.local>"),
+        ("signs", "<>", "<>", "signs <signs@dit.local>"),
+        (
+            "lines",
+            "Eve\ncommitter Root <root@x> 0 +0000",
+            "eve@x.io>\nparent 123",
+            "Eve committer Root root@x 0 +0000 <eve@x.ioparent123>",
+        ),
+        ("nul", "Zed\0Null", "z\0@x.io", "Zed Null <z@x.io>"),
+    ] {
+        add_person(&f, alias, name, email, Role::Member);
+        let id = sign_in(&f.app, alias, "a password for them").await;
+        let (status, body) = write(
+            &f.app,
+            "POST",
+            "/w/acme/api/issues",
+            &id,
+            json!({ "title": "Still saved", "type": "task" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{alias}: {body}");
+        assert_eq!(last_commit(&f, "%an <%ae>"), want, "{alias}");
+        assert!(last_commit(&f, "%B").contains(&format!("Dit-Author: {alias}")));
+    }
+}
+
+/// A sync a person must fix is on the list as such; a network that is down
+/// for a moment is not.
+#[tokio::test]
+async fn a_sync_only_a_person_can_fix_needs_attention_and_a_network_blip_does_not() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let cache = f._tmp.path().join("srv/acme/.dit-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    for (state, attention) in [("cannot sync", true), ("offline", false)] {
+        std::fs::write(
+            cache.join("sync.json"),
+            json!({ "pid": 1, "at": 1_760_000_000, "state": state, "detail": "why" }).to_string(),
+        )
+        .unwrap();
+        let (_, list) = get_as(&f.app, "/api/workspaces", &farid).await;
+        let sync = &list["workspaces"][0]["sync"];
+        assert_eq!(sync["needs_attention"], attention, "{list}");
+    }
+}
+
+// -- a forgotten password ----------------------------------------------------------
+
+/// An admin's reset link for `alias`: its token.
+async fn reset_link(f: &Fixture, admin: &str, alias: &str) -> String {
+    let (status, made) = write(
+        &f.app,
+        "POST",
+        &format!("/api/people/{alias}/reset"),
+        admin,
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["alias"], alias);
+    assert!(made["expires"].as_i64().is_some(), "{made}");
+    let url = made["url"].as_str().unwrap();
+    url.strip_prefix(&format!("{PUBLIC}/#/reset/"))
+        .unwrap_or_else(|| panic!("{url}"))
+        .to_owned()
+}
+
+async fn use_reset(
+    app: &axum::Router,
+    token: &str,
+    password: &str,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    call(
+        app,
+        "POST",
+        "/api/auth/reset",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(json!({ "token": token, "password": password })),
+            ..Call::default()
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_reset_link_sets_a_new_password_once_and_ends_the_old_sessions() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let phone = sign_in(&f.app, "dina", "dina's own password").await;
+    let laptop = sign_in(&f.app, "dina", "dina's own password").await;
+    // Dina guessed until sign-in held her back; the link gets her in anyway.
+    for _ in 0..dit_server::LOGIN_FAILURES_ALLOWED {
+        call(
+            &f.app,
+            "POST",
+            "/api/auth/login",
+            Call {
+                origin: Some(PUBLIC),
+                body: Some(json!({ "alias": "dina", "password": "was it this one" })),
+                ..Call::default()
+            },
+        )
+        .await;
+    }
+
+    let token = reset_link(&f, &farid, "dina").await;
+    // Making the link changes nothing yet.
+    let (status, _) = get_as(&f.app, "/api/auth/me", &phone).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A password that is too short does not burn the link.
+    let (status, _, body) = use_reset(&f.app, &token, "short").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, headers, me) = use_reset(&f.app, &token, "dina's second password").await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert_eq!(me["alias"], "dina");
+    assert_eq!(me["role"], "member");
+    assert!(headers.get("set-cookie").is_some(), "she is signed in");
+    for old in [&phone, &laptop] {
+        let (status, _) = get_as(&f.app, "/api/auth/me", old).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "an old session survived");
+    }
+    let (status, _) = get_as(&f.app, "/api/auth/me", &farid).await;
+    assert_eq!(status, StatusCode::OK, "nobody else is signed out");
+    sign_in(&f.app, "dina", "dina's second password").await;
+
+    let (status, _, _) = use_reset(&f.app, &token, "a third password here").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the link works once");
+}
+
+#[tokio::test]
+async fn a_bad_reset_link_says_nothing_and_too_many_are_held_back() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let replaced = reset_link(&f, &farid, "vera").await;
+    let removed = reset_link(&f, &farid, "vera").await;
+    let (status, _) = write(&f.app, "DELETE", "/api/people/vera", &farid, json!({})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // Someone new under the same alias is not who the link was for.
+    add_person(&f, "vera", "Vera Two", "vera2@example.com", Role::Admin);
+
+    let unknown = "0".repeat(64);
+    let (status, _, nothing) = use_reset(&f.app, &unknown, "a good new password").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for token in [&replaced, &removed, &unknown] {
+        // A bad link answers before the password is looked at.
+        for password in ["a good new password", "short"] {
+            let (status, headers, body) = use_reset(&f.app, token, password).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body, nothing);
+            assert!(headers.get("set-cookie").is_none());
+        }
+    }
+
+    // Guessing is counted against the address it comes from.
+    let mut last = StatusCode::FORBIDDEN;
+    for _ in 0..60 {
+        last = use_reset(&f.app, &unknown, "a good new password").await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn only_an_admin_makes_a_reset_link_and_losing_the_role_ends_it() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let dina = sign_in(&f.app, "dina", "dina's own password").await;
+    let vera = sign_in(&f.app, "vera", "vera only looks around").await;
+    for id in [&dina, &vera] {
+        let (status, body) = write(&f.app, "POST", "/api/people/farid/reset", id, json!({})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    let (status, _, _) = call(
+        &f.app,
+        "POST",
+        "/api/people/dina/reset",
+        Call {
+            cookie: Some(&farid),
+            origin: Some("https://evil.example"),
+            ..Call::default()
+        },
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = write(&f.app, "POST", "/api/people/ghost/reset", &farid, json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // An admin on the way out keeps no key to somebody else's account.
+    add_person(&f, "gone", "Gone Admin", "gone@example.com", Role::Admin);
+    let gone = sign_in(&f.app, "gone", "a password for them").await;
+    let kept = reset_link(&f, &gone, "farid").await;
+    let (status, _) = write(
+        &f.app,
+        "PATCH",
+        "/api/people/gone",
+        &farid,
+        json!({ "role": "member" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = use_reset(&f.app, &kept, "taking over farid").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    sign_in(&f.app, "farid", "correct horse battery").await;
+}
+
+/// An invite for `role`, made by `admin`: its token.
+async fn invite_link(f: &Fixture, admin: &str, role: &str) -> String {
+    let (status, made) = write(
+        &f.app,
+        "POST",
+        "/api/invites",
+        admin,
+        json!({ "role": role }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let url = made["url"].as_str().unwrap();
+    url.strip_prefix(&format!("{PUBLIC}/#/join/"))
+        .unwrap_or_else(|| panic!("{url}"))
+        .to_owned()
+}
+
+async fn use_invite(app: &axum::Router, token: &str, alias: &str) -> StatusCode {
+    let (status, _, _) = call(
+        app,
+        "POST",
+        "/api/auth/join",
+        Call {
+            origin: Some(PUBLIC),
+            body: Some(json!({
+                "token": token, "alias": alias, "name": alias,
+                "email": format!("{alias}@example.com"), "password": "a password for them",
+            })),
+            ..Call::default()
+        },
+    )
+    .await;
+    status
+}
+
+/// An admin on the way out keeps no way back in: the invites they made end
+/// with the role, and nobody else's do.
+#[tokio::test]
+async fn an_admin_who_is_removed_or_loses_the_role_leaves_no_working_invite() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let kept = invite_link(&f, &farid, "member").await;
+
+    for (alias, method, body) in [
+        ("gone", "DELETE", json!({})),
+        ("lower", "PATCH", json!({ "role": "member" })),
+    ] {
+        add_person(&f, alias, alias, "them@example.com", Role::Admin);
+        let id = sign_in(&f.app, alias, "a password for them").await;
+        let theirs = invite_link(&f, &id, "admin").await;
+        let (status, _) = write(
+            &f.app,
+            method,
+            &format!("/api/people/{alias}"),
+            &farid,
+            body,
+        )
+        .await;
+        assert!(status.is_success(), "{status}");
+        assert_eq!(
+            use_invite(&f.app, &theirs, "back-again").await,
+            StatusCode::FORBIDDEN,
+            "{method} left an invite working"
+        );
+    }
+    assert_eq!(use_invite(&f.app, &kept, "newcomer").await, StatusCode::OK);
+}
+
+/// A reset is what a person does after somebody else used their session, so
+/// it also ends the links that session could have made.
+#[tokio::test]
+async fn a_password_reset_ends_the_links_and_invites_the_account_made() {
+    let f = fixture();
+    add_person(&f, "boss", "Boss", "boss@example.com", Role::Admin);
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let boss = sign_in(&f.app, "boss", "a password for them").await;
+    let invite = invite_link(&f, &farid, "admin").await;
+    let link = reset_link(&f, &farid, "dina").await;
+    let others_invite = invite_link(&f, &boss, "viewer").await;
+    let others_link = reset_link(&f, &boss, "vera").await;
+
+    let own = reset_link(&f, &boss, "farid").await;
+    let (status, _, body) = use_reset(&f.app, &own, "farid's second password").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(
+        use_invite(&f.app, &invite, "intruder").await,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _, _) = use_reset(&f.app, &link, "taking over dina").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // What somebody else made goes on working.
+    assert_eq!(
+        use_invite(&f.app, &others_invite, "newcomer").await,
+        StatusCode::OK
+    );
+    let (status, _, _) = use_reset(&f.app, &others_link, "vera's new password").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// git's own message names the forge, the repository and files on the
+/// server. An admin needs it to repair the sync; nobody else gets it.
+#[tokio::test]
+async fn only_an_admin_sees_gits_message_about_a_failed_sync() {
+    let f = fixture();
+    let cache = f._tmp.path().join("srv/acme/.dit-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let why = "git@forge.example.com:acme/plan.git: Permission denied (publickey)";
+    std::fs::write(
+        cache.join("sync.json"),
+        json!({ "pid": 1, "at": 1_760_000_000, "state": "cannot sync", "detail": why }).to_string(),
+    )
+    .unwrap();
+    for (alias, password, detail) in [
+        ("farid", "correct horse battery", why),
+        ("dina", "dina's own password", ""),
+        ("vera", "vera only looks around", ""),
+    ] {
+        let id = sign_in(&f.app, alias, password).await;
+        let (_, list) = get_as(&f.app, "/api/workspaces", &id).await;
+        let sync = &list["workspaces"][0]["sync"];
+        assert_eq!(sync["detail"], detail, "{alias}");
+        assert_eq!(sync["needs_attention"], true, "{alias}");
+        assert_eq!(sync["state"], "cannot sync", "{alias}");
+    }
+}

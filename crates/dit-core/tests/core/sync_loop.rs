@@ -242,3 +242,56 @@ fn doctor_reports_a_background_sync_that_is_stuck() {
     let fine = sync_line(&pc_dir).unwrap();
     assert_eq!(fine.level, dit_core::DiagnosticLevel::Ok, "{fine:?}");
 }
+
+/// Point a clone's `origin` somewhere else and sync it once: the state's
+/// label, what it says, and whether the workspace list flags it.
+fn sync_with_origin(dir: &std::path::Path, url: &str) -> (String, String, bool) {
+    Repo::open(dir)
+        .unwrap()
+        .git(&["remote", "set-url", "origin", url])
+        .unwrap();
+    let state = SyncLoop::new(dir, Duration::from_secs(600)).poll().unwrap();
+    let flagged = dit_core::last_sync_of(dir).unwrap().needs_attention();
+    (state.label().to_owned(), state.detail(), flagged)
+}
+
+#[test]
+fn a_network_that_is_down_is_waited_out_and_a_missing_repository_is_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_mac, _pc) = two_machines(tmp.path());
+    let pc = tmp.path().join("pc");
+
+    // Nothing listens on port 1.
+    let (label, detail, flagged) = sync_with_origin(&pc, "https://127.0.0.1:1/plan.git");
+    assert_eq!((label.as_str(), flagged), ("offline", false), "{detail}");
+
+    let gone = tmp.path().join("gone.git").display().to_string();
+    let (label, detail, flagged) = sync_with_origin(&pc, &gone);
+    assert_eq!((label.as_str(), flagged), ("cannot sync", true), "{detail}");
+    let (plain, git) = detail.split_once('\n').unwrap();
+    assert!(plain.contains("does not find the repository"), "{plain}");
+    assert!(!plain.contains("fatal"), "{plain}");
+    assert!(
+        git.contains("does not appear to be a git repository"),
+        "git's own words follow, for `dit doctor`: {detail}"
+    );
+}
+
+/// A forge that takes the fetch and refuses the push — a protected branch —
+/// keeps every change on this machine until somebody acts.
+#[cfg(unix)]
+#[test]
+fn a_push_the_forge_refuses_needs_a_person() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (_mac, mut pc) = two_machines(tmp.path());
+    let hook = tmp.path().join("remote.git/hooks/pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    issue_with(&mut pc, "Stays here", Default::default());
+    let bare = tmp.path().join("remote.git").display().to_string();
+    let (label, detail, flagged) = sync_with_origin(&tmp.path().join("pc"), &bare);
+    assert_eq!((label.as_str(), flagged), ("cannot sync", true), "{detail}");
+    assert!(detail.contains("does not accept changes"), "{detail}");
+}

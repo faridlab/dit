@@ -105,7 +105,7 @@ finish, never a corrupt file.
 | **Code** | `dit code users <file\|symbol>` | Who imports it — in any git repository, no setup ([docs/code-map.md](docs/code-map.md)). |
 |  | `dit code uses \| path \| where \| hubs \| explain` | What it depends on, how two files connect, which files answer a question. |
 | **UI** | `dit ui [--all]` | Serve this workspace — or, with `--all`, every workspace on this machine — to the browser. |
-|  | `dit serve --public-url <url> [--init]` | Run a team server (ADR 0037): one team's workspaces at a public URL behind a TLS proxy, with sign-in, roles, and every change committed in its person's name. `--init` prints the link that makes the first admin. |
+|  | `dit serve --public-url <url> [--init \| --reset-password <alias>]` | Run a team server (ADR 0037): one team's workspaces at a public URL behind a TLS proxy, with sign-in, roles, and every change committed in its person's name. `--init` prints the link that makes the first admin; `--reset-password` prints one for an admin nobody can help. Install, backup and repair: [docs/team-server.md](docs/team-server.md). |
 | **AI agents** | `dit ai init`, `dit ai spec [topic]` | Write the agent guide into a workspace, or point a code repository's agents at one (`dit -W <name> ai init`); print the guide, or one topic of it. |
 | **Install** | `dit upgrade [--check]` | Update a binary installed by the script; a Homebrew install updates with `brew upgrade --cask dit`. |
 
@@ -138,6 +138,7 @@ Git already provides, for free, what Jira built from scratch and sells:
 | [`docs/module-map.md`](docs/module-map.md) | Where a change belongs, by what it is about. |
 | [`docs/adr/`](docs/adr/README.md) | The decisions taken so far, by topic. |
 | [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md) | Operating instructions for AI coding agents. |
+| [`docs/team-server.md`](docs/team-server.md) | Running a team server: install, HTTPS, people, backup, upgrade, troubleshooting. |
 | [`docs/code-map.md`](docs/code-map.md) | The code map: how to use `dit code`, and what it costs against grep and graphify, measured. |
 
 **Read `ARCHITECTURE.md` §1 before your first PR.** Eleven invariants are
@@ -181,7 +182,9 @@ apps/web/                               React + TypeScript UI
 scripts/
   install.sh                           the curl | bash installer
   build-macos-app.sh                   assembles DIT.app (CI runs it on release)
-packaging/homebrew/dit.rb              the cask template for faridlab/homebrew-tap
+packaging/
+  homebrew/dit.rb                      the cask template for faridlab/homebrew-tap
+  systemd/  caddy/                     the team server's example unit and Caddyfile
 ```
 
 ## License

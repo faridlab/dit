@@ -920,8 +920,9 @@ impl Dit {
     /// the single-writer lock, rewrites `.dit/config.yaml`, and commits —
     /// no issue file moves and no number is assigned or taken away. The
     /// in-memory config flips too, so the very next transaction obeys the
-    /// new policy without a reopen.
-    pub fn set_numbering(&mut self, numbering: Numbering) -> Result<(), DitError> {
+    /// new policy without a reopen. `author` is the alias to credit; empty
+    /// names nobody.
+    pub fn set_numbering(&mut self, numbering: Numbering, author: &str) -> Result<(), DitError> {
         if self.config.numbering == numbering {
             return Ok(());
         }
@@ -935,8 +936,10 @@ impl Dit {
                 &dit_parse::write_config(&config),
             )?;
             self.repo.add(".dit")?;
-            self.repo
-                .commit(&format!("dit set numbering: {}", numbering.as_str()))?;
+            self.commit_as(
+                author,
+                &format!("dit set numbering: {}", numbering.as_str()),
+            )?;
             self.config = config;
             Ok(())
         })();
@@ -995,8 +998,13 @@ impl Dit {
     /// the merge-driver routing at the mode-correct place, flip
     /// `config.yaml`, and rebuild the index — one commit. Rename detection
     /// is what keeps field history alive across the move, so anything but a
-    /// clean tree is refused.
-    pub fn migrate_layout(&mut self, to: DataLayout) -> Result<MigrationReport, DitError> {
+    /// clean tree is refused. `author` is the alias to credit; empty names
+    /// nobody.
+    pub fn migrate_layout(
+        &mut self,
+        to: DataLayout,
+        author: &str,
+    ) -> Result<MigrationReport, DitError> {
         let from = self.store.layout().kind();
         if from == to {
             return Err(DitError::Refuse(format!(
@@ -1011,7 +1019,7 @@ impl Dit {
         }
         let lock_path = self.store.layout().write_lock();
         let lock = acquire_lock_or_busy(&lock_path, "migrate-layout")?;
-        let result = self.migrate_layout_locked(from, to);
+        let result = self.migrate_layout_locked(from, to, author);
         drop(lock);
         result
     }
@@ -1020,6 +1028,7 @@ impl Dit {
         &mut self,
         from: DataLayout,
         to: DataLayout,
+        author: &str,
     ) -> Result<MigrationReport, DitError> {
         let mut report = MigrationReport::default();
 
@@ -1123,11 +1132,10 @@ impl Dit {
         if to == DataLayout::Root && attrs_needs_staging {
             self.repo.add(".gitattributes")?;
         }
-        self.repo.commit(&format!(
-            "dit migrate layout: {} -> {}",
-            from.as_str(),
-            to.as_str()
-        ))?;
+        self.commit_as(
+            author,
+            &format!("dit migrate layout: {} -> {}", from.as_str(), to.as_str()),
+        )?;
 
         // 6. The store re-opens on the new layout, and the index rebuilds
         //    from the moved tree.

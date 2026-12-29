@@ -14,6 +14,10 @@ describe("readArrival", () => {
 
     window.history.replaceState(null, "", `/#/setup/${TOKEN}`);
     expect(readArrival()).toEqual({ kind: "setup", token: TOKEN });
+
+    window.history.replaceState(null, "", `/#/reset/${TOKEN}`);
+    expect(readArrival()).toEqual({ kind: "reset", token: TOKEN });
+    expect(window.location.hash).toBe("");
   });
 
   it("treats anything else as a sign-in and leaves the URL alone", () => {

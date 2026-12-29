@@ -1,0 +1,6 @@
+# HTTPS in front of the DIT team server (docs/team-server.md). Add this block to
+# /etc/caddy/Caddyfile and change the name. Caddy gets the certificate itself,
+# sends http:// to https://, and passes the live-update WebSocket through.
+dit.example.com {
+	reverse_proxy 127.0.0.1:7700
+}

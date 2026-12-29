@@ -51,7 +51,7 @@ pub use code::{
 /// allowlist — this machine only, gitignored from `dit init` onwards.
 pub const MORSE_LOCAL_PATH: &str = ".dit/morse.local.yaml";
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dit_index::Index;
 use dit_store::atomic::LockGuard;
@@ -185,6 +185,10 @@ pub struct Dit {
     /// all it reads — a linked checkout named in `repos:` is never opened
     /// from this machine's disk.
     confined: bool,
+    /// Where a team server keeps its accounts (ADR 0037): a write by one of
+    /// them is committed with that person as git's author. `None` leaves
+    /// the author to this clone's git identity.
+    team_accounts: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Dit {
@@ -213,6 +217,7 @@ impl Dit {
             schema_problem: None,
             code_only: false,
             confined: false,
+            team_accounts: None,
         };
         dit.reload_schema();
         // Self-heal the cache before the first read: a version bump drops it,
@@ -301,6 +306,7 @@ impl Dit {
             schema_problem: None,
             code_only: true,
             confined: false,
+            team_accounts: None,
         })
     }
 
@@ -417,6 +423,13 @@ impl Dit {
 
     // -- writes -----------------------------------------------------------------
 
+    /// Commit writes on behalf of the people in the team accounts under
+    /// `config_dir` (ADR 0037): the author git records is the person, name
+    /// and email; the committer stays this clone's identity.
+    pub fn commit_for_team(&mut self, config_dir: &Path) {
+        self.team_accounts = Some(config_dir.to_path_buf());
+    }
+
     /// Begin a write. Fails with [`DitError::Busy`] when another process
     /// holds the workspace lock. The author is named here, not read from
     /// config, because a server may commit on behalf of the person who
@@ -495,14 +508,6 @@ impl<'a> Transaction<'a> {
         prev_head: Option<&str>,
         message: &str,
     ) -> Result<Option<String>, DitError> {
-        // The DIT alias rides as a commit trailer so history can attribute
-        // events to the person who acted even when a whole team shares one
-        // machine identity (a server, CI, or a shared box).
-        let message = if changeset.author.is_empty() {
-            message.to_owned()
-        } else {
-            format!("{message}\n\nDit-Author: {}", changeset.author)
-        };
         let root = dit.repo.root().to_owned();
         // Collect first: the iterator borrows the changeset, and rollback
         // (inside the loop) consumes it.
@@ -513,7 +518,7 @@ impl<'a> Transaction<'a> {
                 return Err(e.into());
             }
         }
-        match dit.repo.commit(&message) {
+        match dit.commit_as(&changeset.author, message) {
             Ok(Some(head)) => {
                 if let Err(e) = dit.absorb_commit(prev_head, &head) {
                     // The commit itself succeeded. Git is the source of truth
@@ -552,6 +557,40 @@ impl<'a> Transaction<'a> {
 }
 
 impl Dit {
+    /// Commit what is staged as `author`, a DIT alias; empty names nobody.
+    /// The alias rides as a commit trailer so history can attribute events
+    /// to the person who acted even when a whole team shares one machine
+    /// identity (a server, CI, or a shared box).
+    pub(crate) fn commit_as(
+        &self,
+        author: &str,
+        message: &str,
+    ) -> Result<Option<String>, dit_vcs::VcsError> {
+        if author.is_empty() {
+            return self.repo.commit(message);
+        }
+        self.repo.commit_by(
+            &format!("{message}\n\nDit-Author: {author}"),
+            self.team_author(author).as_ref(),
+        )
+    }
+
+    /// The person behind `alias` on a team server, as git's author. An alias
+    /// that is no account is DIT's own housekeeping, committed by the server.
+    fn team_author(&self, alias: &str) -> Option<dit_vcs::CommitAuthor> {
+        let team = match team::Team::load(self.team_accounts.as_ref()?) {
+            Ok(team) => team,
+            Err(e) => {
+                // The trailer still names them: attribution in DIT is whole,
+                // and somebody's change is not lost over a forge's avatar.
+                tracing::warn!("committing without `{alias}` as git's author: {e}");
+                return None;
+            }
+        };
+        let who = team.get(alias)?;
+        Some(dit_vcs::CommitAuthor::new(&who.name, &who.email, alias))
+    }
+
     /// Bring the index up to date with one fresh commit: re-read every file
     /// the commit touched, and record the field events it implies. The diff
     /// range is `prev_head..head` (or the whole history for a first commit),

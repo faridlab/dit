@@ -135,6 +135,170 @@ fn valid_path(path: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '~'))
 }
 
+/// Why the remote could not be reached or refused, as far as git says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteFailure {
+    /// The network or the forge is down for now, or another machine pushed in
+    /// the same moment. The next attempt can get past it.
+    Temporary,
+    HostKeyChanged,
+    HostKeyUnknown,
+    /// The key or the sign-in was not accepted.
+    AccessRefused,
+    RepositoryMissing,
+    BranchMissing,
+    /// Reading works, writing does not: a read-only key, a protected branch.
+    PushRefused,
+    Certificate,
+    /// Nothing below matched. A person is asked to look: a false alarm is
+    /// cleared by the next sync that works, while a failure passed off as
+    /// temporary would keep everybody's changes on this machine in silence.
+    Unrecognised,
+}
+
+/// Phrases git, OpenSSH and the big forges print, in lower case, looked for
+/// in this order: a refusal is often followed by a line about the connection
+/// ending, so what a person must fix is looked for first — after the two
+/// races whose wording resembles a refusal. "Could not read from remote
+/// repository" follows every SSH failure and is deliberately not listed.
+const PHRASES: &[(RemoteFailure, &[&str])] = &[
+    (
+        RemoteFailure::Temporary,
+        &["(cannot lock ref", "! [rejected]"],
+    ),
+    (
+        RemoteFailure::HostKeyChanged,
+        &["remote host identification has changed"],
+    ),
+    (
+        RemoteFailure::HostKeyUnknown,
+        &["host key verification failed"],
+    ),
+    (
+        RemoteFailure::PushRefused,
+        &[
+            "[remote rejected]",
+            "marked as read only",
+            "not allowed to push",
+            "write access to repository not granted",
+        ],
+    ),
+    (
+        RemoteFailure::AccessRefused,
+        &[
+            "permission denied (",
+            "too many authentication failures",
+            "authentication failed",
+            "could not read username",
+            "could not read password",
+            "returned error: 401",
+            "returned error: 403",
+        ],
+    ),
+    (
+        RemoteFailure::RepositoryMissing,
+        &[
+            "does not appear to be a git repository",
+            "repository not found",
+            "' not found",
+        ],
+    ),
+    (RemoteFailure::BranchMissing, &["couldn't find remote ref"]),
+    (
+        RemoteFailure::Certificate,
+        &["ssl certificate", "certificate verification failed"],
+    ),
+    (
+        RemoteFailure::Temporary,
+        &[
+            "could not resolve host",
+            "timed out",
+            "connection refused",
+            "connection reset",
+            "connection closed",
+            "broken pipe",
+            "network is unreachable",
+            "network is down",
+            "no route to host",
+            "host is down",
+            "failed to connect",
+            "couldn't connect",
+            "early eof",
+            "unexpected disconnect",
+            "the remote end hung up",
+            "returned error: 429",
+            "returned error: 5",
+        ],
+    ),
+];
+
+impl RemoteFailure {
+    /// Read git's error output, which must be in English.
+    pub fn of(stderr: &str) -> RemoteFailure {
+        let text = stderr.to_lowercase();
+        PHRASES
+            .iter()
+            .find(|(_, phrases)| phrases.iter().any(|p| text.contains(p)))
+            .map_or(RemoteFailure::Unrecognised, |(failure, _)| *failure)
+    }
+
+    /// Whether trying again is not enough.
+    pub fn needs_a_person(self) -> bool {
+        self != RemoteFailure::Temporary
+    }
+
+    /// What is wrong and what to do, in a sentence without git's words.
+    pub fn explain(self) -> &'static str {
+        match self {
+            RemoteFailure::Temporary => {
+                "the forge cannot be reached right now — syncing tries again by itself"
+            }
+            RemoteFailure::HostKeyChanged => {
+                "the forge's host key changed — compare it with the one the forge publishes \
+                 before trusting it"
+            }
+            RemoteFailure::HostKeyUnknown => {
+                "this machine does not know the forge's host key yet — add it to known_hosts"
+            }
+            RemoteFailure::AccessRefused => {
+                "the forge refused this machine's key — check that it is still on the repository"
+            }
+            RemoteFailure::RepositoryMissing => {
+                "the forge does not find the repository — it was moved or deleted, or this \
+                 machine's key may no longer see it"
+            }
+            RemoteFailure::BranchMissing => {
+                "the repository on the forge no longer has the branch this workspace syncs with"
+            }
+            RemoteFailure::PushRefused => {
+                "the forge does not accept changes from this machine — give its key write \
+                 access, and check whether the branch is protected"
+            }
+            RemoteFailure::Certificate => {
+                "the forge's certificate is not trusted — it may have expired"
+            }
+            RemoteFailure::Unrecognised => {
+                "syncing with the forge fails for a reason DIT does not recognise — `dit doctor` \
+                 shows the details"
+            }
+        }
+    }
+}
+
+impl VcsError {
+    /// Why a fetch or a push failed; `None` for every other failure.
+    pub fn remote_failure(&self) -> Option<RemoteFailure> {
+        match self {
+            VcsError::Git { args, stderr }
+                if args.starts_with("fetch ") || args.starts_with("push ") =>
+            {
+                Some(RemoteFailure::of(stderr))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Clone `remote` into `to` — over SSH or HTTPS only, never prompting, and
 /// trusting an SSH host the first time it is seen (the server has no person
 /// at a terminal to answer). Returns the new repository.

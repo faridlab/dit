@@ -1196,6 +1196,84 @@ fn serve_init_prints_a_setup_link_and_answers_only_signed_in_people() {
     let _ = server.wait();
 }
 
+/// ADR 0037: `dit doctor` on the server checks the accounts file's
+/// permissions. A file others can read stops every sign-in.
+#[cfg(unix)]
+#[test]
+fn doctor_reports_an_accounts_file_other_users_can_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    dit(tmp.path(), &["init"]);
+    let quiet = dit(tmp.path(), &["doctor"]);
+    assert!(quiet.status.success(), "{}", stdout(&quiet));
+    assert!(!stdout(&quiet).contains("team-accounts"));
+
+    let file = config_home(tmp.path()).join("dit/team/accounts.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"accounts": []}"#).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out = dit(tmp.path(), &["doctor"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("[ERROR] team-accounts:"),
+        "{}",
+        stdout(&out)
+    );
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let out = dit(tmp.path(), &["doctor"]);
+    assert!(out.status.success(), "{}", stdout(&out));
+}
+
+/// The only admin forgot the password: nobody on the server can make a link,
+/// so its operator does, in the terminal — while the service keeps running.
+#[test]
+fn serve_reset_password_prints_a_link_the_running_server_accepts_and_exits() {
+    use dit_core::team::{NewAccount, Resets, Role, Team};
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config_home(tmp.path()).join("dit");
+    Team::load(&config)
+        .unwrap()
+        .add(
+            NewAccount {
+                alias: "farid".into(),
+                name: "Farid".into(),
+                email: "farid@example.com".into(),
+                role: Role::Admin,
+            },
+            "a forgotten password",
+        )
+        .unwrap();
+    let ask = |alias: &str| {
+        dit(
+            tmp.path(),
+            &[
+                "serve",
+                "--public-url",
+                "https://dit.example.com/",
+                "--reset-password",
+                alias,
+            ],
+        )
+    };
+    let out = ask("farid");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    let token = text
+        .split("https://dit.example.com/#/reset/")
+        .nth(1)
+        .unwrap()
+        .trim();
+    assert_eq!(token.len(), 64, "{text}");
+    // The file the running server reads on each request knows the link.
+    let resets = Resets::load(&config).unwrap();
+    assert_eq!(resets.peek(token, dit_core::team::now()), Some("farid"));
+
+    let nobody = ask("ghost");
+    assert_eq!(nobody.status.code(), Some(2), "{}", stderr(&nobody));
+    assert!(stderr(&nobody).contains("ghost"), "{}", stderr(&nobody));
+}
+
 #[test]
 fn serve_without_people_or_init_says_nobody_can_sign_in() {
     let tmp = tempfile::tempdir().unwrap();

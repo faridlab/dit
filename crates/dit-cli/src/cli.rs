@@ -121,6 +121,11 @@ pub(crate) enum Command {
         /// on a server with nobody on it yet.
         #[arg(long)]
         init: bool,
+        /// Print a link, valid for a day, that lets this person set a new
+        /// password, and exit. For the last admin, whom nobody on the server
+        /// can help; run it as the server's user, while the server runs.
+        #[arg(long, value_name = "ALIAS", conflicts_with = "init")]
+        reset_password: Option<String>,
     },
     /// Register this binary as the repository's merge driver.
     InstallDriver,

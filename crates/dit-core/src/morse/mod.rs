@@ -451,12 +451,7 @@ impl Dit {
             dit_store::atomic::write(&file, &dit_parse::write_config(&config))?;
             let rel = crate::rel_to_root(self.repo.root(), &file);
             self.repo.add(&rel)?;
-            let message = if author.is_empty() {
-                message.to_owned()
-            } else {
-                format!("{message}\n\nDit-Author: {author}")
-            };
-            self.repo.commit(&message)?;
+            self.commit_as(author, message)?;
             self.config = config;
             Ok(())
         })();

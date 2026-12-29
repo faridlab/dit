@@ -42,8 +42,12 @@ pub enum SyncState {
     },
     /// Nothing to sync with: the workspace has no such remote.
     NoRemote,
-    /// The remote could not be reached, or refused.
+    /// The remote could not be reached for now.
     Offline(String),
+    /// The remote cannot be synced with until a person changes something: a
+    /// host key, an access key, the repository. The first line says what, in
+    /// plain words; git's own follow.
+    Blocked(String),
     /// Files in the working tree that are not committed; a rebase would
     /// overwrite them, so nothing moves until they are committed or removed.
     Dirty(String),
@@ -62,6 +66,7 @@ impl SyncState {
             SyncState::Synced { .. } => "synced",
             SyncState::NoRemote => "no remote",
             SyncState::Offline(_) => "offline",
+            SyncState::Blocked(_) => "cannot sync",
             SyncState::Dirty(_) => "dirty tree",
             SyncState::NeedsHuman(_) => "needs a human",
             SyncState::Deferred(_) => "deferred",
@@ -74,9 +79,10 @@ impl SyncState {
         match self {
             SyncState::Synced { pulled, pushed } => format!("pulled {pulled}, pushed {pushed}"),
             SyncState::NoRemote => "the workspace has no remote to sync with".to_owned(),
-            SyncState::Offline(why) | SyncState::Deferred(why) | SyncState::Failed(why) => {
-                why.clone()
-            }
+            SyncState::Offline(why)
+            | SyncState::Blocked(why)
+            | SyncState::Deferred(why)
+            | SyncState::Failed(why) => why.clone(),
             SyncState::Dirty(files) => format!(
                 "uncommitted changes ({files}) — commit or remove them so this machine can sync"
             ),
@@ -240,7 +246,14 @@ pub(crate) fn sync_once(
         },
         Err(DitError::Busy { held_by }) => SyncState::Deferred(format!("busy: {held_by}")),
         Err(DitError::Vcs(VcsError::DirtyWorktree(files))) => SyncState::Dirty(files),
-        Err(DitError::Vcs(e @ VcsError::Git { .. })) => SyncState::Offline(e.to_string()),
+        Err(DitError::Vcs(e @ VcsError::Git { .. })) => match e.remote_failure() {
+            Some(why) if why.needs_a_person() => {
+                SyncState::Blocked(format!("{}\n{e}", why.explain()))
+            }
+            Some(_) => SyncState::Offline(e.to_string()),
+            // Not the network: git itself failed on this machine.
+            None => SyncState::Failed(e.to_string()),
+        },
         Err(e) => return Err(e),
     };
     stamp_sync(&stamp, &state);
@@ -284,7 +297,7 @@ fn stamp_sync(path: &Path, state: &SyncState) {
 /// The last sync of a workspace, as its stamp records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastSync {
-    /// `synced`, `offline`, `dirty tree`, `needs a human`, …
+    /// `synced`, `offline`, `cannot sync`, `dirty tree`, `needs a human`, …
     pub state: String,
     pub detail: String,
     /// Seconds since the epoch.
@@ -297,7 +310,7 @@ impl LastSync {
     pub fn needs_attention(&self) -> bool {
         matches!(
             self.state.as_str(),
-            "dirty tree" | "needs a human" | "failed"
+            "dirty tree" | "needs a human" | "cannot sync" | "failed"
         )
     }
 }
