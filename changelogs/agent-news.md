@@ -10,3 +10,4 @@
 0.21.0 `dit renumber --duplicates --dry-run` — repairs `#numbers` held by several issues; run it, check the text it lists, then run it without `--dry-run`
 unreleased `dit ai page <ref> --format json` — the same budgeted read for a program: blockers with their state, decisions with what superseded them, open questions, comments and code, each with what was left out and the command that reads it
 unreleased `dit ready --format json` — what you can start, for a program: each issue with whether a claim by you goes through (`pickable`), why not, who holds it, and the command that claims it; 50 per list, `--limit` up to 500, the rest counted
+unreleased `dit issue context show | set --file - | clear '#<n>'` — an issue may carry an AI context: what done means, what is out of scope, what to read first; `dit ai page` shows it before everything else, `check --lane <lane>` lists who has one, and readiness ignores it
