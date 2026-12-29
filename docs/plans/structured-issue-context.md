@@ -1,6 +1,6 @@
 # Plan: a structured, navigable issue context
 
-**Status:** proposed 2026-12-29 · **Decision:** [ADR 0039](../adr/0039-structured-issue-context.md)
+**Status:** accepted 2026-12-29 · **Decision:** [ADR 0039](../adr/0039-structured-issue-context.md)
 
 `dit ai page <ref>` becomes one projection of an issue with two renderers: the text people read
 today, and a versioned JSON document for integrations. The projection names every pointer with
