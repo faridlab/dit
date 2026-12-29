@@ -41,7 +41,7 @@ pub use issue::{
     apply_patch, issue_from_document, parse_issue, serialize_new_issue, IssueParseError,
 };
 pub use json::{parse as parse_json, JsonError};
-pub use links::wiki_links;
+pub use links::{links_under_heading, wiki_links};
 pub use morse::{
     inline_request_problem, morse_fences, morse_value, parse_morse_scenario, parse_selector,
     scenario_in_fence, MorseError, MORSE_FENCE,

@@ -3,9 +3,9 @@
 use std::path::Path;
 
 use dit_core::Dit;
-use dit_model::{FieldPatch, IssueId, Numbering};
+use dit_model::{IssueId, Numbering};
 
-use crate::{draft_with, workspace};
+use crate::{draft_with, force_number, workspace};
 
 fn git(path: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
@@ -26,19 +26,6 @@ fn create(dit: &mut Dit, title: &str, body: &str) -> IssueId {
 
 fn number(dit: &Dit, id: &IssueId) -> Option<u32> {
     dit.get(id.as_str()).unwrap().unwrap().issue.number
-}
-
-fn force_number(dit: &mut Dit, id: &IssueId, n: u32) {
-    let mut tx = dit.transaction("farid").unwrap();
-    tx.set_fields(
-        id,
-        FieldPatch {
-            number: Some(n),
-            ..FieldPatch::default()
-        },
-    )
-    .unwrap();
-    tx.commit("force a number").unwrap();
 }
 
 /// Change the one issue file that holds `#from` to `#to` and commit it with

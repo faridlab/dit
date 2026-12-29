@@ -1793,6 +1793,23 @@ fn news_prints_and_the_brief_remembers_where_it_stopped() {
     );
 }
 
+/// What two branches numbering offline leave behind: `#1` held twice.
+fn give_the_second_issue_number_one(path: &Path) {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let file = path.join(git(&["grep", "-l", "-e", "^number: 2$", "--", "issues"]));
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("number: 2", "number: 1")).unwrap();
+    git(&["commit", "-am", "share a number"]);
+}
+
 #[test]
 fn renumber_duplicates_shows_the_plan_first_then_applies_it() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1802,21 +1819,7 @@ fn renumber_duplicates_shows_the_plan_first_then_applies_it() {
             .status
             .success());
     }
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(tmp.path())
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    };
-    let file = tmp
-        .path()
-        .join(git(&["grep", "-l", "-e", "^number: 2$", "--", "issues"]));
-    let text = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, text.replace("number: 2", "number: 1")).unwrap();
-    git(&["commit", "-am", "share a number"]);
+    give_the_second_issue_number_one(tmp.path());
 
     let plan = dit(tmp.path(), &["renumber", "--duplicates", "--dry-run"]);
     assert!(plan.status.success(), "{}", stderr(&plan));
@@ -1832,5 +1835,132 @@ fn renumber_duplicates_shows_the_plan_first_then_applies_it() {
     assert!(
         !dit(tmp.path(), &["renumber", "--dry-run"]).status.success(),
         "--dry-run belongs to --duplicates"
+    );
+}
+
+/// A workspace with one issue, `#1`, and one comment on it.
+fn issue_with_a_comment(path: &Path) {
+    assert!(dit(path, &["init"]).status.success());
+    for args in [["issue", "new", "Ship it"], ["issue", "comment", "#1"]] {
+        let mut run = command(path);
+        run.args(["--me", "farid"]).args(args);
+        if args[1] == "comment" {
+            run.arg("Seven days, not on submit");
+        }
+        let out = run.output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+}
+
+fn context_json(path: &Path, more: &[&str]) -> serde_json::Value {
+    let mut args = vec!["ai", "page", "#1", "--format", "json"];
+    args.extend(more);
+    let out = dit(path, &args);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert_eq!(text.lines().count(), 1, "one line for a program: {text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn the_context_page_prints_text_by_default_and_json_on_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    issue_with_a_comment(tmp.path());
+
+    let text = stdout(&dit(tmp.path(), &["ai", "page", "#1"]));
+    assert!(text.starts_with("#1 Ship it"), "{text}");
+
+    let page = context_json(tmp.path(), &[]);
+    assert_eq!(page["schema"], "dit.issue-context");
+    assert_eq!(page["version"], 1);
+    assert_eq!(page["index"]["state"], "current");
+    let name = page["workspace"]["name"].as_str().unwrap();
+    let list = stdout(&dit(tmp.path(), &["workspace", "list"]));
+    assert!(list.contains(name), "{name} is not in {list}");
+    let path = page["issue"]["permalink"]["path"].as_str().unwrap();
+    assert!(path.starts_with(&format!("/w/{name}/#/issue/")), "{path}");
+}
+
+#[test]
+fn both_formats_answer_at_the_default_and_the_minimum_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    issue_with_a_comment(tmp.path());
+    for more in [&[][..], &["--budget", "0"]] {
+        let mut args = vec!["ai", "page", "#1", "--format", "text"];
+        args.extend(more);
+        let out = dit(tmp.path(), &args);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    let full = context_json(tmp.path(), &[]);
+    let least = context_json(tmp.path(), &["--budget", "0"]);
+    assert_eq!(full["issue"]["id"], least["issue"]["id"]);
+    assert_eq!(full["sections"]["comments"]["availability"], "complete");
+    for (name, section) in least["sections"].as_object().unwrap() {
+        if section["total"].as_u64().is_some_and(|total| total > 0) {
+            assert_eq!(section["availability"], "omitted", "{name}");
+        }
+    }
+    assert_eq!(least["sections"]["comments"]["total"], 1);
+}
+
+#[test]
+fn a_budget_outside_the_range_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    issue_with_a_comment(tmp.path());
+    for budget in ["20001", "-1", "18446744073709551615"] {
+        let budget = format!("--budget={budget}");
+        let out = dit(tmp.path(), &["ai", "page", "#1", &budget]);
+        assert!(!out.status.success(), "{budget}");
+        assert!(stderr(&out).contains("invalid value"), "{}", stderr(&out));
+    }
+}
+
+#[test]
+fn an_ambiguous_number_is_refused_naming_both() {
+    let tmp = tempfile::tempdir().unwrap();
+    issue_with_a_comment(tmp.path());
+    let second = dit(tmp.path(), &["--me", "farid", "issue", "new", "Second"]);
+    give_the_second_issue_number_one(tmp.path());
+
+    let out = dit(tmp.path(), &["ai", "page", "#1", "--format", "json"]);
+    assert!(!out.status.success());
+    assert_eq!(stdout(&out), "");
+    let refused = stderr(&out);
+    assert!(refused.contains(&short_of(&second)), "{refused}");
+    assert!(
+        refused.contains("Ship it") && refused.contains("Second"),
+        "{refused}"
+    );
+}
+
+/// The page tells its reader which command shows the rest. That command has
+/// to work as printed: from any folder, through a shell.
+#[cfg(unix)]
+#[test]
+fn a_generated_follow_up_runs_in_a_shell() {
+    let tmp = tempfile::tempdir().unwrap();
+    issue_with_a_comment(tmp.path());
+    let page = context_json(tmp.path(), &["--budget", "0"]);
+    let shell = page["sections"]["comments"]["more"][0]["shell"]
+        .as_str()
+        .unwrap();
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let bin = Path::new(env!("CARGO_BIN_EXE_dit")).parent().unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let out = Command::new("sh")
+        .args(["-c", shell])
+        .current_dir(elsewhere.path())
+        .env_remove("DIT_ME")
+        .env_remove("DIT_WORKSPACE")
+        .env("XDG_CONFIG_HOME", config_home(tmp.path()))
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{shell}: {}", stderr(&out));
+    assert!(
+        stdout(&out).contains("Seven days, not on submit"),
+        "{shell}: {}",
+        stdout(&out)
     );
 }

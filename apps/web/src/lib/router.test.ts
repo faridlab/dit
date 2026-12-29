@@ -4,6 +4,7 @@
 // a link someone pasted from an older build still lands somewhere sensible.
 import { describe, expect, it } from "vitest";
 import { parseHash, peekHost, peekOf, routeToHash, withPeek, type Route } from "./router";
+import { workspaceHref } from "./workspace";
 
 const ROUTES: Route[] = [
   { name: "home", issue: null },
@@ -167,4 +168,13 @@ describe("the open panel", () => {
     expect(peekHost({ name: "board" })).toBe("board");
     expect(peekHost({ name: "issue", id: "A", from: "search" })).toBe("search");
   });
+});
+
+// `dit ai page` builds this link in Rust, which cannot call the router. A
+// route that changes shape here breaks every link already pasted somewhere.
+it("a full id is a permanent issue link", () => {
+  const id = "01MB0KJCS4MH855CXQ2R7VN8AB";
+  const hash = routeToHash({ name: "issue", id, from: null });
+  expect(workspaceHref("acme") + hash).toBe(`/w/acme/#/issue/${id}`);
+  expect(parseHash(hash)).toEqual({ name: "issue", id, from: null });
 });

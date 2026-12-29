@@ -60,6 +60,42 @@ pub struct SkippedFile {
     pub reason: String,
 }
 
+/// Where the index stood while a read ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexSnapshot {
+    pub state: IndexState,
+    /// The commit the issues, comments and links read belong to — a claim
+    /// that holds only when `state` is [`IndexState::Current`].
+    pub revision: Option<String>,
+    /// The repository's HEAD after the read ended.
+    pub head: Option<String>,
+}
+
+/// How the index relates to the repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexState {
+    /// The read belongs to HEAD, whole.
+    Current,
+    /// HEAD has moved past the index, or moved while the read ran.
+    Behind,
+    /// A rebase is stopped halfway: HEAD is not anybody's finished work.
+    Rebasing,
+    /// Nothing has been indexed yet.
+    Unindexed,
+}
+
+impl IndexState {
+    /// The spelling every output uses.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IndexState::Current => "current",
+            IndexState::Behind => "behind",
+            IndexState::Rebasing => "rebasing",
+            IndexState::Unindexed => "unindexed",
+        }
+    }
+}
+
 /// What a layout migration did — the receipt `dit migrate-layout` prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MigrationReport {
@@ -779,6 +815,45 @@ impl Dit {
             .zip(texts)
             .filter_map(|(path, text)| Some((path, text?)))
             .collect())
+    }
+
+    /// Where the index stands against HEAD, read without changing either.
+    pub fn index_snapshot(&self) -> Result<IndexSnapshot, DitError> {
+        Ok(self.observed(|_| Ok(()))?.1)
+    }
+
+    /// Run a read and say which commit it describes. The closure is given
+    /// the revision, so it can read committed pages at exactly that commit.
+    ///
+    /// The order is the proof. A rebuild swaps the rows and the watermark in
+    /// one step, so a watermark unchanged across the read means one set of
+    /// rows; a write moves HEAD before it touches a row, so a HEAD read last
+    /// that still equals the watermark means no write had begun.
+    pub(crate) fn observed<T>(
+        &self,
+        read: impl FnOnce(Option<&str>) -> Result<T, DitError>,
+    ) -> Result<(T, IndexSnapshot), DitError> {
+        let before = self.index.watermark("state")?;
+        let out = read(before.as_deref())?;
+        let after = self.index.watermark("state")?;
+        let head = self.repo.head().ok();
+        let state = if self.repo.rebase_in_progress() {
+            IndexState::Rebasing
+        } else if before.is_none() {
+            IndexState::Unindexed
+        } else if before == after && before == head {
+            IndexState::Current
+        } else {
+            IndexState::Behind
+        };
+        Ok((
+            out,
+            IndexSnapshot {
+                state,
+                revision: before,
+                head,
+            },
+        ))
     }
 
     /// Bring both tiers of the index up to HEAD: what issues are now, and how

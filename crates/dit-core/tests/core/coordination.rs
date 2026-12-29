@@ -1,6 +1,6 @@
 //! Coordination (ADR 0015): claims, readiness, lanes, the inbox and `workflow init`.
 
-use dit_core::{ClaimOptions, LaneSpec};
+use dit_core::{ClaimOptions, Dit, LaneSpec};
 use dit_model::FieldPatch;
 
 use crate::{draft, issue_with, workspace};
@@ -379,4 +379,43 @@ fn the_inbox_lists_threads_the_lane_has_not_answered() {
     .unwrap();
     tx.commit("question on ui").unwrap();
     assert_eq!(dit.inbox(Some("frontend")).unwrap().len(), 1);
+}
+
+/// A deleted blocker has no status. Lending it `cancelled` counted the missing
+/// issue as finished in a workflow where that is an ordinary end status.
+#[test]
+fn a_missing_blocker_is_broken_in_every_workflow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let gone = issue_with(&mut dit, "Deleted", FieldPatch::default());
+    let waiting = issue_with(
+        &mut dit,
+        "Waits",
+        FieldPatch {
+            blocked_by: Some(vec![gone]),
+            ..Default::default()
+        },
+    );
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.delete_issue(&gone).unwrap();
+    tx.commit("delete").unwrap();
+    drop(dit);
+    let schema = tmp.path().join(".dit/schema");
+    std::fs::create_dir_all(&schema).unwrap();
+    std::fs::write(
+        schema.join("workflow.yaml"),
+        "statuses:\n  - { id: todo, label: To do, category: todo }\n  \
+         - { id: cancelled, label: Closed, category: done, terminal: true }\n",
+    )
+    .unwrap();
+
+    let mut dit = Dit::open(tmp.path()).unwrap();
+    assert!(dit.ready(None, None).unwrap().is_empty());
+    let refused = dit.claim(&waiting, "farid", ClaimOptions::default());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("broken dependencies")),
+        "{refused:?}"
+    );
 }

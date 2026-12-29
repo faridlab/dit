@@ -534,6 +534,29 @@ fn a_batch_of_texts_matches_reading_each_file_alone() {
 }
 
 #[test]
+fn texts_at_a_revision_tell_an_absent_file_from_a_failed_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    fs::create_dir_all(tmp.path().join("docs")).unwrap();
+    write(&tmp.path().join("docs/a b.md"), "first\n");
+    write(&tmp.path().join("docs/é.md"), "second\n");
+    repo.add(".").unwrap();
+    repo.commit("files").unwrap().unwrap();
+    let asked = ["docs/é.md", "docs/none.md", "docs", "docs/a b.md"].map(str::to_owned);
+    assert_eq!(
+        repo.texts_at("HEAD", &asked).unwrap(),
+        [Some("second".into()), None, None, Some("first".into())]
+    );
+    assert!(repo.texts_at(&"1".repeat(40), &asked).is_err());
+
+    let sha = repo.git(&["rev-parse", "HEAD:docs/é.md"]).unwrap();
+    let sha = sha.trim();
+    let object = format!(".git/objects/{}/{}", &sha[..2], &sha[2..]);
+    fs::remove_file(tmp.path().join(object)).unwrap();
+    assert!(repo.texts_at("HEAD", &asked).is_err());
+}
+
+#[test]
 fn a_blob_id_is_git_s_own_hash_of_the_bytes_even_when_they_are_not_text() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = hermetic_repo(tmp.path());

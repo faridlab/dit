@@ -206,12 +206,13 @@ impl Layout {
     /// Folder name for an issue: time prefix, random prefix, then the slug
     /// snapshot. Never renamed after creation.
     pub fn issue_folder_name(id: &IssueId, slug: &Slug) -> String {
-        format!(
-            "{}-{}-{}",
-            &id.as_str()[..10],
-            &id.as_str()[10..14],
-            slug.as_str()
-        )
+        format!("{}{}", Self::issue_folder_prefix(id), slug.as_str())
+    }
+
+    /// What every folder of this issue starts with, whatever its slug — how
+    /// an issue is recognised when its own file cannot be read.
+    pub fn issue_folder_prefix(id: &IssueId) -> String {
+        format!("{}-{}-", &id.as_str()[..10], &id.as_str()[10..14])
     }
 
     pub fn issue_dir(&self, id: &IssueId, slug: &Slug) -> PathBuf {

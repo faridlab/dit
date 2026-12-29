@@ -2322,6 +2322,11 @@ impl Dit {
     pub fn related(&self, id: &IssueId, depth: usize) -> Result<IssueNeighbourhood>;
     pub fn dependency_path(&self, from: &IssueId, to: &IssueId) -> Result<Vec<DependencyHop>>;
     pub fn dependency_hubs(&self, limit: usize) -> Result<Vec<DependencyHub>>;
+    // The context page (ADR 0039) — one issue and what surrounds it, within a token
+    // budget, rendered as text or as versioned JSON. The answer names the commit it
+    // describes; `_current` catches up first and fails rather than answer from an older one:
+    pub fn issue_context(&self, request: &ContextRequest) -> Result<IssueContext>;
+    pub fn issue_context_current(&mut self, request: &ContextRequest) -> Result<IssueContext>;
 
     pub fn subscribe(&self) -> Receiver<DitEvent>;   // from the file watcher & our own writes
     // realized as dit_core::watch::spawn(Arc<Mutex<Dit>>) -> Receiver<()> (ADR 0017):
@@ -3314,6 +3319,8 @@ Terms used across sections that easily confuse new contributors.
 | **`source: file` vs `derived`** | Events from a frontmatter diff vs events from git signals (trailers, merged PRs). Do not mix them in one timeline. | §14.2 |
 | **Derived data** | Anything computable from git and therefore **not stored**: the commit↔issue link, time-in-status, `repo:`, document staleness. | Principle 3 |
 | **Short ref** | 7 characters from the **random** part of the ULID, e.g. `#Q2R7VN8`. **Not** the prefix — the ULID prefix is pure timestamp. | §4.2 |
+| **Locator** | A typed pointer in a context page to an issue, a doc page, a comment or a place in code, by an identity that survives a renumber. Says separately whether it can be reached. | §16.2, ADR 0039 |
+| **Revision** | The commit a context page describes: the one the index was built from, stated beside `HEAD`. Linked repositories are not covered by it. | §16.2, ADR 0039 |
 | **DQL** | DIT Query Language. The JQL equivalent, compiled to SQL. | §6.4 |
 | **`dit fmt`** | The canonical markdown formatter, mandatory on every write. Analogous to `gofmt`. | §12.3 |
 | **Merge driver** | The program git invokes to merge DIT files per-**field**, not per-line. DIT's main technical differentiator. | §5.3 |

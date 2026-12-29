@@ -53,6 +53,18 @@ pub(crate) fn registry() -> Result<dit_core::Registry, DitError> {
     dit_core::Registry::load(&dir)
 }
 
+/// The name this machine lists the workspace under, for a command that has
+/// to work from any folder; `None` when it is not on the list.
+pub(crate) fn workspace_name(dit: &Dit) -> Option<String> {
+    let root = dit.root().canonicalize().ok()?;
+    registry()
+        .ok()?
+        .workspaces()
+        .iter()
+        .find(|w| w.path.canonicalize().is_ok_and(|path| path == root))
+        .map(|w| w.name.clone())
+}
+
 /// Open the workspace a command acts on — refusing, before anything is
 /// written, a repository that is not a DIT workspace. Without this, a dit
 /// command run in a code repository took it for a workspace: it left a

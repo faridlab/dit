@@ -1649,6 +1649,9 @@ impl Dit {
                 .then(dit_model::is_test_path(&a.path).cmp(&dit_model::is_test_path(&b.path)))
                 .then(b.users.cmp(&a.users))
                 .then(a.path.cmp(&b.path))
+                // The hits come out of a hash map: without this, two roots
+                // holding the same path would swap between runs.
+                .then(a.root.cmp(&b.root))
         });
         out.truncate(limit);
         Ok(out)

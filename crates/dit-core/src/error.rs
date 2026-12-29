@@ -6,6 +6,8 @@ use dit_query::QueryError;
 use dit_store::StoreError;
 use dit_vcs::VcsError;
 
+use crate::IndexSnapshot;
+
 /// Every failure the facade can produce.
 ///
 /// The deliberate omission: a merge conflict. Conflicts come back as fields
@@ -17,6 +19,17 @@ pub enum DitError {
     /// the holder's name goes to the user, who decides whether to wait.
     #[error("another DIT process is writing ({held_by}) — close it or retry shortly")]
     Busy { held_by: String },
+    /// The index could not be brought to HEAD, so the answer would not
+    /// describe the repository as it is. Nothing is wrong with the request.
+    #[error(
+        "the index does not match HEAD yet ({state}: indexed {indexed}, HEAD {head}) — retry \
+         shortly; if it persists run `dit reindex`, or finish the rebase `dit sync` stopped on"
+    )]
+    NotCurrent {
+        state: &'static str,
+        indexed: String,
+        head: String,
+    },
     #[error(transparent)]
     Vcs(#[from] VcsError),
     #[error(transparent)]
@@ -74,4 +87,19 @@ pub enum DitError {
     Schema(#[from] SchemaError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+}
+
+impl DitError {
+    /// [`DitError::NotCurrent`], naming where the index was left.
+    pub(crate) fn not_current(at: &IndexSnapshot) -> DitError {
+        let short = |sha: &Option<String>| match sha {
+            Some(sha) => sha.chars().take(12).collect(),
+            None => "none".to_owned(),
+        };
+        DitError::NotCurrent {
+            state: at.state.as_str(),
+            indexed: short(&at.revision),
+            head: short(&at.head),
+        }
+    }
 }

@@ -63,7 +63,9 @@ pub use morse::{
     UnboundVariable, VAR_CLOSE, VAR_OPEN,
 };
 pub use openapi::{OpenApiSpec, SpecField, SpecOperation, SpecParam, SpecServer};
-pub use readiness::{apply_proof, claim_liveness, readiness, ClaimLiveness, Readiness};
+pub use readiness::{
+    apply_proof, blocker_state, claim_liveness, readiness, BlockerState, ClaimLiveness, Readiness,
+};
 pub use release::{
     validate_release_version, Release, ReleasePatch, ReleaseStatus, ReleaseVersionError,
 };

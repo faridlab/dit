@@ -26,8 +26,9 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("dit: {e}");
             // A busy lock is not an error in the work — it is a different
-            // process holding it. Scripts want to tell the two apart.
-            if matches!(e, DitError::Busy { .. }) {
+            // process holding it — and neither is a workspace that will not
+            // hold still. Scripts want to tell "try again" apart.
+            if matches!(e, DitError::Busy { .. } | DitError::NotCurrent { .. }) {
                 ExitCode::from(3)
             // "You asked for something that isn't there" is its own code:
             // a script looping over refs can skip and continue on 2.

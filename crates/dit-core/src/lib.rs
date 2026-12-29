@@ -28,6 +28,7 @@ pub mod doc_templates;
 mod docs;
 pub mod error;
 pub mod flow;
+mod followup;
 mod issues;
 pub mod login_item;
 mod maintenance;
@@ -81,11 +82,11 @@ pub use arrivals::{
 pub use attachment::{AttachTarget, Attached, AttachmentBytes};
 pub use dit_index::{IndexedIssue, IndexedRelease, WorkspaceComment};
 pub use dit_model::{
-    claim_liveness, validate_date, validate_release_version, ChangeSummary, ClaimLiveness,
-    ClearableField, Comment, Config, DataLayout, DayCount, DerivedSignal, DocEntry, DocPath,
-    DocPathError, FieldPatch, Gate, Issue, IssueDraft, IssueId, IssueKind, Numbering, Priority,
-    Readiness, Release, ReleasePatch, ReleaseStatus, StatusCategory, StoredFieldEvent, Workflow,
-    WorkflowStatus, CONTENT_ROOTS, DOC_ROOTS, GENERATED_INDEX_MARKER,
+    claim_liveness, validate_date, validate_release_version, BlockerState, ChangeSummary,
+    ClaimLiveness, ClearableField, Comment, Config, DataLayout, DayCount, DerivedSignal, DocEntry,
+    DocPath, DocPathError, FieldPatch, Gate, Issue, IssueDraft, IssueId, IssueKind, Numbering,
+    Priority, ProofMode, Readiness, Release, ReleasePatch, ReleaseStatus, StatusCategory,
+    StoredFieldEvent, Workflow, WorkflowStatus, CONTENT_ROOTS, DOC_ROOTS, GENERATED_INDEX_MARKER,
 };
 pub use dit_model::{
     is_media_type, morse_file_path_problem, InlineRequest, MultipartPart, PartContent, RawContent,
@@ -125,9 +126,21 @@ pub use coordination::{
 pub use dit_model::{DependencyKind, LinkSource};
 pub use dit_morse::{RunOutcome, StepOutcome};
 pub use flow::FlowShapeRef;
+pub use followup::FollowUp;
 pub use issues::IssuePage;
-pub use maintenance::{run_merge_driver, IndexReport, MigrationReport, ReindexMode, SkippedFile};
+pub use maintenance::{
+    run_merge_driver, IndexReport, IndexSnapshot, IndexState, MigrationReport, ReindexMode,
+    SkippedFile,
+};
 pub use numbers::{DuplicateRenumber, NumberMention, NumberMove};
+pub use page::{
+    Availability, BlockerFacts, BlockerItem, BodySection, BudgetReport, ClaimState, ClaimView,
+    CodeItem, CodeRootState, CodeRootView, CommentItem, ConflictKind, ContextIssue,
+    ContextReadiness, ContextRequest, DecisionConflict, DecisionItem, DecisionState, IssueContext,
+    LinkedBy, Locator, Pointer, QuestionItem, RelatedItem, Relation, Section, Unreachable,
+    CONTEXT_SCHEMA, CONTEXT_VERSION, CURRENT_ATTEMPTS, DEFAULT_BUDGET, MAX_BUDGET,
+    MAX_CONTEXT_BYTES, MIN_BUDGET,
+};
 pub use relations::{
     DependencyHop, DependencyHub, IssueBrief, IssueNeighbourhood, IssueRelations, LinkIn, LinkOut,
     RelationEdge, RelationKind,
