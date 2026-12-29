@@ -78,3 +78,4 @@ edited to change its decision; a new record supersedes it. Start a new one from
 | [0032](0032-the-menu-bar-app-shows-its-version-and-updates-itself.md) | The menu bar app shows its version and updates through Homebrew |
 | [0038](0038-repairing-duplicated-numbers.md) | Duplicated numbers are repaired by `dit renumber --duplicates`; the oldest holder keeps each |
 | [0039](0039-structured-issue-context.md) | The context page (`dit ai page`) is one projection with a versioned JSON form, typed locators and a stated revision |
+| [0041](0041-an-issue-may-carry-an-authored-ai-context.md) | An issue may carry an authored AI context: one optional `ai_context` block in its frontmatter, five fields, whole-block conflicts |
