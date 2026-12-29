@@ -413,9 +413,20 @@ fn list_dto(hub: &Hub, registry: &Registry) -> WorkspacesDto {
     }
 }
 
-async fn list_workspaces(State(hub): State<Arc<Hub>>) -> Result<Json<WorkspacesDto>, HubError> {
+async fn list_workspaces(
+    State(hub): State<Arc<Hub>>,
+    actor: Option<axum::Extension<crate::team::Actor>>,
+) -> Result<Json<WorkspacesDto>, HubError> {
     let registry = hub.registry()?;
-    Ok(Json(list_dto(&hub, &registry)))
+    let mut list = list_dto(&hub, &registry);
+    // git's own message names the forge, the repository and files on the
+    // server: on a team server, an admin's to read.
+    if hub.options.team.is_some() && !actor.is_some_and(|a| a.role.can_admin()) {
+        for sync in list.workspaces.iter_mut().filter_map(|w| w.sync.as_mut()) {
+            sync.detail.clear();
+        }
+    }
+    Ok(Json(list))
 }
 
 /// `POST /api/workspaces/clone` (team mode, admin — ADR 0037): a workspace

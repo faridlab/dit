@@ -1426,3 +1426,30 @@ async fn only_an_admin_makes_a_reset_link_and_losing_the_role_ends_it() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     sign_in(&f.app, "farid", "correct horse battery").await;
 }
+
+/// git's own message names the forge, the repository and files on the
+/// server. An admin needs it to repair the sync; nobody else gets it.
+#[tokio::test]
+async fn only_an_admin_sees_gits_message_about_a_failed_sync() {
+    let f = fixture();
+    let cache = f._tmp.path().join("srv/acme/.dit-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let why = "git@forge.example.com:acme/plan.git: Permission denied (publickey)";
+    std::fs::write(
+        cache.join("sync.json"),
+        json!({ "pid": 1, "at": 1_760_000_000, "state": "cannot sync", "detail": why }).to_string(),
+    )
+    .unwrap();
+    for (alias, password, detail) in [
+        ("farid", "correct horse battery", why),
+        ("dina", "dina's own password", ""),
+        ("vera", "vera only looks around", ""),
+    ] {
+        let id = sign_in(&f.app, alias, password).await;
+        let (_, list) = get_as(&f.app, "/api/workspaces", &id).await;
+        let sync = &list["workspaces"][0]["sync"];
+        assert_eq!(sync["detail"], detail, "{alias}");
+        assert_eq!(sync["needs_attention"], true, "{alias}");
+        assert_eq!(sync["state"], "cannot sync", "{alias}");
+    }
+}

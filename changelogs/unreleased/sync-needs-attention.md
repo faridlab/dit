@@ -8,3 +8,5 @@
 - `dit sync --watch`, `dit wait` and `dit doctor` name the new state, `cannot sync`, and show
   git's own message after the plain sentence.
 - git is asked for English messages while fetching and pushing, so this works in every language.
+- On a team server only an admin gets git's own message: it can name the forge, the repository and
+  files on the server.
