@@ -156,7 +156,8 @@ pub fn claim_liveness(
         return ClaimLiveness::None;
     };
     let ttl = time::Duration::minutes(i64::from(ttl_minutes));
-    if now > ts + ttl {
+    // An expiry past the last date the calendar holds never comes.
+    if ts.checked_add(ttl).is_some_and(|expiry| now > expiry) {
         ClaimLiveness::Stale
     } else {
         ClaimLiveness::Live
@@ -276,6 +277,16 @@ mod tests {
             &time::format_description::well_known::Rfc3339,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_claim_at_the_end_of_time_does_not_panic() {
+        // `claimed_at` is authored text: a date whose expiry no calendar
+        // here can hold must not take a read down.
+        assert_eq!(
+            claim_liveness(Some("be-1"), Some("9999-12-31T23:59:59Z"), now(), 15),
+            ClaimLiveness::Live
+        );
     }
 
     #[test]
