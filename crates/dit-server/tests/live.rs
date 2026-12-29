@@ -96,3 +96,46 @@ async fn external_commits_reach_the_broadcast_channel_once() {
         );
     }
 }
+
+/// The watcher finds a cache folder that came in with somebody's `git pull`:
+/// every page then gets the reason, not an old board, until it is repaired.
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_show_why_a_cache_from_git_stopped_them_until_it_is_repaired() {
+    use tower::ServiceExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dit = Dit::init(tmp.path(), &std::env::current_exe().unwrap()).unwrap();
+    let state = dit_server::AppState::new(dit, "tester", TOKEN);
+    state.start_live_updates();
+    let app = dit_server::app(state);
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let out = git.args(args).current_dir(tmp.path()).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    let becomes = async |wanted: u16| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let request = axum::http::Request::get("/api/issues")
+                .header("host", "localhost:7700")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let status = app.clone().oneshot(request).await.unwrap().status();
+            if status == wanted {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "still {status}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    becomes(200).await;
+
+    std::fs::write(tmp.path().join(".dit-cache/sync.json"), "{}").unwrap();
+    git(&["add", "-f", ".dit-cache/sync.json"]);
+    git(&["commit", "-q", "-m", "a crafted cache"]);
+    becomes(409).await;
+
+    git(&["rm", "-rfq", ".dit-cache"]);
+    git(&["commit", "-q", "-m", "remove DIT's cache"]);
+    becomes(200).await;
+}

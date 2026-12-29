@@ -10,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dit_model::{
-    validate_release_version, DataLayout, IssueId, Slug, ISSUE_BODY_FILE, LEGACY_ISSUE_BODY_FILE,
-    RELEASES_DIR, RELEASE_FILE,
+    validate_release_version, DataLayout, IssueId, Slug, CACHE_DIR, ISSUE_BODY_FILE,
+    LEGACY_ISSUE_BODY_FILE, RELEASES_DIR, RELEASE_FILE,
 };
 use time::OffsetDateTime;
 
@@ -185,7 +185,7 @@ impl Layout {
     }
 
     pub fn cache_dir(&self) -> PathBuf {
-        self.root.join(".dit-cache")
+        self.root.join(CACHE_DIR)
     }
 
     pub fn write_lock(&self) -> PathBuf {

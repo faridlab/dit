@@ -175,6 +175,16 @@ pub fn sync_guarded<G>(
             if !repo.merge_driver_ready() {
                 return Err(VcsError::MergeDriverNotConfigured);
             }
+            // git overwrites ignored files without asking, so the rebase
+            // would replace the cache this very process has open.
+            let theirs = format!("{}/{}", opts.remote, opts.branch);
+            if let Some(name) = repo.top_name_in(&theirs, dit_model::CACHE_DIR)? {
+                return Err(VcsError::CacheOnRemote {
+                    remote: opts.remote.clone(),
+                    branch: opts.branch.clone(),
+                    name,
+                });
+            }
             if let Some(paths) = known_collision(repo, opts)? {
                 return publish_held(repo, opts, report, paths);
             }

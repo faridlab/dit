@@ -366,3 +366,29 @@ async fn an_attachment_path_cannot_reach_outside_the_attachments_sandbox() {
         assert_eq!(res.status(), status, "{rel}");
     }
 }
+
+/// The token in a cache folder that came from git is known to whoever pushed
+/// it. DIT keeps its token at the top of the workspace, where such a folder is
+/// refused, also when it is started in a folder below that.
+#[test]
+fn a_token_that_came_from_git_is_never_used() {
+    use std::io::BufRead;
+    let tmp = tempfile::tempdir().unwrap();
+    drop(dit_core::Dit::init(tmp.path(), &std::env::current_exe().unwrap()).unwrap());
+    let below = tmp.path().join("docs");
+    std::fs::create_dir_all(below.join(".dit-cache")).unwrap();
+    std::fs::write(below.join(".dit-cache/server-token"), "known-to-a-stranger").unwrap();
+    let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_dit-server"))
+        .args(["--port", "0", "--workspace"])
+        .arg(&below)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let lines = std::io::BufReader::new(server.stdout.take().unwrap()).lines();
+    let open = lines.map_while(Result::ok).find(|l| l.contains("#token="));
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let open = open.expect("the server says where to open it");
+    assert!(!open.contains("known-to-a-stranger"), "{open}");
+}

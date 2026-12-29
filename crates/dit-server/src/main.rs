@@ -88,7 +88,7 @@ fn run(args: Args, workspace: PathBuf) -> Result<(), String> {
             let cache = if code_only {
                 dit.root().join(dit_core::CODE_DIR)
             } else {
-                workspace.join(".dit-cache")
+                dit.root().join(dit_core::CACHE_DIR)
             };
             dit_server::config::load_or_create_token(&cache)
                 .map_err(|e| format!("cannot create the session token: {e}"))?
