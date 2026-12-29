@@ -509,7 +509,15 @@ pub async fn login(
     .flatten();
     let Some(response) = signed_in else {
         gate.record_failure(&keys);
-        tracing::warn!("failed sign-in for `{alias}`");
+        let from = client_address(&headers);
+        // Only a name somebody has: people type passwords into this field.
+        match Team::load(&gate.config_dir) {
+            Ok(team) if team.get(&alias).is_some() => {
+                tracing::warn!("failed sign-in for `{alias}` from {from}");
+            }
+            Ok(_) => tracing::warn!("failed sign-in for a name nobody has, from {from}"),
+            Err(e) => tracing::warn!("nobody can sign in: {e}"),
+        }
         // One answer for "no such person" and "wrong password".
         return refuse(
             StatusCode::UNAUTHORIZED,

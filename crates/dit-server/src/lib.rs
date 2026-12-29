@@ -55,13 +55,12 @@ pub async fn serve(
     .await
 }
 
-/// Print the workspaces' warnings — a sync that is held up, above all — to
-/// standard error, for a service whose journal is the only place to look.
-/// `RUST_LOG` changes what is printed. Only `dit-core` by default: a failed
-/// sign-in names what a stranger typed.
-pub fn log_warnings() {
+/// Print what an operator needs — a sync that is held up, a failed sign-in, a
+/// password reset — to standard error, for a service whose journal is the only
+/// place to look. `RUST_LOG` changes what is printed.
+pub fn log_for_operators() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("dit_core=warn"));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("dit_core=warn,dit_server=info"));
     // Refused only when something here prints already.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)

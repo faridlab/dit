@@ -1323,6 +1323,74 @@ fn serve_prints_why_a_workspace_does_not_sync() {
     );
 }
 
+/// Somebody guessing passwords shows in the journal. What was typed as the
+/// alias is named only when a person has it: people type passwords there.
+#[test]
+fn serve_prints_failed_sign_ins_without_what_a_stranger_typed() {
+    use dit_core::team::{NewAccount, Role, Team};
+    use std::io::{Read, Write};
+    let tmp = tempfile::tempdir().unwrap();
+    Team::load(&config_home(tmp.path()).join("dit"))
+        .unwrap()
+        .add(
+            NewAccount {
+                alias: "farid".into(),
+                name: "Farid".into(),
+                email: "farid@example.com".into(),
+                role: Role::Admin,
+            },
+            "the right password",
+        )
+        .unwrap();
+    let port = free_port();
+    let mut server = command(tmp.path())
+        .args(["serve", "--public-url"])
+        .arg(format!("http://localhost:{port}"))
+        .arg("--root")
+        .arg(tmp.path().join("srv"))
+        .args(["--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let sign_in = |alias: &str| {
+        let body = format!(r#"{{"alias":"{alias}","password":"wrong-guess"}}"#);
+        let request = format!(
+            "POST /api/auth/login HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\n\
+             X-Forwarded-For: 203.0.113.7\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut answer = String::new();
+        for _ in 0..100 {
+            if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                stream.write_all(request.as_bytes()).unwrap();
+                let _ = stream.read_to_string(&mut answer);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        answer
+    };
+    let answers = [sign_in("farid"), sign_in("my-secret-typed-here")];
+    server.kill().unwrap();
+    let mut printed = String::new();
+    let mut err = server.stderr.take().unwrap();
+    err.read_to_string(&mut printed).unwrap();
+    server.wait().unwrap();
+    for answer in &answers {
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    }
+    assert!(
+        printed.contains("failed sign-in for `farid` from 203.0.113.7"),
+        "{printed}"
+    );
+    assert!(printed.contains("a name nobody has"), "{printed}");
+    for secret in ["my-secret", "wrong-guess"] {
+        assert!(!printed.contains(secret), "{printed}");
+    }
+}
+
 #[test]
 fn serve_without_people_or_init_says_nobody_can_sign_in() {
     let tmp = tempfile::tempdir().unwrap();

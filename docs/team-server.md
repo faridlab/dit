@@ -332,6 +332,9 @@ journalctl -u dit -n 50
 as_dit dit -W plan doctor
 ```
 
+The journal has sync problems, failed sign-ins with the address they came from, and password resets. A failed sign-in
+names the person only when that alias exists, because people sometimes type a password there.
+
 **Settings → Workspaces** shows each workspace's sync state and what to do about it. Hold the pointer over **Needs
 attention** for the file or git's own words; `dit doctor` prints them too. Before 0.21.0 every forge problem showed as
 `offline`.
