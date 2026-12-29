@@ -167,7 +167,7 @@ fn renumbering_duplicates_refuses_on_merge_numbering_and_a_dirty_tree() {
     let err = dit.renumber_duplicates().unwrap_err();
     assert!(err.to_string().contains("not clean"), "{err}");
 
-    dit.set_numbering(Numbering::OnMerge).unwrap();
+    dit.set_numbering(Numbering::OnMerge, "").unwrap();
     let err = dit.plan_duplicate_renumber().unwrap_err();
     assert!(err.to_string().contains("on-merge"), "{err}");
 }

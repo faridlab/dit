@@ -103,7 +103,7 @@ pub(crate) fn migrate_layout(to: LayoutArg) -> Result<ExitCode, DitError> {
     let mut dit = open()?;
     let from = dit.layout();
     let target = DataLayout::from(to);
-    let report = dit.migrate_layout(target)?;
+    let report = dit.migrate_layout(target, "")?;
     println!("layout: {} -> {}", from.as_str(), target.as_str());
     println!(
         "moved {} content root{}, renamed {} legacy issue.md file{}",

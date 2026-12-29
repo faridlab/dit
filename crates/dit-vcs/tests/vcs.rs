@@ -773,3 +773,75 @@ fn a_rename_is_listed_under_its_new_name() {
         [('R', "ü.md".to_owned())]
     );
 }
+
+/// A commit made for somebody names them as git's author and this clone as
+/// the committer; a listing by author then answers with the DIT alias, as
+/// history does. A commit nobody made for anybody keeps git's author.
+#[test]
+fn a_commit_on_somebodys_behalf_names_them_and_not_the_committer() {
+    use dit_vcs::CommitAuthor;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    write(&tmp.path().join("a.md"), "a\n");
+    repo.add(".").unwrap();
+    let base = repo.commit("first").unwrap().unwrap();
+
+    // Named like another person's alias: the trailer decides who it was.
+    let dina = CommitAuthor::new("farid", "dina@example.com", "dina");
+    write(&tmp.path().join("b.md"), "b\n");
+    repo.add(".").unwrap();
+    repo.commit_by("second\n\nDit-Author: dina", Some(&dina))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        repo.log_lines("HEAD~1..HEAD", "%an <%ae>, %cn <%ce>")
+            .unwrap(),
+        ["farid <dina@example.com>, DIT Test <dit@test.local>"]
+    );
+
+    write(&tmp.path().join("c.md"), "c\n");
+    repo.add(".").unwrap();
+    let head = repo
+        .commit("third\n\nDit-Author: farid-pc")
+        .unwrap()
+        .unwrap();
+    let mut added = repo.added_by_authors(&base, &head).unwrap();
+    added.sort();
+    assert_eq!(
+        added,
+        [
+            ("DIT Test".to_owned(), "c.md".to_owned()),
+            ("dina".to_owned(), "b.md".to_owned()),
+        ]
+    );
+}
+
+/// Whatever a person typed as their name, the commit object holds one author
+/// line and git's own check finds nothing wrong with it.
+#[test]
+fn a_typed_name_cannot_write_into_the_commit() {
+    use dit_vcs::CommitAuthor;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(tmp.path());
+    for (name, email) in [
+        ("Eve\ncommitter Root <root@x> 0 +0000", "e@x\nparent 1"),
+        ("...", "..."),
+        ("", ""),
+        ("\u{0}\r\t", "\u{0}"),
+        ("Zoë 日本 \"Z\" O'Neil", "zoe@example.com"),
+    ] {
+        write(&tmp.path().join("a.md"), &format!("{name}|{email}\n"));
+        repo.add(".").unwrap();
+        let author = CommitAuthor::new(name, email, "eve");
+        let sha = repo
+            .commit_by("change", Some(&author))
+            .unwrap()
+            .expect("a commit");
+        let object = repo.git(&["cat-file", "commit", &sha]).unwrap();
+        let header = object.split("\n\n").next().unwrap();
+        assert_eq!(header.matches("\nauthor ").count(), 1, "{object}");
+        assert_eq!(header.matches("\ncommitter ").count(), 1, "{object}");
+        assert!(!header.contains("\nparent 1\n"), "{object}");
+    }
+    repo.git(&["fsck", "--strict"]).unwrap();
+}

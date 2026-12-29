@@ -58,6 +58,53 @@ pub struct Repo {
     root: PathBuf,
 }
 
+/// Who a commit is by, when that is not this clone's own identity: a team
+/// server commits what a signed-in person did (ADR 0037), so the author is
+/// the person and the committer stays the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitAuthor {
+    name: String,
+    email: String,
+}
+
+impl CommitAuthor {
+    /// An author from what a person typed about themselves. A control
+    /// character, `<` or `>` could end the author line early and write a
+    /// header of its own, so none is kept; a name or an email with nothing
+    /// left that git accepts becomes `alias` and `<alias>@dit.local`.
+    pub fn new(name: &str, email: &str, alias: &str) -> CommitAuthor {
+        let name: String = name
+            .chars()
+            .filter(|c| !matches!(c, '<' | '>'))
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let email: String = email
+            .chars()
+            .filter(|c| !c.is_control() && !c.is_whitespace() && !matches!(c, '<' | '>'))
+            .collect();
+        CommitAuthor {
+            name: if git_drops_all_of(&name) {
+                alias.to_owned()
+            } else {
+                name
+            },
+            email: if git_drops_all_of(&email) {
+                format!("{alias}@dit.local")
+            } else {
+                email
+            },
+        }
+    }
+}
+
+/// Git trims these from both ends of a name; a name made only of them is
+/// refused by some versions ("name consists only of disallowed characters").
+fn git_drops_all_of(text: &str) -> bool {
+    text.chars()
+        .all(|c| c <= ' ' || matches!(c, '.' | ',' | ':' | ';' | '"' | '\\' | '\''))
+}
+
 /// What happened when a rebase ran.
 #[derive(Debug, PartialEq)]
 pub enum RebaseOutcome {
@@ -254,7 +301,23 @@ impl Repo {
     /// Commit staged changes. `Ok(None)` when there was nothing to commit —
     /// callers treat that as success, not failure.
     pub fn commit(&self, message: &str) -> Result<Option<String>, VcsError> {
-        let out = Command::new("git")
+        self.commit_by(message, None)
+    }
+
+    /// [`Repo::commit`] with `author` as the commit's author. The committer
+    /// is this clone's identity either way; `None` is the author's too.
+    pub fn commit_by(
+        &self,
+        message: &str,
+        author: Option<&CommitAuthor>,
+    ) -> Result<Option<String>, VcsError> {
+        let mut command = Command::new("git");
+        if let Some(author) = author {
+            command
+                .env("GIT_AUTHOR_NAME", &author.name)
+                .env("GIT_AUTHOR_EMAIL", &author.email);
+        }
+        let out = command
             .args(["commit", "-m", message])
             .current_dir(&self.root)
             .output()
@@ -613,17 +676,20 @@ impl Repo {
     }
 
     /// Paths added between two commits with the author of the commit that
-    /// added each — arrival kinds that name people, not only files.
+    /// added each — arrival kinds that name people, not only files. A commit
+    /// made on somebody's behalf (its committer is not its author, as on a
+    /// team server) is by the alias in its `Dit-Author` trailer, the name
+    /// every other arrival uses; any other commit is by git's author.
     pub fn added_by_authors(
         &self,
         from: &str,
         to: &str,
     ) -> Result<Vec<(String, String)>, VcsError> {
-        // Each commit answers `\x01<author>`, then a newline before its
-        // first path; the mark tells an author from a path.
+        // Each commit answers `\x01` and who made it, then a newline before
+        // its first path; the mark tells people from a path.
         let fields = self.run_z(&[
             "log",
-            "--format=%x01%an",
+            "--format=%x01%an%x02%ae%x02%cn%x02%ce%x02%(trailers:key=Dit-Author,valueonly,separator=%x02)",
             "--name-only",
             "--diff-filter=A",
             "-z",
@@ -632,8 +698,17 @@ impl Repo {
         let mut out_pairs = Vec::new();
         let mut author = None;
         for field in fields {
-            if let Some(name) = field.strip_prefix('\u{1}') {
-                author = Some(name.to_owned());
+            if let Some(people) = field.strip_prefix('\u{1}') {
+                let mut people = people.split('\u{2}');
+                let mut next = || people.next().unwrap_or_default();
+                let (name, email, committer, committer_email, alias) =
+                    (next(), next(), next(), next(), next());
+                let on_behalf = (name, email) != (committer, committer_email);
+                author = Some(if on_behalf && !alias.is_empty() {
+                    alias.to_owned()
+                } else {
+                    name.to_owned()
+                });
                 continue;
             }
             let path = field.strip_prefix('\n').unwrap_or(&field);

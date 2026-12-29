@@ -271,3 +271,17 @@ To verify as each part lands, each with the command and its output:
   (`a_team_server_reads_no_checkout_its_workspace_links_to`,
   `a_confined_workspace_reads_no_spec_from_a_linked_checkout`).
 - A removed account's open session stops working on its next request.
+
+## Addendum, 2026-12-29: git's author is the person
+
+Found by running v0.20.2: §2 says an account's email is "the commit author's email", but commits left the server as
+`dit <dit@dit.local>` with the person only in the `Dit-Author` trailer. From now on:
+
+- On a team server git's **author** is the account's name and email, looked up when the commit is made. The
+  **committer** stays the server, and the `Dit-Author` trailer stays: DIT's own history still reads the alias from it,
+  so nothing already recorded changes meaning. A settings change now carries both too.
+- A name or email is free text. Control characters, `<` and `>` are removed before git sees them, because they could end
+  the author line and write another header. If nothing usable is left, the alias and `<alias>@dit.local` stand in.
+- Pages that arrive are attributed by alias when the committer is not the author, so a display name that equals
+  somebody else's alias cannot hide a page from them.
+- `dit ui`, `dit serve`'s own housekeeping commits and the CLI are unchanged: the clone's git identity is the author.

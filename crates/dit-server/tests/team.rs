@@ -1130,3 +1130,118 @@ async fn a_held_up_sync_is_on_the_workspace_list_for_an_admin_to_see() {
     assert_eq!(acme["sync"]["state"], "dirty tree", "{list}");
     assert_eq!(acme["sync"]["needs_attention"], true, "{list}");
 }
+
+// -- who git says made a change ----------------------------------------------------
+
+/// The newest commit of the `acme` workspace, in `format`.
+fn last_commit(f: &Fixture, format: &str) -> String {
+    let out = std::process::Command::new("git")
+        .args(["log", "-1", &format!("--format={format}")])
+        .current_dir(f._tmp.path().join("srv/acme"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn add_person(f: &Fixture, alias: &str, name: &str, email: &str, role: Role) {
+    Team::load(&f._tmp.path().join("config"))
+        .unwrap()
+        .add(
+            NewAccount {
+                alias: alias.into(),
+                name: name.into(),
+                email: email.into(),
+                role,
+            },
+            "a password for them",
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn git_names_the_signed_in_person_as_the_author_and_the_server_as_the_committer() {
+    let f = fixture();
+    let server = last_commit(&f, "%cn <%ce>");
+    add_person(&f, "putri", "Putri Ayu", "putri@example.com", Role::Admin);
+    let putri = sign_in(&f.app, "putri", "a password for them").await;
+
+    let (status, issue) = write(
+        &f.app,
+        "POST",
+        "/w/acme/api/issues",
+        &putri,
+        json!({ "title": "Login page", "type": "task" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{issue}");
+    assert_eq!(
+        last_commit(&f, "%an <%ae>"),
+        "Putri Ayu <putri@example.com>"
+    );
+    assert_eq!(last_commit(&f, "%cn <%ce>"), server);
+    assert!(last_commit(&f, "%B").contains("Dit-Author: putri"));
+
+    // A change of the workspace's settings is somebody's change too.
+    let (status, body) = write(
+        &f.app,
+        "PUT",
+        "/w/acme/api/settings",
+        &putri,
+        json!({ "numbering": "on-merge" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(last_commit(&f, "%s").contains("numbering"));
+    assert_eq!(
+        last_commit(&f, "%an <%ae>"),
+        "Putri Ayu <putri@example.com>"
+    );
+    let (status, body) = write(
+        &f.app,
+        "PUT",
+        "/w/acme/api/settings",
+        &putri,
+        json!({ "layout": "dotdir" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(last_commit(&f, "%s").contains("migrate layout"));
+    assert_eq!(
+        last_commit(&f, "%an <%ae>"),
+        "Putri Ayu <putri@example.com>"
+    );
+    assert!(last_commit(&f, "%B").contains("Dit-Author: putri"));
+}
+
+/// A name is free text a person typed. None of it may break the commit, or
+/// end the author line early and write a header of its own.
+#[tokio::test]
+async fn a_strange_name_or_no_email_still_makes_an_honest_commit() {
+    let f = fixture();
+    for (alias, name, email, want) in [
+        ("empty", "", "", "empty <empty@dit.local>"),
+        ("signs", "<>", "<>", "signs <signs@dit.local>"),
+        (
+            "lines",
+            "Eve\ncommitter Root <root@x> 0 +0000",
+            "eve@x.io>\nparent 123",
+            "Eve committer Root root@x 0 +0000 <eve@x.ioparent123>",
+        ),
+        ("nul", "Zed\0Null", "z\0@x.io", "Zed Null <z@x.io>"),
+    ] {
+        add_person(&f, alias, name, email, Role::Member);
+        let id = sign_in(&f.app, alias, "a password for them").await;
+        let (status, body) = write(
+            &f.app,
+            "POST",
+            "/w/acme/api/issues",
+            &id,
+            json!({ "title": "Still saved", "type": "task" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{alias}: {body}");
+        assert_eq!(last_commit(&f, "%an <%ae>"), want, "{alias}");
+        assert!(last_commit(&f, "%B").contains(&format!("Dit-Author: {alias}")));
+    }
+}

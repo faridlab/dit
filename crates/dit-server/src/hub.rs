@@ -136,6 +136,7 @@ impl Hub {
                 )));
             }
             dit.confine().map_err(HubError::Dit)?;
+            dit.commit_for_team(&self.options.config_dir);
         }
         let me = self
             .options

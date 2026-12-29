@@ -207,9 +207,12 @@ When the list still says **In sync** a minute later, remove the old key from the
 | `member` | Also write: issues, docs, comments, claims, the board. The page offers this role first, so change it for a viewer. |
 | `admin` | Also manage people, invites, workspaces and settings, and see the deploy key |
 
-- **Who made a change.** DIT shows the person. In git the commit's author is the server (`dit <dit@dit.local>`), and
-  the person is in the message, as `Dit-Author: <alias>`. To show another server name on the forge, set `user.name` and
-  `user.email` with `git config` in that clone.
+- **Who made a change.** DIT shows the person by alias. In git the commit's author is the person, with the name and email
+  of their account, and the committer is the server (`dit <dit@dit.local>`). The message ends with
+  `Dit-Author: <alias>`. An account without an email is recorded as `<alias>@dit.local`. To show another server name on
+  the forge, set `user.name` and `user.email` with `git config` in that clone.
+- **People type their own name and email**, and DIT does not check that the address is theirs. A forge shows a commit
+  under whichever of its accounts has that email, so look at the addresses in **Settings → People** after someone joins.
 - **Sessions** end when a person signs out, when an admin removes them, or after 30 days unused. A restart keeps them. A
   changed role applies at once.
 - **A forgotten password** cannot be reset. Remove the person and invite them again; with the same alias their work stays

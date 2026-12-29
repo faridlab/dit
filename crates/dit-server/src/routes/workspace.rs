@@ -129,6 +129,9 @@ async fn put_settings(
     }
     let announce_state = state.clone();
     let current_me = who.alias.clone();
+    // On this machine a settings commit is the machine's own, as from the
+    // CLI; on a team server it is the admin's who made it.
+    let credit = if who.team { who.alias } else { String::new() };
     let settings = write_dit(&state, move |dit| {
         let me = match me {
             Some(alias) => {
@@ -142,10 +145,10 @@ async fn put_settings(
             None => current_me,
         };
         if let Some(n) = numbering {
-            dit.set_numbering(n)?;
+            dit.set_numbering(n, &credit)?;
         }
         if let Some(l) = layout {
-            dit.migrate_layout(l)?;
+            dit.migrate_layout(l, &credit)?;
         }
         Ok(dto::settings_dto(dit, &me))
     })
