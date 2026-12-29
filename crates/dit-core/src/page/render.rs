@@ -1,0 +1,547 @@
+//! The two forms of a context page. The JSON keys are a contract with
+//! programs, listed in `docs/plans/structured-issue-context.md`; the text is
+//! for people and may change between releases.
+
+use dit_model::{BlockerState, Readiness};
+use serde_json::{json, Map, Value};
+
+use super::{
+    availability, clip, Availability, BlockerItem, ClaimState, ClaimView, CodeItem, DecisionItem,
+    Entry, IssueContext, Locator, Pointer, RelatedItem, Relation, Section, Unreachable,
+    DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MAX_NAMES, MIN_BUDGET, NAME_CHARS,
+};
+use crate::{DitError, FollowUp, IndexState};
+
+/// The name and version of the JSON form. A reader ignores keys it does not
+/// know; the version rises only when one is removed or changes meaning.
+pub const CONTEXT_SCHEMA: &str = "dit.issue-context";
+pub const CONTEXT_VERSION: u32 = 1;
+
+impl IssueContext {
+    /// The versioned form for programs. Every key is always present; one
+    /// with nothing to say is `null`.
+    pub fn to_json(&self) -> Result<Value, DitError> {
+        let issue = &self.issue;
+        let id = Locator::Issue { id: issue.id };
+        let mut body = section_json(
+            None,
+            Some(self.body.total),
+            self.body.shown,
+            (self.body.total - self.body.shown, 0),
+            &self.body.more,
+        );
+        body.insert("unit".into(), json!("lines"));
+        body.insert("text".into(), json!(self.body.text));
+        body.insert("source".into(), id.json());
+        let page = json!({
+            "schema": CONTEXT_SCHEMA,
+            "version": CONTEXT_VERSION,
+            "workspace": { "name": self.workspace },
+            "index": {
+                "state": self.index.state.as_str(),
+                "revision": self.index.revision,
+                "head": self.index.head,
+            },
+            "issue": {
+                "id": issue.id.as_str(),
+                "short_ref": issue.id.short_ref().as_str(),
+                "number": issue.number,
+                "title": issue.title,
+                "title_truncated": issue.title_truncated,
+                "kind": issue.kind.as_str(),
+                "status": issue.status,
+                "priority": issue.priority.map(|p| p.as_str()),
+                "lane": issue.lane,
+                "assignees": issue.assignees,
+                "assignees_omitted": issue.assignees_omitted,
+                "claim": issue.claim.as_ref().map(ClaimView::json),
+                "locator": id.json(),
+                "permalink": { "path": issue.permalink_path, "url": issue.permalink_url },
+            },
+            "readiness": self.readiness_json(),
+            "budget": {
+                "unit": "tokens",
+                "requested": self.budget.requested,
+                "used": self.budget.used,
+                "min": MIN_BUDGET,
+                "default": DEFAULT_BUDGET,
+                "max": MAX_BUDGET,
+                "max_bytes": MAX_CONTEXT_BYTES,
+                "next": self.budget.next,
+                "retry": self.budget.retry.as_ref().map(FollowUp::json),
+            },
+            "sections": {
+                "blockers": list_json(&self.blockers),
+                "decisions": list_json(&self.decisions),
+                "body": body,
+                "related": list_json(&self.related),
+                "code": list_json(&self.code),
+            },
+        });
+        within_cap(page.to_string().len())?;
+        Ok(page)
+    }
+
+    fn readiness_json(&self) -> Value {
+        let judged = &self.readiness;
+        let unproven = match &judged.state {
+            Readiness::Unproven { scenarios } => {
+                let mut names: Vec<String> =
+                    scenarios.iter().map(|s| clip(s, NAME_CHARS).0).collect();
+                names.sort();
+                names
+            }
+            _ => Vec::new(),
+        };
+        json!({
+            "state": readiness_word(&judged.state),
+            "gate": clip(judged.gate.as_str(), NAME_CHARS).0,
+            "pick_from": judged.pick_from.as_str(),
+            "proof": judged.proof.as_str(),
+            "unproven_scenarios": unproven.iter().take(MAX_NAMES).collect::<Vec<_>>(),
+            "unproven_omitted": unproven.len().saturating_sub(MAX_NAMES),
+            "env": judged.env,
+        })
+    }
+
+    /// The form for people: the same selection, one line per item.
+    pub fn to_text(&self) -> Result<String, DitError> {
+        let mut out = String::new();
+        self.header_text(&mut out);
+        list_text(&self.blockers, &mut out, "waits on");
+        list_text(&self.decisions, &mut out, "decisions that apply");
+        self.body_text(&mut out);
+        list_text(&self.related, &mut out, "digests");
+        list_text(&self.code, &mut out, "code to read");
+        if let Some(retry) = &self.budget.retry {
+            out.push_str(&format!(
+                "\nbudget {}/{} tokens — more: {}\n",
+                self.budget.used,
+                self.budget.requested,
+                retry.shell()
+            ));
+        }
+        within_cap(out.len())?;
+        Ok(out)
+    }
+
+    fn header_text(&self, out: &mut String) {
+        let issue = &self.issue;
+        let assignees = match issue.assignees.as_slice() {
+            [] => String::new(),
+            names => format!(", {}", names.join(", ")),
+        };
+        line(
+            out,
+            &format!(
+                "{} {} — {}{}{assignees}",
+                handle(issue.number, &issue.id),
+                issue.title,
+                issue.status,
+                lane_text(&issue.lane),
+            ),
+        );
+        line(
+            out,
+            &format!(
+                "id {} · {} · {}",
+                issue.id.as_str(),
+                issue.id.short_ref(),
+                issue
+                    .permalink_url
+                    .as_ref()
+                    .unwrap_or(&issue.permalink_path)
+            ),
+        );
+        if self.index.state != IndexState::Current {
+            line(
+                out,
+                &format!(
+                    "index: {} — indexed {}, HEAD {}",
+                    self.index.state.as_str(),
+                    short_commit(&self.index.revision),
+                    short_commit(&self.index.head)
+                ),
+            );
+        }
+        let claim = issue
+            .claim
+            .as_ref()
+            .map(|c| format!(" · {}", c.text()))
+            .unwrap_or_default();
+        let judged = &self.readiness;
+        if judged.state != Readiness::NotPickable || issue.claim.is_some() {
+            let needs = match &judged.state {
+                Readiness::Unproven { scenarios } => {
+                    let names: Vec<String> = scenarios
+                        .iter()
+                        .take(MAX_NAMES)
+                        .map(|s| clip(s, NAME_CHARS).0)
+                        .collect();
+                    format!(": {}", names.join(", "))
+                }
+                _ => String::new(),
+            };
+            line(
+                out,
+                &format!(
+                    "readiness: {} (gate {}){needs}{claim}",
+                    readiness_word(&judged.state),
+                    clip(judged.gate.as_str(), NAME_CHARS).0
+                ),
+            );
+        }
+    }
+
+    fn body_text(&self, out: &mut String) {
+        let body = &self.body;
+        if body.shown > 0 {
+            out.push_str(&format!("\n{}\n", body.text));
+        }
+        let cut = body.total - body.shown;
+        if cut > 0 {
+            if body.shown == 0 {
+                out.push('\n');
+            }
+            out.push_str(&format!(
+                "+{cut} body lines over budget{}\n",
+                first_command(&body.more)
+            ));
+        }
+    }
+}
+
+/// The published cap. The budget and the cuts keep every answer below it;
+/// this keeps the promise if a later field forgets to be cut.
+fn within_cap(len: usize) -> Result<(), DitError> {
+    if len > MAX_CONTEXT_BYTES {
+        return Err(DitError::Refuse(format!(
+            "the context is larger than {MAX_CONTEXT_BYTES} bytes — lower --budget"
+        )));
+    }
+    Ok(())
+}
+
+/// Add one line. Control characters become spaces: an authored line break
+/// must not be able to forge a line of the page.
+fn line(out: &mut String, text: &str) {
+    out.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c }));
+    out.push('\n');
+}
+
+/// `#12`, or the short ref of an issue that has no number yet.
+fn handle(number: Option<u32>, id: &dit_model::IssueId) -> String {
+    number.map_or_else(|| id.short_ref().to_string(), |n| format!("#{n}"))
+}
+
+fn lane_text(lane: &Option<String>) -> String {
+    lane.as_ref()
+        .map(|l| format!(", lane {l}"))
+        .unwrap_or_default()
+}
+
+fn short_commit(sha: &Option<String>) -> String {
+    sha.as_ref()
+        .map_or_else(|| "none".to_owned(), |sha| clip(sha, 12).0)
+}
+
+fn first_command(more: &[FollowUp]) -> String {
+    more.first()
+        .map(|f| format!(": {}", f.shell()))
+        .unwrap_or_default()
+}
+
+fn readiness_word(readiness: &Readiness) -> &'static str {
+    match readiness {
+        Readiness::Ready => "ready",
+        Readiness::NotPickable => "not_pickable",
+        Readiness::Blocked { .. } => "blocked",
+        Readiness::Unproven { .. } => "unproven",
+    }
+}
+
+fn blocker_word(state: BlockerState) -> &'static str {
+    match state {
+        BlockerState::Missing => "missing",
+        BlockerState::Cancelled => "cancelled",
+        BlockerState::Waiting => "waiting",
+        BlockerState::Satisfied => "satisfied",
+    }
+}
+
+fn section_json(
+    reason: Option<&str>,
+    total: Option<usize>,
+    shown: usize,
+    (over_budget, over_limit): (usize, usize),
+    more: &[FollowUp],
+) -> Map<String, Value> {
+    let availability = match availability(total, shown) {
+        Availability::Complete => "complete",
+        Availability::Partial => "partial",
+        Availability::Omitted => "omitted",
+        Availability::Unavailable => "unavailable",
+    };
+    Map::from_iter([
+        ("availability".to_owned(), json!(availability)),
+        ("reason".to_owned(), json!(reason)),
+        ("total".to_owned(), json!(total)),
+        ("shown".to_owned(), json!(shown)),
+        (
+            "omitted".to_owned(),
+            json!({ "budget": over_budget, "limit": over_limit }),
+        ),
+        ("more".to_owned(), more.iter().map(FollowUp::json).collect()),
+    ])
+}
+
+fn list_json<T: Entry>(list: &Section<T>) -> Map<String, Value> {
+    let mut out = section_json(
+        list.reason,
+        list.total,
+        list.items.len(),
+        (list.omitted_budget, list.omitted_limit),
+        &list.more,
+    );
+    out.insert(
+        "items".to_owned(),
+        list.items.iter().map(Entry::json).collect(),
+    );
+    out
+}
+
+fn list_text<T: Entry>(list: &Section<T>, out: &mut String, label: &str) {
+    let shown = list.items.len();
+    let left_out = format!(
+        "({} over budget, {} over the limit){}",
+        list.omitted_budget,
+        list.omitted_limit,
+        first_command(&list.more)
+    );
+    match (list.availability(), list.total) {
+        (Availability::Unavailable, _) | (_, None) => {
+            let reason = list.reason.unwrap_or("unknown");
+            out.push_str(&format!("\n{label}: unavailable ({reason})\n"));
+        }
+        (_, Some(0)) => {}
+        (Availability::Omitted, Some(total)) => {
+            out.push_str(&format!("\n{label}: {total} omitted {left_out}\n"));
+        }
+        (_, Some(total)) => {
+            let count = if shown == total {
+                total.to_string()
+            } else {
+                format!("{shown} of {total}")
+            };
+            out.push_str(&format!("\n{label} ({count}):\n"));
+            for item in &list.items {
+                line(out, &format!("  {}", item.text()));
+            }
+            if shown < total {
+                out.push_str(&format!("  +{} more {left_out}\n", total - shown));
+            }
+        }
+    }
+}
+
+impl FollowUp {
+    fn json(&self) -> Value {
+        json!({ "argv": self.argv, "shell": self.shell() })
+    }
+}
+
+impl ClaimView {
+    fn state_word(&self) -> &'static str {
+        match self.state {
+            ClaimState::Live => "live",
+            ClaimState::Stale => "stale",
+            ClaimState::Malformed => "malformed",
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "by": self.by,
+            "at": self.at,
+            "expires_at": self.expires_at,
+            "state": self.state_word(),
+        })
+    }
+
+    fn text(&self) -> String {
+        let until = match (&self.state, &self.expires_at) {
+            (ClaimState::Live, Some(at)) => format!(" until {at}"),
+            _ => String::new(),
+        };
+        format!("claimed by {}, {}{until}", self.by, self.state_word())
+    }
+}
+
+impl Locator {
+    fn json(&self) -> Value {
+        match self {
+            Locator::Issue { id } => json!({ "kind": "issue", "id": id.as_str() }),
+            Locator::Doc { path } => json!({ "kind": "doc", "path": path }),
+            Locator::Code {
+                root,
+                path,
+                symbol,
+                line,
+            } => json!({
+                "kind": "code",
+                "root": root,
+                "path": path,
+                "symbol": symbol,
+                "line": line,
+            }),
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Locator::Issue { id } => id.short_ref().to_string(),
+            Locator::Doc { path } => path.clone(),
+            Locator::Code { root, path, .. } => format!("{root}:{path}"),
+        }
+    }
+}
+
+impl Pointer {
+    /// The locator and its reachability, as every item that points somewhere
+    /// carries them.
+    fn json_with(&self, fields: Value) -> Value {
+        let mut out = json!({
+            "locator": self.locator.json(),
+            "reachable": self.unreachable.is_none(),
+            "unreachable_reason": self.unreachable.map(Unreachable::as_str),
+        });
+        if let (Value::Object(out), Value::Object(fields)) = (&mut out, fields) {
+            out.extend(fields);
+        }
+        out
+    }
+}
+
+impl Unreachable {
+    fn as_str(self) -> &'static str {
+        match self {
+            Unreachable::Missing => "missing",
+        }
+    }
+}
+
+impl Entry for BlockerItem {
+    fn json(&self) -> Value {
+        let found = self.found.as_ref();
+        let pointer = Pointer {
+            locator: Locator::Issue { id: self.id },
+            unreachable: found.is_none().then_some(Unreachable::Missing),
+        };
+        pointer.json_with(json!({
+            "short_ref": self.id.short_ref().as_str(),
+            "number": found.and_then(|b| b.number),
+            "title": found.map(|b| &b.title),
+            "status": found.map(|b| &b.status),
+            "lane": found.and_then(|b| b.lane.as_ref()),
+            "state": blocker_word(self.state),
+            "claim": found.and_then(|b| b.claim.as_ref()).map(ClaimView::json),
+        }))
+    }
+
+    fn text(&self) -> String {
+        let state = blocker_word(self.state);
+        let Some(b) = &self.found else {
+            return format!(
+                "{state:<9}  {} — not in the index ({})",
+                self.id.short_ref(),
+                self.id.as_str()
+            );
+        };
+        let claim = b
+            .claim
+            .as_ref()
+            .map(|c| format!(", {}", c.text()))
+            .unwrap_or_default();
+        format!(
+            "{state:<9}  {} {} — {}{}{claim}",
+            handle(b.number, &self.id),
+            b.title,
+            b.status,
+            lane_text(&b.lane)
+        )
+    }
+}
+
+impl Entry for DecisionItem {
+    fn json(&self) -> Value {
+        Pointer::to(Locator::Doc {
+            path: self.path.clone(),
+        })
+        .json_with(json!({ "title": self.title }))
+    }
+
+    fn text(&self) -> String {
+        format!("{} — {}", self.path, self.title)
+    }
+}
+
+impl Relation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Relation::LinksTo => "links_to",
+        }
+    }
+}
+
+impl Entry for RelatedItem {
+    fn json(&self) -> Value {
+        self.pointer.json_with(json!({
+            "relation": self.relation.as_str(),
+            "title": self.title,
+            "doc_kind": self.doc_kind,
+        }))
+    }
+
+    fn text(&self) -> String {
+        let title = self
+            .title
+            .as_ref()
+            .map(|t| format!(" — {t}"))
+            .unwrap_or_default();
+        format!("{}{title}", self.pointer.locator.text())
+    }
+}
+
+impl Entry for CodeItem {
+    fn json(&self) -> Value {
+        match self {
+            CodeItem::TitleMatch {
+                target,
+                terms,
+                users,
+                generated,
+            } => json!({
+                "basis": "title_match",
+                "locators": [target.json_with(json!({}))],
+                "terms": terms,
+                "users": users,
+                "generated": generated,
+            }),
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            CodeItem::TitleMatch { target, users, .. } => {
+                let defines = match &target.locator {
+                    Locator::Code {
+                        symbol: Some(symbol),
+                        ..
+                    } => format!("defines {symbol}; "),
+                    _ => String::new(),
+                };
+                format!("{} ({defines}{users} users)", target.locator.text())
+            }
+        }
+    }
+}

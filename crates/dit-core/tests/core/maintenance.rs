@@ -853,7 +853,7 @@ fn a_fresh_workspace_reads_current() {
 fn an_outside_commit_reads_behind_until_caught_up() {
     let tmp = tempfile::tempdir().unwrap();
     let mut dit = workspace(tmp.path());
-    commit_outside_dit(tmp.path(), "notes.txt", "someone else's work\n");
+    commit_outside_dit(tmp.path(), "notes.txt", Some("someone else's work\n"));
 
     let at = dit.index_snapshot().unwrap();
     assert_eq!(at.state, IndexState::Behind);

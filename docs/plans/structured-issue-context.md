@@ -164,7 +164,7 @@ until then; the change that adds `ready_list` extracts it.
 | `crates/dit-core/src/page/mod.rs` (was `page.rs`) | request, projection types, constants, `issue_context`, `issue_context_current`, `ai_page`, the budget spender |
 | `crates/dit-core/src/page/decisions.rs` (new) | reading pages at a revision, dedupe, supersession, conflicts |
 | `crates/dit-core/src/page/render.rs` (new) | `IssueContext::to_text`, `IssueContext::to_json` |
-| `crates/dit-core/src/coordination.rs` | `readiness_of`, `unanswered_threads` (extracted helpers) |
+| `crates/dit-core/src/coordination.rs` | `readiness_of`, `unanswered` (extracted helpers) |
 | `crates/dit-core/src/lib.rs` | `pub use` of the new public names |
 | `crates/dit-cli/src/cli.rs`, `commands/ai.rs`, `commands/mod.rs`, `main.rs` | the flag, the output, the workspace name, exit 3 |
 
@@ -243,10 +243,10 @@ impl IssueContext {
 }
 ```
 
-The item structs (`ContextIssue`, `ContextReadiness`, `ClaimView`, `BudgetReport`,
-`BlockerItem`, `DecisionItem`, `DecisionConflict`, `QuestionItem`, `CommentItem`,
-`BodySection`, `RelatedItem`, `CodeItem`, `CodeRootState`) carry exactly the fields of the JSON
-tables in section 5, with the same names. Each item type implements a private trait
+The item types carry what the JSON tables of section 5 need, typed rather than flattened: a
+blocker holds `found: Option<BlockerFacts>` (`None` when it is not in the index), a code hint is
+an enum with one variant per `basis`, and readiness holds `dit_model::Readiness`. The renderer
+fills the keys a variant does not have with `null`. Each item type implements a private trait
 
 ```rust
 trait Entry { fn json(&self) -> serde_json::Value; fn text(&self) -> String; }
@@ -374,7 +374,8 @@ Judged with the workspace's configured gate and proof mode. Derived; never store
 | `gate` | string | no | `terminal`, or a status id |
 | `pick_from` | enum | no | `todo`, `doing`, `done`: the status category an issue is picked from |
 | `proof` | enum | no | `off`, `required` |
-| `unproven_scenarios` | string[] | no | Sorted; empty unless `state` is `unproven` |
+| `unproven_scenarios` | string[] | no | Sorted, at most 16; empty unless `state` is `unproven` |
+| `unproven_omitted` | integer | no | How many more there are |
 | `env` | string | yes | |
 
 ### 5.4 `budget`
@@ -621,6 +622,7 @@ Pretty-printed here; the CLI prints it on one line.
     "pick_from": "todo",
     "proof": "off",
     "unproven_scenarios": [],
+    "unproven_omitted": 0,
     "env": null
   },
   "budget": {
@@ -880,11 +882,11 @@ same rule fixes the header.
 (`coordination.rs:319-383`) a helper
 
 ```rust
-pub(crate) fn readiness_of(&self, issue: &Issue, gate: Option<&Gate>) -> Result<Readiness, DitError>;
+pub(crate) fn readiness_of(&self, issue: &Issue) -> Result<Readiness, DitError>;
 ```
 
-that looks up the blockers' statuses with `get_issue` (as `claim` does, `:441-454`), calls
-`dit_model::readiness` and `apply_proof` with the proofs from `self.index.morse_proofs()`.
+that looks up the blockers' statuses with `get_issue`, calls `dit_model::readiness` with the
+configured gate, and applies proof. `claim` uses the same lookup.
 `judge_readiness` keeps its bulk path; both call the same model functions.
 
 ### 6.2 Decisions: dedupe, supersession, conflict
@@ -1052,17 +1054,18 @@ in the guide text of commit 8.
   `saturating_add`; the suggested budget uses `saturating_mul`. No `Vec::with_capacity`,
   `String::with_capacity` or loop bound takes the requested number.
 - **Byte cap.** No rendered answer is longer than 262144 bytes. The bound: charged content is
-  at most `4 × 20000 = 80000` bytes plus one separator per item; the envelope is bounded
-  because every authored string in it is cut (title 240 characters, lane and aliases come from
-  short frontmatter values but are cut at 240 too), every list in it has a limit (16
-  assignees, 16 roots, 8 conflicts of at most 32 paths, 3 follow-ups per section), and each
-  follow-up is built from bounded parts. That is under 40000 bytes. The text form prints the
-  same fields with shorter labels. Both renderers still check the final length and return
-  `DitError::Refuse` above the cap.
+  at most `4 × 20000 = 80000` bytes plus one separator per item. The envelope is bounded because
+  every authored string in it is cut (a title at 240 characters; a status, lane, alias, scenario
+  or root name at 80), every list in it has a limit (16 assignees, 16 scenarios, 16 roots, 8
+  conflicts of at most 32 paths of 200 bytes, 3 follow-ups per section), and each follow-up is
+  built from bounded parts. At six JSON bytes a character, the worst case, that is under 110000
+  bytes. The text form prints the same fields with shorter labels. Both renderers still check
+  the final length and return `DitError::Refuse` above the cap.
 - **Reading what was cut.** Every section with anything omitted lists `more`. `budget.retry`
   asks for the same page with `budget.next`.
 
-All cutting is done with `chars()`, never byte slicing.
+All cutting is done with `chars()`, never byte slicing. In the text form, control characters in
+an item become spaces, so an authored line break cannot forge a line of the page.
 
 ## 8. The text form
 
@@ -1314,13 +1317,14 @@ Tests in the new `crates/dit-core/tests/core/page.rs`:
   `blockers.availability == "complete"`, `total == 0`.
 - `a_unicode_body_is_cut_on_a_line`: body of 400 lines mixing Indonesian text, `下書きを復元`,
   emoji and `"quotes"`; budget 200 → `body.text` is a prefix of the body ending at a line end;
-  `serde_json::from_str(&to_string(json))` round-trips; `used <= 200`; every shown line's cost
-  was charged (a body of 300 one-character lines at budget 100 shows exactly 100 lines).
+  `serde_json::from_str(&to_string(json))` round-trips; `used <= 200`.
+- `every_body_line_costs_at_least_one_token`: a body of 300 one-character lines at budget 100
+  shows exactly 100 lines.
 - `the_budget_has_a_range`: `issue_context` with budget 20001 is `Err(Refuse)`;
   `ai_page(ref, usize::MAX)` is `Ok`.
-- `no_answer_exceeds_the_byte_cap`: body of 300000 bytes made of `"` and `\u{1}`, 60 blockers,
-  budget 20000 → both `to_text()?.len()` and `to_string(to_json()?).len()` are
-  `<= MAX_CONTEXT_BYTES`.
+- `no_answer_exceeds_the_byte_cap`: a title of 5000 `"`, 200 long assignees, a body of 300000
+  bytes made of `"` and `\u{1}`, 60 blockers with long titles, budget 20000 → both forms are at
+  most `MAX_CONTEXT_BYTES`.
 - `the_same_revision_renders_the_same_bytes`: build the JSON twice from one `Dit`, and once
   from a second `Dit::open` on the same path, with the same request (`now` fixed) → three
   equal strings.
@@ -1335,8 +1339,9 @@ Tests in the new `crates/dit-core/tests/core/page.rs`:
 - `a_permalink_survives_a_renumber`: two issues share a number; record
   `issue.permalink.path` of the younger by full id; `renumber_duplicates()`; the same request
   by full id returns the same `issue.id` and `permalink.path`, and a different `number`.
-- `an_issue_past_five_hundred_is_reachable`: create 501 issues in one transaction (one
-  commit); the last is `#501`. `dit.query("number = 501", None)` returns it;
+- `an_issue_past_five_hundred_is_reachable`: write 501 issue files and
+  commit them once with git, as a pull brings them, then open the workspace (a transaction of
+  501 issues runs a few git processes per file and takes ten seconds). The last is `#501`. `dit.query("number = 501", None)` returns it;
   `issue_context(<its full id>)` is `Ok`; an issue blocked by it lists it in `blockers` with
   `number == 501`.
 
