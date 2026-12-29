@@ -472,7 +472,7 @@ impl Dit {
             }
             // A waiter never asks for a hold, so `Held` cannot come here; it
             // would mean the same: a person is needed.
-            SyncState::NeedsHuman(paths) | SyncState::Held(HeldCommits { paths, .. }) => {
+            SyncState::NeedsHuman(paths) | SyncState::Held(HeldCommits { paths, .. }, _) => {
                 return Ok(Some(SyncReport {
                     needs_human: paths
                         .into_iter()

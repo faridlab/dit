@@ -1323,6 +1323,77 @@ fn serve_prints_why_a_workspace_does_not_sync() {
     );
 }
 
+/// Held changes and changes set aside earlier can last for days. The journal
+/// has both once, not at every sync.
+#[test]
+fn serve_prints_what_waits_for_a_person_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (forge, dev) = (tmp.path().join("forge.git"), tmp.path().join("dev"));
+    let plan = tmp.path().join("srv/plan");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git").current_dir(dir).args(args).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let here = |dir: &Path, args: &[&str]| {
+        let out = command(tmp.path()).current_dir(dir).args(args).output();
+        assert!(out.as_ref().unwrap().status.success(), "{args:?}: {out:?}");
+    };
+    let write = |dir: &Path, text: &str| {
+        std::fs::write(dir.join("plan.txt"), text).unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", text]);
+    };
+    let me = |dir: &Path| {
+        git(dir, &["config", "user.name", "test"]);
+        git(dir, &["config", "user.email", "test@test.local"]);
+    };
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::create_dir_all(tmp.path().join("srv")).unwrap();
+    let forge = forge.to_str().unwrap();
+    git(&dev, &["init", "-q", "--bare", "-b", "main", forge]);
+    git(&dev, &["init", "-q", "-b", "main"]);
+    me(&dev);
+    here(&dev, &["init"]);
+    write(&dev, "base");
+    git(&dev, &["remote", "add", "origin", forge]);
+    git(&dev, &["push", "-q", "origin", "main"]);
+    git(tmp.path(), &["clone", "-q", forge, plan.to_str().unwrap()]);
+    me(&plan);
+    here(&plan, &["install-driver"]);
+    // Something an earlier sync set aside, and a collision.
+    write(&plan, "set aside");
+    let aside = git(&plan, &["rev-parse", "HEAD"]);
+    git(&plan, &["update-ref", "refs/dit/undone/earlier", &aside]);
+    git(&plan, &["reset", "-q", "--hard", "HEAD~1"]);
+    write(&plan, "on the server");
+    write(&dev, "on the forge");
+    git(&dev, &["push", "-q", "origin", "main"]);
+    here(&plan, &["workspace", "add", ".", "--name", "plan"]);
+    here(&plan, &["workspace", "sync", "plan", "on", "--every", "1"]);
+
+    let port = free_port();
+    let mut server = command(tmp.path())
+        .args(["serve", "--public-url"])
+        .arg(format!("http://localhost:{port}"))
+        .arg("--root")
+        .arg(tmp.path().join("srv"))
+        .args(["--port", &port.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Several syncs, a second apart.
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    server.kill().unwrap();
+    let out = server.wait_with_output().unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    for what in ["as branch dit-held/", "refs/dit/undone/earlier"] {
+        assert_eq!(log.matches(what).count(), 1, "{what} in: {log}");
+    }
+}
+
 /// Somebody guessing passwords shows in the journal. What was typed as the
 /// alias is named only when a person has it: people type passwords there.
 #[test]

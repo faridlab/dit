@@ -198,10 +198,10 @@ fn a_loop_leaves_a_conflict_alone() {
 #[cfg(unix)]
 fn poll_until_held(sync: &mut SyncLoop) -> dit_core::HeldCommits {
     let seen = poll_until(sync, Duration::from_secs(10), |s| {
-        matches!(s, SyncState::Held(_))
+        matches!(s, SyncState::Held(..))
     });
     match seen.last() {
-        Some(SyncState::Held(held)) => held.clone(),
+        Some(SyncState::Held(held, _)) => held.clone(),
         other => panic!("not held: {other:?}"),
     }
 }
@@ -226,7 +226,7 @@ fn a_holding_loop_keeps_the_workspace_writable_after_a_conflict() {
     poll_until(
         &mut sync,
         Duration::from_secs(10),
-        |s| matches!(s, SyncState::Held(h) if h.commits == 2 && h.push_error.is_none()),
+        |s| matches!(s, SyncState::Held(h, _) if h.commits == 2 && h.push_error.is_none()),
     );
     let repo = Repo::open(&pc_dir).unwrap();
     assert_eq!(
@@ -292,20 +292,21 @@ fn what_a_held_sync_says_is_for_an_admin() {
         against: "e3b0c44298fc".into(),
         push_error: None,
     };
-    let sent = SyncState::Held(held.clone()).detail();
+    let sent = SyncState::Held(held.clone(), vec![]).detail();
     assert!(
         sent.starts_with("3 changes made on this server wait"),
         "{sent}"
     );
     held.commits = 1;
     held.push_error = Some("the forge refused\n`git push` failed:\n[remote rejected]".into());
-    let stuck = SyncState::Held(held).detail();
+    let stuck = SyncState::Held(held, vec!["Also this.".into()]).detail();
     let (plain, git) = stuck.split_once('\n').unwrap();
     assert!(
         plain.starts_with("1 change made on this server could not"),
         "{plain}"
     );
     assert!(plain.contains("the forge refused"), "{plain}");
+    assert!(plain.ends_with(" Also this."), "{plain}");
     assert!(git.contains("[remote rejected]"), "{git}");
     for text in [sent.as_str(), plain] {
         assert!(text.contains("dit-held/abf65a564742") && text.contains("docs/plan.md"));
@@ -554,7 +555,7 @@ fn a_holding_loop_undoes_a_stopped_rebase_even_when_another_process_syncs() {
 
     let mut sync = SyncLoop::new(&pc_dir, Duration::from_secs(600)).holding();
     let state = sync.poll().unwrap();
-    assert!(matches!(state, SyncState::Held(_)), "{state:?}");
+    assert!(matches!(state, SyncState::Held(..)), "{state:?}");
 }
 
 /// What a sync set aside waits for a person, so it is shown to an admin at

@@ -56,7 +56,8 @@ pub enum SyncState {
     /// This clone and the remote changed the same lines, and nobody sits at
     /// this clone: it keeps its own commits and put them on a branch of the
     /// remote for a developer to merge (ADR 0040).
-    Held(HeldCommits),
+    /// With what else earlier syncs left for a person, as in `SetAside`.
+    Held(HeldCommits, Vec<String>),
     /// Synced, but earlier syncs left something for a person to look at: one
     /// sentence each. Repeated until it is dealt with (ADR 0040).
     SetAside(Vec<String>),
@@ -76,7 +77,7 @@ impl SyncState {
             SyncState::Blocked(_) => "cannot sync",
             SyncState::Dirty(_) => "dirty tree",
             SyncState::NeedsHuman(_) => "needs a human",
-            SyncState::Held(_) => "held",
+            SyncState::Held(..) => "held",
             SyncState::SetAside(_) => "set aside",
             SyncState::Deferred(_) => "deferred",
             SyncState::Failed(_) => "failed",
@@ -96,7 +97,13 @@ impl SyncState {
                 "uncommitted changes ({files}) — commit or remove them so this machine can sync"
             ),
             SyncState::NeedsHuman(paths) => listed(paths),
-            SyncState::Held(held) => held_detail(held),
+            SyncState::Held(held, notices) => {
+                // One line for an admin; git's own words, if any, after it.
+                let held = held_detail(held);
+                let (plain, git) = held.split_once('\n').unwrap_or((&held, ""));
+                let plain = [&[plain.to_owned()], notices.as_slice()].concat().join(" ");
+                format!("{plain}\n{git}").trim_end().to_owned()
+            }
             SyncState::SetAside(notices) => notices.join(" "),
         }
     }
@@ -266,7 +273,7 @@ impl SyncLoop {
         )
         .unwrap_or_else(|e| SyncState::Failed(e.to_string()));
         match &state {
-            SyncState::Held(held) => self.held = Some(held.clone()),
+            SyncState::Held(held, _) => self.held = Some(held.clone()),
             SyncState::Synced { .. } | SyncState::SetAside(_) => self.held = None,
             // Offline, busy, …: nothing was learned about what is held.
             _ => {}
@@ -314,13 +321,7 @@ pub(crate) fn sync_once(
             held: Some(held),
             notices,
             ..
-        }) => {
-            // The held changes come first for an admin; the log has it all.
-            for notice in notices {
-                warn!("sync {}: {notice}", dit.repo.root().display());
-            }
-            SyncState::Held(held)
-        }
+        }) => SyncState::Held(held, notices),
         Ok(report) if !report.needs_human.is_empty() => {
             SyncState::NeedsHuman(report.needs_human.into_iter().map(|c| c.path).collect())
         }
