@@ -148,6 +148,15 @@ impl IssueContext {
         }
         list_text(&self.questions, &mut out, "open questions");
         list_text(&self.comments, &mut out, "comments, newest first");
+        let cut = |c: &&CommentItem| c.excerpt_truncated && c.text.is_none();
+        let cut = self.comments.items.iter().filter(cut).count();
+        if cut > 0 {
+            out.push_str(&format!(
+                "  {} cut short{}\n",
+                plural(cut, "comment"),
+                first_command(&self.comments.more)
+            ));
+        }
         if self.comments_unreadable > 0 {
             let files = plural(self.comments_unreadable, "comment file");
             let name_them = self.comments.more.last();
@@ -633,6 +642,11 @@ fn list_text<T: Entry>(list: &Section<T>, out: &mut String, label: &str) {
             out.push_str(&format!("\n{label} ({count}):\n"));
             for item in &list.items {
                 line(out, &format!("  {}", item.text()));
+                // The bar tells authored lines from the page's own, as in the
+                // body.
+                for text in item.whole().into_iter().flat_map(|t| t.split('\n')) {
+                    line(out, &format!("  | {text}"));
+                }
             }
             if shown < total {
                 out.push_str(&format!("  +{} more {left_out}\n", total - shown));
@@ -942,6 +956,7 @@ impl Entry for CommentItem {
             "reply_to": self.reply_to.as_ref().map(|id| id.as_str()),
             "excerpt": self.excerpt,
             "excerpt_truncated": self.excerpt_truncated,
+            "text": self.text,
         }))
     }
 
@@ -955,16 +970,23 @@ impl Entry for CommentItem {
 
     fn text(&self) -> String {
         let excerpt = match &self.excerpt {
+            Some(_) if self.text.is_some() => ":".to_owned(),
             Some(text) if self.excerpt_truncated => format!(": {text}…"),
             Some(text) => format!(": {text}"),
             None => " (text over budget)".to_owned(),
         };
+        let parent = self.reply_to.as_ref().map(comment_handle);
+        let parent = parent.map(|p| format!(" -> {p}")).unwrap_or_default();
         format!(
-            "{} {} {}{excerpt}",
+            "{} {} {}{parent}{excerpt}",
             self.at,
             self.author,
             comment_handle(&self.id)
         )
+    }
+
+    fn whole(&self) -> Option<&str> {
+        self.text.as_deref()
     }
 }
 

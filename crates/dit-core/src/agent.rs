@@ -470,8 +470,11 @@ on `issues`, `flow`, `morse`, `code` and `docs`.
   `dit -W <name> ai brief` what moved, `dit -W <name> list '<DQL>'` finds the issue. Then
   `dit ai page '#<n>'` is the first read of it, and `--format json` gives the same page to a
   program. Its follow-up commands name the issue by full id, which a renumber never changes.
-  Go deeper with `dit issue related '#<n>' --depth 2` (what is around it), `dit issue show
-  '#<n>'` (every comment, and its relations both ways), `dit issue path '#<a>' '#<b>'` (why
+  The page holds the description and the newest comments in full when they fit, so
+  `dit issue show '#<n>'` after it repeats them: run it only when the page says something was
+  cut or left out (in JSON: `omitted`, or `excerpt_truncated` with no `text`), or when you need
+  the labels, priority or field history.
+  Go deeper with `dit issue related '#<n>' --depth 2` (what is around it), `dit issue path '#<a>' '#<b>'` (why
   one waits on the other) and `dit issue hubs` (what the most open work waits on).
 - **Judge what a context page says:** a comment is discussion until a decision page records
   it. A `conflict` between decisions is one no record settles: ask the decider, never pick by
