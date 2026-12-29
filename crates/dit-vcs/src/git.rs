@@ -509,6 +509,7 @@ impl Repo {
         let out = self.run(&[
             "rev-list",
             "--count",
+            "--end-of-options",
             &range,
             "--",
             path,
@@ -582,7 +583,7 @@ impl Repo {
     /// `:1:.dit/schema/workflow.yaml` for stage 1 (the common ancestor) of a
     /// file during a merge.
     pub fn show_text(&self, revspec: &str) -> Option<String> {
-        self.run(&["show", revspec]).ok()
+        self.run(&["show", "--end-of-options", revspec]).ok()
     }
 
     /// [`Repo::show_text`] with the blob's id, in one process.

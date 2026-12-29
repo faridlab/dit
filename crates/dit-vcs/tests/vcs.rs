@@ -1555,3 +1555,31 @@ fn a_version_from_before_a_merge_is_old() {
     assert!(!old("side\n"), "what HEAD has");
     assert!(!old("an edit\n"));
 }
+
+/// A revision can come from a file in the repository: the commit a code map
+/// was checked against, or the `rev:` of a code root. `--output=` makes git
+/// empty the file it names.
+#[test]
+fn a_revision_from_a_file_is_never_an_option() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = hermetic_repo(&tmp.path().join("r"));
+    write(&repo.root().join("a.md"), "one\n");
+    repo.add(".").unwrap();
+    repo.commit("seed").unwrap().unwrap();
+    let hostile = format!("--output={}/victim", tmp.path().display());
+    let victims = ["victim..HEAD", "victim:a.md", "victim"].map(|name| tmp.path().join(name));
+    for victim in &victims {
+        write(victim, "precious\n");
+    }
+    let _ = repo.commits_touching_since(&hostile, "a.md");
+    let _ = repo.show_text(&format!("{hostile}:a.md"));
+    let _ = repo.ls_tree_at(&hostile, ".");
+    let _ = dit_vcs::walk_field_events(&repo, Some(&hostile), dit_model::DataLayout::Root);
+    let _ = repo.commit_paths(Some(&hostile), &["a.md".to_owned()], "x", None);
+    for victim in &victims {
+        let text = fs::read_to_string(victim).unwrap();
+        assert_eq!(text, "precious\n", "{}", victim.display());
+    }
+    assert_eq!(repo.commits_touching_since("HEAD", "a.md").unwrap(), 0);
+    assert_eq!(repo.show_text("HEAD:a.md").unwrap(), "one");
+}
