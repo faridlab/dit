@@ -598,3 +598,316 @@ fn an_unanswered_thread_is_an_open_question() {
     let page = json(&dit, &id, 3000);
     assert_eq!(page["sections"]["questions"]["total"], 0);
 }
+
+/// A decision page: `kind: adr`, a title, and the body given.
+fn write_adr(dit: &mut Dit, name: &str, body: &str) {
+    write_doc(
+        dit,
+        &format!("docs/decisions/{name}.md"),
+        &format!("---\nkind: adr\ntitle: The {name}\n---\n\n{body}\n"),
+    );
+}
+
+fn applies_to(id: &IssueId) -> String {
+    format!("## Applies to\n\n[[{}]]", id.short_ref())
+}
+
+fn decisions(dit: &Dit, id: &IssueId) -> Value {
+    json(dit, id, 3000)["sections"]["decisions"].clone()
+}
+
+/// `(page name, state)` of every decision, in order.
+fn verdicts(decisions: &Value) -> Vec<(String, String)> {
+    decisions["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            let path = d["locator"]["path"].as_str().unwrap();
+            let name = path
+                .trim_start_matches("docs/decisions/")
+                .trim_end_matches(".md");
+            (name.to_owned(), d["state"].as_str().unwrap().to_owned())
+        })
+        .collect()
+}
+
+fn verdict(name: &str, state: &str) -> (String, String) {
+    (name.to_owned(), state.to_owned())
+}
+
+#[test]
+fn a_decision_linked_both_ways_is_listed_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Per [[docs/decisions/gate]].");
+    write_adr(&mut dit, "gate", &applies_to(&id));
+
+    let decisions = decisions(&dit, &id);
+    assert_eq!(decisions["total"], 1);
+    let gate = &decisions["items"][0];
+    assert_eq!(gate["locator"]["path"], "docs/decisions/gate.md");
+    assert_eq!(
+        gate["linked"],
+        serde_json::json!(["from_issue", "from_page"])
+    );
+    assert_eq!(gate["applies_to"], true);
+    assert_eq!(gate["state"], "active");
+    assert_eq!(json(&dit, &id, 3000)["sections"]["related"]["total"], 0);
+}
+
+#[test]
+fn a_page_named_without_its_extension_is_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    write_adr(&mut dit, "gate", "One gate.");
+    let id = create(&mut dit, "Ship it", "Per [[docs/decisions/gate]].");
+    let decisions = decisions(&dit, &id);
+    assert_eq!(decisions["total"], 1);
+    assert_eq!(decisions["items"][0]["applies_to"], false);
+}
+
+#[test]
+fn a_superseded_decision_is_marked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Per [[docs/decisions/gate]].");
+    write_adr(&mut dit, "gate", &applies_to(&id));
+    write_adr(
+        &mut dit,
+        "gate-v2",
+        "## Supersedes\n\n[[docs/decisions/gate]]",
+    );
+
+    let decisions = decisions(&dit, &id);
+    assert_eq!(
+        verdicts(&decisions),
+        [verdict("gate-v2", "active"), verdict("gate", "superseded")]
+    );
+    let [v2, gate] = [0, 1].map(|n| &decisions["items"][n]);
+    assert_eq!(v2["linked"], serde_json::json!(["successor"]));
+    assert_eq!(
+        v2["supersedes"],
+        serde_json::json!(["docs/decisions/gate.md"])
+    );
+    assert_eq!(
+        gate["superseded_by"],
+        serde_json::json!(["docs/decisions/gate-v2.md"])
+    );
+}
+
+#[test]
+fn two_successors_are_a_conflict_with_no_winner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Body.");
+    write_adr(&mut dit, "gate", &applies_to(&id));
+    write_adr(
+        &mut dit,
+        "gate-v2",
+        "## Supersedes\n\n[[docs/decisions/gate]]",
+    );
+    write_adr(
+        &mut dit,
+        "gate-alt",
+        "## Supersedes\n\n[[docs/decisions/gate.md]]",
+    );
+
+    let split = decisions(&dit, &id);
+    assert_eq!(
+        verdicts(&split),
+        [
+            verdict("gate-alt", "conflict"),
+            verdict("gate-v2", "conflict"),
+            verdict("gate", "superseded")
+        ]
+    );
+    assert_eq!(
+        split["conflicts"],
+        serde_json::json!([{
+            "kind": "competing_successors",
+            "paths": ["docs/decisions/gate-alt.md", "docs/decisions/gate-v2.md"],
+            "over": "docs/decisions/gate.md",
+        }])
+    );
+    assert!(text(&dit, &id, 0).contains("ask the decider"));
+
+    write_adr(
+        &mut dit,
+        "gate-v3",
+        "## Supersedes\n\n[[docs/decisions/gate-v2]] and [[docs/decisions/gate-alt]]",
+    );
+    let settled = decisions(&dit, &id);
+    assert_eq!(
+        verdicts(&settled),
+        [
+            verdict("gate-v3", "active"),
+            verdict("gate-alt", "superseded"),
+            verdict("gate-v2", "superseded"),
+            verdict("gate", "superseded")
+        ]
+    );
+    assert_eq!(settled["conflicts"], serde_json::json!([]));
+}
+
+#[test]
+fn a_supersession_cycle_is_a_conflict() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Per [[docs/decisions/a]].");
+    write_adr(&mut dit, "a", "## Supersedes\n\n[[docs/decisions/b]]");
+    write_adr(&mut dit, "b", "## Supersedes\n\n[[docs/decisions/a]]");
+
+    let decisions = decisions(&dit, &id);
+    assert_eq!(
+        verdicts(&decisions),
+        [verdict("a", "conflict"), verdict("b", "conflict")]
+    );
+    assert_eq!(
+        decisions["conflicts"],
+        serde_json::json!([{
+            "kind": "cycle",
+            "paths": ["docs/decisions/a.md", "docs/decisions/b.md"],
+            "over": null,
+        }])
+    );
+}
+
+#[test]
+fn a_link_outside_the_supersedes_section_supersedes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Body.");
+    write_adr(&mut dit, "gate", &applies_to(&id));
+    write_adr(
+        &mut dit,
+        "gate-v2",
+        "## Context\n\nBuilds on [[docs/decisions/gate]].",
+    );
+    assert_eq!(verdicts(&decisions(&dit, &id)), [verdict("gate", "active")]);
+}
+
+#[test]
+fn decisions_are_read_at_the_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Body.");
+    write_adr(&mut dit, "gate", &applies_to(&id));
+    std::fs::write(
+        tmp.path().join("docs/decisions/gate.md"),
+        "---\nkind: note\ntitle: Not committed\n---\n",
+    )
+    .unwrap();
+
+    let decisions = decisions(&dit, &id);
+    assert_eq!(decisions["total"], 1);
+    assert_eq!(decisions["items"][0]["title"], "The gate");
+}
+
+#[test]
+fn a_dotdir_workspace_finds_its_decisions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = Dit::init_with_layout(
+        tmp.path(),
+        &std::env::current_exe().unwrap(),
+        dit_core::DataLayout::DotDir,
+    )
+    .unwrap();
+    let id = create(&mut dit, "Ship it", "Per [[docs/decisions/gate]].");
+    write_adr(&mut dit, "gate", &applies_to(&id));
+
+    let decisions = decisions(&dit, &id);
+    assert_eq!(decisions["total"], 1);
+    let gate = &decisions["items"][0];
+    assert_eq!(gate["locator"]["path"], "docs/decisions/gate.md");
+    assert_eq!(
+        gate["linked"],
+        serde_json::json!(["from_issue", "from_page"])
+    );
+}
+
+/// Reading a page costs a git process, so the reads are capped. What was not
+/// read is said: a page of unknown kind is never guessed to be no decision.
+#[test]
+fn pages_past_the_read_limit_are_counted_not_guessed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(&mut dit, "Ship it", "Body.");
+    let mut tx = dit.transaction("farid").unwrap();
+    for n in 0..34 {
+        let page = format!("---\nkind: note\n---\n\n[[{}]]\n", id.short_ref());
+        tx.write_doc(&format!("notes/n{n:02}.md"), &page).unwrap();
+    }
+    tx.commit("notes").unwrap();
+
+    let page = json(&dit, &id, 20_000);
+    assert_eq!(page["sections"]["decisions"]["pages_not_read"], 2);
+    let related = &page["sections"]["related"];
+    assert_eq!(related["total"], 34);
+    assert_eq!(related["items"][0]["doc_kind"], "note");
+}
+
+#[test]
+fn a_missing_page_is_unreachable_not_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let id = create(
+        &mut dit,
+        "Ship it",
+        "See [[docs/decisions/nope.md]], [[docs/decisions/nope]] and [[nope]].",
+    );
+    let page = json(&dit, &id, 3000);
+    let related = &page["sections"]["related"];
+    assert_eq!(related["total"], 1, "{related}");
+    let nope = &related["items"][0];
+    assert_eq!(nope["locator"]["path"], "docs/decisions/nope.md");
+    assert_eq!(nope["reachable"], false);
+    assert_eq!(nope["unreachable_reason"], "missing");
+    assert_eq!(related["unresolved_links"], 1);
+}
+
+#[test]
+fn related_pointers_are_typed_and_ordered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut dit = workspace(tmp.path());
+    let epic = create(&mut dit, "The epic", "Body.");
+    write_doc(
+        &mut dit,
+        "docs/digests/design.md",
+        "---\nkind: digest\ntitle: The design\n---\n\nText.\n",
+    );
+    let blocker = create(&mut dit, "First this", "Body.");
+    let body = format!(
+        "See [[docs/digests/design]] and [[{}]].",
+        blocker.short_ref()
+    );
+    let id = create(&mut dit, "Ship it", &body);
+    let patch = |epic: Option<IssueId>, blocked_by: Option<Vec<IssueId>>| FieldPatch {
+        epic,
+        blocked_by,
+        ..FieldPatch::default()
+    };
+    let mut tx = dit.transaction("farid").unwrap();
+    tx.set_fields(&id, patch(Some(epic), Some(vec![blocker])))
+        .unwrap();
+    tx.commit("relate").unwrap();
+    issue_with(&mut dit, "A child", patch(Some(id), None));
+    issue_with(&mut dit, "Waits on it", patch(None, Some(vec![id])));
+    let other = create(&mut dit, "Elsewhere", "Body.");
+    let mention = format!("Compare [[{}]].", id.short_ref());
+    comment(&mut dit, &other, "pm-1", None, &mention);
+
+    let page = json(&dit, &id, 3000);
+    let related = &page["sections"]["related"];
+    // The blocker it links to is listed once, as a blocker.
+    assert_eq!(
+        column(related, "relation"),
+        ["epic", "child", "blocks", "links_to", "linked_from"]
+    );
+    assert_eq!(related["items"][0]["title"], "The epic");
+    assert_eq!(related["items"][3]["doc_kind"], "digest");
+    let mention = &related["items"][4]["locator"];
+    assert_eq!(mention["kind"], "comment");
+    assert_eq!(mention["issue"], other.as_str());
+    assert!(text(&dit, &id, 3000).contains("The design (digest)"));
+}

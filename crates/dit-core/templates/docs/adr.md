@@ -31,8 +31,9 @@ folder: docs/adr
 
 ## Supersedes
 
-*The records this one replaces, as links. The newest decision wins: an older
-ADR, note or issue it names is history now, not guidance.*
+*The records this one replaces, as `[[docs/adr/<name>]]` links — a wiki link
+is the only kind DIT reads, so nothing else marks the old record superseded.
+What is named here is history now, not guidance.*
 
 ## Applies to
 

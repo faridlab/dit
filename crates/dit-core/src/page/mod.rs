@@ -8,19 +8,22 @@
 //! commit it describes. A budgeted answer that drops something silently looks
 //! complete, and a reader then acts on what it did not see.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use dit_model::{
     claim_liveness, format_rfc3339, parse_rfc3339, BlockerState, ClaimLiveness, Comment, Gate,
-    Issue, IssueId, IssueKind, LinkSource, Priority, ProofMode, Readiness, StatusCategory,
+    Issue, IssueId, IssueKind, Priority, ProofMode, Readiness, StatusCategory,
 };
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use crate::{Dit, DitError, FollowUp, IndexSnapshot, IndexState};
+use crate::{Dit, DitError, FollowUp, IndexSnapshot, IndexState, IssueBrief, IssueRelations};
 
+mod decisions;
 mod render;
 
+use decisions::{PageRead, Pages};
 pub use render::{CONTEXT_SCHEMA, CONTEXT_VERSION};
 
 /// The budgets an answer accepts, in tokens (see [`token_cost`]).
@@ -103,6 +106,8 @@ pub enum Locator {
 pub enum Unreachable {
     /// Nothing is there: deleted, or never existed.
     Missing,
+    /// It is there, and cannot be parsed.
+    Unreadable,
 }
 
 /// A locator and whether following it works.
@@ -149,6 +154,18 @@ pub struct Section<T> {
 }
 
 impl<T> Section<T> {
+    /// A section nothing can be said about, which is not an empty one.
+    fn unavailable(reason: &'static str, more: Vec<FollowUp>) -> Section<T> {
+        Section {
+            reason: Some(reason),
+            total: None,
+            items: Vec::new(),
+            omitted_budget: 0,
+            omitted_limit: 0,
+            more,
+        }
+    }
+
     /// Whether the section is whole, cut, or could not be computed.
     pub fn availability(&self) -> Availability {
         availability(self.total, self.items.len())
@@ -174,10 +191,16 @@ pub struct IssueContext {
     pub budget: BudgetReport,
     pub blockers: Section<BlockerItem>,
     pub decisions: Section<DecisionItem>,
+    pub conflicts: Vec<DecisionConflict>,
+    /// Linked pages past the read limit: a decision among them is not listed
+    /// as one.
+    pub pages_not_read: usize,
     pub questions: Section<QuestionItem>,
     pub comments: Section<CommentItem>,
     pub body: BodySection,
     pub related: Section<RelatedItem>,
+    /// Links the issue makes that name neither an issue nor a page's path.
+    pub unresolved_links: usize,
     pub code: Section<CodeItem>,
 }
 
@@ -277,11 +300,53 @@ pub struct BlockerFacts {
     pub claim: Option<ClaimView>,
 }
 
-/// A decision page that applies to the issue.
+/// A decision page around the issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecisionItem {
     pub path: String,
     pub title: String,
+    /// The status its author wrote, which takes no part in `state`.
+    pub authored_status: Option<String>,
+    pub linked: Vec<LinkedBy>,
+    /// The page names this issue under `## Applies to`.
+    pub applies_to: bool,
+    pub state: DecisionState,
+    pub supersedes: Vec<String>,
+    pub superseded_by: Vec<String>,
+}
+
+/// How a decision page came to be listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LinkedBy {
+    FromIssue,
+    FromPage,
+    /// Only because it supersedes one that is linked.
+    Successor,
+}
+
+/// Whether a decision stands, by what the decision pages say of each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DecisionState {
+    /// The records contradict each other here; a person has to decide.
+    Conflict,
+    Active,
+    Superseded,
+}
+
+/// Decisions whose records do not settle which one governs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DecisionConflict {
+    pub kind: ConflictKind,
+    pub paths: Vec<String>,
+    /// The page two records both supersede.
+    pub over: Option<String>,
+}
+
+/// What makes a [`DecisionConflict`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConflictKind {
+    CompetingSuccessors,
+    Cycle,
 }
 
 /// A thread on the issue still waiting for its lane to answer.
@@ -314,7 +379,13 @@ pub struct CommentItem {
 /// How a related thing relates to the issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Relation {
+    Epic,
+    Child,
+    Blocks,
+    FedBy,
+    Feeds,
     LinksTo,
+    LinkedFrom,
 }
 
 /// Something the issue relates to, other than its blockers and decisions.
@@ -322,9 +393,47 @@ pub enum Relation {
 pub struct RelatedItem {
     pub relation: Relation,
     pub pointer: Pointer,
+    pub number: Option<u32>,
     pub title: Option<String>,
-    /// A page's own `kind:`.
+    pub status: Option<String>,
+    /// A page's own `kind:`; `None` also when the page was not read.
     pub doc_kind: Option<String>,
+}
+
+impl RelatedItem {
+    fn issue(relation: Relation, issue: &IssueBrief) -> RelatedItem {
+        RelatedItem {
+            relation,
+            pointer: Pointer {
+                locator: Locator::Issue { id: issue.id },
+                unreachable: issue.gone.then_some(Unreachable::Missing),
+            },
+            number: issue.number,
+            title: (!issue.gone).then(|| clip(&issue.title, TITLE_CHARS).0),
+            status: (!issue.gone).then(|| clip(&issue.status, NAME_CHARS).0),
+            doc_kind: None,
+        }
+    }
+
+    fn page(relation: Relation, path: String, pages: &mut Pages<'_>) -> RelatedItem {
+        let (unreachable, head) = match pages.get(&path) {
+            PageRead::Read(head) => (None, Some(head)),
+            PageRead::NotRead => (None, None),
+            PageRead::Missing => (Some(Unreachable::Missing), None),
+            PageRead::Unreadable => (Some(Unreachable::Unreadable), None),
+        };
+        RelatedItem {
+            relation,
+            number: None,
+            title: head.and_then(|h| h.title.clone()),
+            status: None,
+            doc_kind: head.and_then(|h| h.kind.clone()),
+            pointer: Pointer {
+                locator: Locator::Doc { path },
+                unreachable,
+            },
+        }
+    }
 }
 
 /// A place in the code worth reading for this issue.
@@ -479,7 +588,7 @@ impl Dit {
                 "the budget is {MIN_BUDGET} to {MAX_BUDGET} tokens"
             )));
         }
-        let (finish, index) = self.observed(|_| self.assemble(request))?;
+        let (finish, index) = self.observed(|revision| self.assemble(request, revision))?;
         Ok(finish(index))
     }
 
@@ -511,6 +620,7 @@ impl Dit {
     fn assemble(
         &self,
         request: &ContextRequest,
+        revision: Option<&str>,
     ) -> Result<impl FnOnce(IndexSnapshot) -> IssueContext, DitError> {
         let id = self.resolve(&request.reference)?;
         let hit = self
@@ -527,13 +637,24 @@ impl Dit {
             remaining: request.budget,
             cut: false,
         };
-        let (decisions, digests) = self.linked_pages(issue)?;
+        let relations = self.relations(&id)?;
+        let mut pages = Pages::at(self, revision);
+        let decisions::Decisions {
+            items: decisions,
+            conflicts,
+        } = self.decisions_around(&id, &relations, &mut pages)?;
+        let (related, unresolved_links) = self.related_items(&relations, &decisions, &mut pages);
+        let pages_not_read = pages.not_read();
+
         let blockers = purse.fill(
             self.blocker_items(issue, request.now)?,
             MAX_BLOCKERS,
             vec![show.clone(), around.clone()],
         );
-        let decisions = purse.fill(decisions, MAX_DECISIONS, vec![show.clone()]);
+        let decisions = match revision {
+            Some(_) => purse.fill(decisions, MAX_DECISIONS, vec![show.clone()]),
+            None => Section::unavailable("no_revision", vec![show.clone()]),
+        };
         let comments = self.comments(&id)?;
         let questions = purse.fill(
             self.question_items(issue, &comments),
@@ -546,7 +667,7 @@ impl Dit {
             vec![show.clone()],
         );
         let body = purse.fill_body(&issue.body, vec![show.clone()]);
-        let related = purse.fill(digests, MAX_RELATED, vec![around, show]);
+        let related = purse.fill(related, MAX_RELATED, vec![around, show]);
         let code = purse.fill(self.title_matches(issue)?, MAX_TITLE_MATCHES, Vec::new());
 
         let next = request
@@ -571,10 +692,13 @@ impl Dit {
             budget,
             blockers,
             decisions,
+            conflicts,
+            pages_not_read,
             questions,
             comments,
             body,
             related,
+            unresolved_links,
             code,
         })
     }
@@ -677,52 +801,75 @@ impl Dit {
         items
     }
 
-    /// The decision pages linking to this issue or named by it, and the
-    /// digests it names.
-    fn linked_pages(
+    /// What the issue relates to besides its blockers and decisions, which
+    /// have their own sections, and how many of its links lead nowhere known.
+    fn related_items(
         &self,
-        issue: &Issue,
-    ) -> Result<(Vec<DecisionItem>, Vec<RelatedItem>), DitError> {
-        let mut decisions = Vec::new();
-        let mut digests = Vec::new();
-        for link in self.index.links_to(issue.id.short_ref().as_str())? {
-            if link.source_kind == LinkSource::Doc {
-                if let Some((kind, title)) = self.page_of(&link.source) {
-                    if kind == "adr" {
-                        decisions.push(DecisionItem {
-                            path: link.source,
-                            title,
-                        });
-                    }
+        relations: &IssueRelations,
+        decisions: &[DecisionItem],
+        pages: &mut Pages<'_>,
+    ) -> (Vec<RelatedItem>, usize) {
+        let own = relations.issue.id;
+        // Keyed by what makes two entries the same, in the order shown.
+        let mut found: BTreeMap<(Relation, Locator), RelatedItem> = BTreeMap::new();
+        let mut add = |item: RelatedItem| {
+            found
+                .entry((item.relation, item.pointer.locator.clone()))
+                .or_insert(item);
+        };
+        for (relation, issues) in [
+            (Relation::Epic, relations.epic.as_slice()),
+            (Relation::Child, &relations.children),
+            (Relation::Blocks, &relations.blocks),
+            (Relation::FedBy, &relations.fed_by),
+            (Relation::Feeds, &relations.feeds),
+        ] {
+            for issue in issues {
+                add(RelatedItem::issue(relation, issue));
+            }
+        }
+        // A link to or from a blocker says nothing its own section does not.
+        let listed = |issue: &IssueBrief| {
+            issue.id == own || relations.blocked_by.iter().any(|b| b.id == issue.id)
+        };
+        let is_decision = |page: &str| decisions.iter().any(|d| d.path == page);
+        let mut unresolved: BTreeSet<&str> = BTreeSet::new();
+        for link in &relations.links_out {
+            match (&link.issue, decisions::page_path(&link.target)) {
+                (Some(issue), _) if listed(issue) => {}
+                (Some(issue), _) => add(RelatedItem::issue(Relation::LinksTo, issue)),
+                (None, Some(page)) if is_decision(&page) => {}
+                (None, Some(page)) => add(RelatedItem::page(Relation::LinksTo, page, pages)),
+                (None, None) => {
+                    unresolved.insert(&link.target);
                 }
             }
         }
-        for link in self.index.links_from_issue(&issue.id)? {
-            let path = link.target;
-            match self.page_of(&path) {
-                Some((kind, title)) if kind == "adr" => {
-                    decisions.push(DecisionItem { path, title });
-                }
-                Some((kind, title)) if kind == "digest" => digests.push(RelatedItem {
-                    relation: Relation::LinksTo,
-                    pointer: Pointer::to(Locator::Doc { path }),
-                    title: Some(title),
-                    doc_kind: Some(kind),
+        for link in &relations.links_in {
+            match (&link.issue, link.comment, &link.page) {
+                (Some(issue), Some(comment), _) => add(RelatedItem {
+                    relation: Relation::LinkedFrom,
+                    pointer: Pointer::to(Locator::Comment {
+                        id: comment,
+                        issue: issue.id,
+                    }),
+                    number: None,
+                    title: None,
+                    status: None,
+                    doc_kind: None,
                 }),
-                _ => {}
+                (Some(issue), None, _) if listed(issue) => {}
+                (Some(issue), None, _) => add(RelatedItem::issue(Relation::LinkedFrom, issue)),
+                (None, _, Some(source)) => match self.page_at(source) {
+                    Some(page) if !is_decision(&page) => {
+                        add(RelatedItem::page(Relation::LinkedFrom, page, pages));
+                    }
+                    _ => {}
+                },
+                (None, _, None) => {}
             }
         }
-        Ok((decisions, digests))
-    }
-
-    /// A page's `kind:` and `title:`, when it is a page at all.
-    fn page_of(&self, path: &str) -> Option<(String, String)> {
-        let text = self.read_doc(path).ok()?;
-        let page = dit_parse::Document::parse(&text).ok()?;
-        let kind = page.get_str("kind").flatten()?;
-        let title = page.get_str("title").flatten();
-        let title = title.map_or_else(|| path.to_owned(), |t| clip(&t, TITLE_CHARS).0);
-        Some((kind, title))
+        (found.into_values().collect(), unresolved.len())
     }
 
     /// The code map's best answers for the title's words.

@@ -7,9 +7,9 @@ use serde_json::{json, Map, Value};
 
 use super::{
     availability, clip, Availability, BlockerItem, ClaimState, ClaimView, CodeItem, CommentItem,
-    DecisionItem, Entry, IssueContext, Locator, Pointer, QuestionItem, RelatedItem, Relation,
-    Section, Unreachable, DEFAULT_BUDGET, MAX_BUDGET, MAX_CONTEXT_BYTES, MAX_NAMES, MIN_BUDGET,
-    NAME_CHARS,
+    ConflictKind, DecisionConflict, DecisionItem, DecisionState, Entry, IssueContext, LinkedBy,
+    Locator, Pointer, QuestionItem, RelatedItem, Relation, Section, Unreachable, DEFAULT_BUDGET,
+    MAX_BUDGET, MAX_CONTEXT_BYTES, MAX_NAMES, MIN_BUDGET, NAME_CHARS,
 };
 use crate::{DitError, FollowUp, IndexState};
 
@@ -36,6 +36,14 @@ impl IssueContext {
         body.insert("source".into(), id.json());
         let mut comments = list_json(&self.comments);
         comments.insert("order".into(), json!("newest_first"));
+        let mut decisions = list_json(&self.decisions);
+        decisions.insert(
+            "conflicts".into(),
+            self.conflicts.iter().map(DecisionConflict::json).collect(),
+        );
+        decisions.insert("pages_not_read".into(), json!(self.pages_not_read));
+        let mut related = list_json(&self.related);
+        related.insert("unresolved_links".into(), json!(self.unresolved_links));
         let page = json!({
             "schema": CONTEXT_SCHEMA,
             "version": CONTEXT_VERSION,
@@ -75,11 +83,11 @@ impl IssueContext {
             },
             "sections": {
                 "blockers": list_json(&self.blockers),
-                "decisions": list_json(&self.decisions),
+                "decisions": decisions,
                 "questions": list_json(&self.questions),
                 "comments": comments,
                 "body": body,
-                "related": list_json(&self.related),
+                "related": related,
                 "code": list_json(&self.code),
             },
         });
@@ -115,10 +123,19 @@ impl IssueContext {
         self.header_text(&mut out);
         list_text(&self.blockers, &mut out, "waits on");
         list_text(&self.decisions, &mut out, "decisions that apply");
+        for conflict in &self.conflicts {
+            line(&mut out, &format!("  conflict: {}", conflict.text()));
+        }
+        if self.pages_not_read > 0 {
+            out.push_str(&format!(
+                "  {} linked pages not read; a decision among them is not listed\n",
+                self.pages_not_read
+            ));
+        }
         list_text(&self.questions, &mut out, "open questions");
         list_text(&self.comments, &mut out, "comments, newest first");
         self.body_text(&mut out);
-        list_text(&self.related, &mut out, "digests");
+        list_text(&self.related, &mut out, "related");
         list_text(&self.code, &mut out, "code to read");
         if let Some(retry) = &self.budget.retry {
             out.push_str(&format!(
@@ -416,7 +433,9 @@ impl Locator {
         match self {
             Locator::Issue { id } => id.short_ref().to_string(),
             Locator::Doc { path } => path.clone(),
-            Locator::Comment { id, .. } => comment_handle(id),
+            Locator::Comment { id, issue } => {
+                format!("comment {} on {}", comment_handle(id), issue.short_ref())
+            }
             Locator::Code { root, path, .. } => format!("{root}:{path}"),
         }
     }
@@ -442,6 +461,7 @@ impl Unreachable {
     fn as_str(self) -> &'static str {
         match self {
             Unreachable::Missing => "missing",
+            Unreachable::Unreadable => "unreadable",
         }
     }
 }
@@ -493,11 +513,70 @@ impl Entry for DecisionItem {
         Pointer::to(Locator::Doc {
             path: self.path.clone(),
         })
-        .json_with(json!({ "title": self.title }))
+        .json_with(json!({
+            "title": self.title,
+            "authored_status": self.authored_status,
+            "linked": self.linked.iter().map(|l| l.as_str()).collect::<Vec<_>>(),
+            "applies_to": self.applies_to,
+            "state": self.state.as_str(),
+            "supersedes": self.supersedes,
+            "superseded_by": self.superseded_by,
+        }))
     }
 
     fn text(&self) -> String {
-        format!("{} — {}", self.path, self.title)
+        let by = match (self.superseded_by.as_slice(), self.supersedes.as_slice()) {
+            ([], []) => String::new(),
+            ([], old) => format!(" (supersedes {})", old.join(", ")),
+            (new, _) => format!(" (superseded by {})", new.join(", ")),
+        };
+        format!(
+            "{:<10}  {} — {}{by}",
+            self.state.as_str(),
+            self.path,
+            self.title
+        )
+    }
+}
+
+impl LinkedBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            LinkedBy::FromIssue => "from_issue",
+            LinkedBy::FromPage => "from_page",
+            LinkedBy::Successor => "successor",
+        }
+    }
+}
+
+impl DecisionState {
+    fn as_str(self) -> &'static str {
+        match self {
+            DecisionState::Conflict => "conflict",
+            DecisionState::Active => "active",
+            DecisionState::Superseded => "superseded",
+        }
+    }
+}
+
+impl DecisionConflict {
+    fn json(&self) -> Value {
+        let kind = match self.kind {
+            ConflictKind::CompetingSuccessors => "competing_successors",
+            ConflictKind::Cycle => "cycle",
+        };
+        json!({ "kind": kind, "paths": self.paths, "over": self.over })
+    }
+
+    fn text(&self) -> String {
+        let what = match &self.over {
+            Some(over) => format!("each supersedes {over}"),
+            None => "supersede each other".to_owned(),
+        };
+        format!(
+            "{} {what} — no record names a winner; ask the decider",
+            self.paths.join(", ")
+        )
     }
 }
 
@@ -568,27 +647,55 @@ impl Entry for CommentItem {
 impl Relation {
     fn as_str(self) -> &'static str {
         match self {
+            Relation::Epic => "epic",
+            Relation::Child => "child",
+            Relation::Blocks => "blocks",
+            Relation::FedBy => "fed_by",
+            Relation::Feeds => "feeds",
             Relation::LinksTo => "links_to",
+            Relation::LinkedFrom => "linked_from",
         }
     }
 }
 
 impl Entry for RelatedItem {
     fn json(&self) -> Value {
+        let short_ref = match &self.pointer.locator {
+            Locator::Issue { id } => Some(id.short_ref().to_string()),
+            _ => None,
+        };
         self.pointer.json_with(json!({
             "relation": self.relation.as_str(),
+            "short_ref": short_ref,
+            "number": self.number,
             "title": self.title,
+            "status": self.status,
             "doc_kind": self.doc_kind,
         }))
     }
 
     fn text(&self) -> String {
-        let title = self
-            .title
-            .as_ref()
-            .map(|t| format!(" — {t}"))
-            .unwrap_or_default();
-        format!("{}{title}", self.pointer.locator.text())
+        let target = match &self.pointer.locator {
+            Locator::Issue { id } => handle(self.number, id),
+            other => other.text(),
+        };
+        let part = |before: &str, value: &Option<String>, after: &str| {
+            value
+                .as_ref()
+                .map(|v| format!("{before}{v}{after}"))
+                .unwrap_or_default()
+        };
+        let gone = match self.pointer.unreachable {
+            Some(why) => format!(" — {}", why.as_str()),
+            None => String::new(),
+        };
+        format!(
+            "{:<11}  {target}{}{}{}{gone}",
+            self.relation.as_str(),
+            part(" — ", &self.title, ""),
+            part(" — ", &self.status, ""),
+            part(" (", &self.doc_kind, ")"),
+        )
     }
 }
 
@@ -615,9 +722,8 @@ impl Entry for CodeItem {
             CodeItem::TitleMatch { target, users, .. } => {
                 let defines = match &target.locator {
                     Locator::Code {
-                        symbol: Some(symbol),
-                        ..
-                    } => format!("defines {symbol}; "),
+                        symbol: Some(name), ..
+                    } => format!("defines {name}; "),
                     _ => String::new(),
                 };
                 format!("{} ({defines}{users} users)", target.locator.text())

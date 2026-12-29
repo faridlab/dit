@@ -476,10 +476,11 @@ Limit 20. `unavailable` with `reason: "no_revision"` when `index.revision` is `n
 
 Order: `state` in the order `conflict`, `active`, `superseded`; then `path` ascending.
 
-Extra section field, not charged to the budget:
+Extra section fields, not charged to the budget:
 
 | Field | Type | Notes |
 | --- | --- | --- |
+| `pages_not_read` | integer | Linked pages past the read limit of 6.2. A decision among them is not listed as one |
 | `conflicts` | object[] | At most 8. Each: `kind` (`cycle` or `competing_successors`), `paths` (string[], sorted), `over` (string, nullable: the superseded page two records compete over). Sorted by `kind`, then `paths` |
 
 ### 5.8 `sections.questions`
@@ -533,8 +534,9 @@ boundary.
 
 ### 5.11 `sections.related`
 
-From `Dit::relations` (`crates/dit-core/src/relations.rs:136`), without the blockers and the
-decision pages, which have their own sections. Limit 30.
+From `Dit::relations` (`crates/dit-core/src/relations.rs:136`), without the decision pages and
+without links to or from a blocker, which have their own sections. An epic, child or feeding
+issue that is also a blocker stays: that it is the epic is not said anywhere else. Limit 30.
 `more`: `issue related <id> --depth 2`, `issue show <id>`.
 
 | Field | Type | Nullable | Notes |
@@ -543,7 +545,7 @@ decision pages, which have their own sections. Limit 30.
 | `locator`, `reachable`, `unreachable_reason` | | | `issue`, `doc`, or `comment` (a comment on another issue that links this one) |
 | `short_ref` | string | yes | Issues only |
 | `number` | integer | yes | Issues only |
-| `title` | string | yes | Issue title, or page title; at most 240 characters |
+| `title` | string | yes | Issue title, or page title; at most 240 characters; `null` for a comment and for a page that was not read or has none |
 | `status` | string | yes | Issues only |
 | `doc_kind` | string | yes | Pages only: frontmatter `kind` (`digest`, `note`, `prd`, …); `null` when the page was not read |
 
@@ -705,6 +707,7 @@ Pretty-printed here; the CLI prints it on one line.
       "shown": 2,
       "omitted": { "budget": 0, "limit": 0 },
       "conflicts": [],
+      "pages_not_read": 0,
       "items": [
         {
           "locator": { "kind": "doc", "path": "docs/decisions/draft-retention-v2.md" },
@@ -910,17 +913,19 @@ content prefix. Locators always carry the page path (`docs/…`).
 
 ```rust
 struct PageHead { kind: Option<String>, title: Option<String>, status: Option<String>,
-                  supersedes: Vec<String>, applies_to: Vec<String> }
-fn page_at(&self, revision: &str, page: &str) -> Option<PageHead>;
+                  supersedes: BTreeSet<String>, applies_to: Vec<String> }
+enum PageRead { Read(PageHead), Missing, Unreadable, NotRead }
+/// The pages one answer has read, each once.
+struct Pages<'a> { … }
 ```
 
 `self.repo.show_text(&format!("{revision}:{repo_path}"))` (`crates/dit-vcs/src/git.rs:441`),
 then `dit_parse::Document::parse`, `get_str("kind" | "title" | "status")`, and
-`dit_parse::links_under_heading(text, "Supersedes")` / `(text, "Applies to")`. `None` when the
-blob is absent or does not parse. At most `MAX_PAGES_READ = 32` pages are read per call, in
-ascending path order. A linked page past that cap was not read, so its kind is unknown: it is
-listed in `related` with `doc_kind: null` and `title: null`, and is never guessed to be a
-decision.
+`dit_parse::links_under_heading(body, "Supersedes")` / `(body, "Applies to")`. `Missing` when
+the blob is absent, `Unreadable` when its frontmatter does not parse. At most
+`MAX_PAGES_READ = 32` pages are read per call, linked pages first in ascending path order. A linked page past that cap was not read, so its kind is unknown: it is
+listed in `related` with `doc_kind: null` and `title: null`, is never guessed to be a decision,
+and is counted in `pages_not_read`.
 
 New in `crates/dit-parse/src/links.rs`:
 
@@ -985,12 +990,12 @@ returning the first comment and the whole thread for each thread whose last comm
 
 `self.relations(&id)?` mapped to items: `epic` → `epic`; `children` → `child`; `blocks`,
 `fed_by`, `feeds` → the same names; `links_out` → `links_to` (an issue when `issue` is set; a
-page when `page_path(target)` accepts it, with `title` and `doc_kind` from `page_at` and
-`unreachable_reason: "missing"` when `page_at` returns `None`; otherwise one more in
-`unresolved_links`; when the revision is `null` no page can be read, and every page item is
-`reachable: false`, `unreachable_reason: "unreadable"`); `links_in` → `linked_from` (the owning issue for a body link, a `comment`
-locator for a comment link, a `doc` locator for a page). Drop the issue itself, the blockers
-and the decision pages. An issue with `IssueBrief.gone` is `reachable: false`, `missing`.
+page when `page_path(target)` accepts it, with `title`, `doc_kind` and `unreachable_reason` from
+the page read of 6.2; otherwise one more in `unresolved_links`, each target once; when the
+revision is `null` no page can be read, and every page item is `reachable: false`,
+`unreachable_reason: "unreadable"`); `links_in` → `linked_from` (the owning issue for a body link, a `comment`
+locator for a comment link, a `doc` locator for a page). Drop the issue itself, links to or
+from a blocker's body, and the decision pages. An issue with `IssueBrief.gone` is `reachable: false`, `missing`.
 
 ### 6.6 Code hints and code roots
 
@@ -1086,7 +1091,7 @@ waits on (3):
 
 decisions that apply (2):
   active      docs/decisions/draft-retention-v2.md — Drafts are kept for seven days (supersedes docs/decisions/draft-retention.md)
-  superseded  docs/decisions/draft-retention.md — Drafts are kept until submitted (by docs/decisions/draft-retention-v2.md)
+  superseded  docs/decisions/draft-retention.md — Drafts are kept until submitted (superseded by docs/decisions/draft-retention-v2.md)
 
 comments, newest first (5 of 7):
   2026-12-28T09:55:00Z pm-1 01MB0KJZKY: Changed requirement: the draft now expires after seven days, not on submit.
@@ -1112,14 +1117,15 @@ Rules:
   when the state is not `current`.
 - The `readiness:` line is printed unless the state is `not_pickable` and there is no claim.
 - Section labels, in spending order: `waits on`, `decisions that apply`, `open questions`,
-  `comments`, the body with no label, `related`, `digests`, `code to read`. `digests` is the
-  subset of related pages whose `doc_kind` is `digest`, printed as its own group.
+  `comments, newest first`, the body with no label, `related`, `code to read`. A related page
+  ends with its `doc_kind` in brackets, so a digest shows as one without a group of its own.
 - A section with `total` 0 prints nothing. A section entirely omitted prints one line with its
   counts and first follow-up. An unavailable section prints its reason.
 - A comment is named by the first 10 characters of its id, which is what
   `dit issue comment --reply` takes (`crates/dit-cli/src/commands/issues.rs:130-133`).
-- A conflict prints
-  `  conflict: {both supersede|supersede each other}: {paths} — no record names a winner; ask the decider`.
+- A conflict prints `  conflict: {paths} {each supersedes {over}|supersede each other} — no
+  record names a winner; ask the decider`.
+- When `pages_not_read` is not 0, one line under the decisions says so.
 - The last line appears only when `budget.next` is set.
 
 ## 9. `dit ready --format json` (a separate change)
@@ -1393,8 +1399,11 @@ Tests in the new `crates/dit-core/tests/core/page.rs`:
   `[[nope]]` → `related` has one `doc` item with `reachable == false`,
   `unreachable_reason == "missing"`; `unresolved_links == 1`.
 - `related_pointers_are_typed_and_ordered`: an epic, a child, an issue it blocks, a digest page
-  it links → relations in the order `epic`, `child`, `blocks`, `links_to`; the digest has
-  `doc_kind == "digest"`; the text form still has a `digests` group (the moved test).
+  it links, a comment elsewhere naming it → relations in the order `epic`, `child`, `blocks`,
+  `links_to`, `linked_from`; the digest has `doc_kind == "digest"`; a blocker it links is not
+  repeated here.
+- `pages_past_the_read_limit_are_counted_not_guessed`: 34 notes link the issue →
+  `related.total == 34`, `pages_not_read == 2`.
 
 Also in this commit: in `crates/dit-core/templates/docs/adr.md`, change the `## Supersedes`
 hint to say the records are named as `[[docs/adr/<name>]]` links, because only wiki links are
