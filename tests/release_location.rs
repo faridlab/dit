@@ -6,6 +6,8 @@
 //! `dit upgrade` and the tray's update link stop working for everyone. One test
 //! reads them all, so they cannot drift apart.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::fs;
 
 const RELEASE_REPO: &str = "faridlab/dit";
