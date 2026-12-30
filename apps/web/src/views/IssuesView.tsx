@@ -361,7 +361,7 @@ export function IssuesView({
                     ))}
                     {issue.labels.length > 2 ? <span className="chip">+{issue.labels.length - 2}</span> : null}
                   </span>
-                  <Due iso={issue.due} placeholder="—" />
+                  <Due iso={issue.due} done={workflowStatus?.category === "done"} placeholder="—" />
                   <AssigneeCircles assignees={issue.assignees} />
                   <span className="upd" title={issue.updated}>
                     {relativeTime(issue.updated)}

@@ -55,7 +55,8 @@ function IssueRow({
   selected: boolean;
   onOpen: (id: string) => void;
 }) {
-  const due = dueInfo(issue.due);
+  // Home lists open issues only.
+  const due = dueInfo(issue.due, false);
   return (
     <button type="button" className={cn("irow", selected && "sel")} onClick={() => onOpen(issue.short_ref)}>
       <IssueHandle shortRef={issue.short_ref} number={issue.number} />

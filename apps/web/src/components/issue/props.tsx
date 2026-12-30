@@ -174,7 +174,7 @@ export function IssueProps({
   // A cleared field can come back as "" from a server that stores the
   // empty string; both mean "none" here.
   const priority = issue.priority || null;
-  const due = dueInfo(issue.due || null);
+  const due = dueInfo(issue.due || null, status?.category === "done");
 
   /** One field, one commit, one toast. */
   const commit = (field: string, set: PatchWithEpic, shown: string) => {

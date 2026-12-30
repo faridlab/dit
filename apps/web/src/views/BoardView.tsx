@@ -283,7 +283,7 @@ function CardBody({
         <PriorityDot priority={issue.priority} />
         {groupBy !== "status" ? <StatusPill status={status} label={issue.status} /> : null}
         <Sp />
-        {cards.due ? <Due iso={issue.due} /> : null}
+        {cards.due ? <Due iso={issue.due} done={status?.category === "done"} /> : null}
       </div>
       <div className="title">{issue.title}</div>
       {cards.epic && epicTitle !== null ? (
