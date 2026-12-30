@@ -39,6 +39,10 @@ pub(crate) fn sync(remote: String, branch: String) -> Result<ExitCode, DitError>
         for c in &report.needs_human {
             println!("needs a human: {} — {}", c.path.display(), c.detail);
         }
+        eprintln!(
+            "dit: to finish, edit each file, mark it with `git add <file>`, run \
+             `git rebase --continue`, then `dit sync` again"
+        );
         Ok(ExitCode::from(1))
     }
 }

@@ -1237,6 +1237,32 @@ fn a_stopped_rebase_found_at_the_start_is_undone() {
     assert_eq!(local.head().unwrap(), mine);
 }
 
+/// A person syncs again before finishing the rebase the first sync stopped
+/// in: the same files are named again, and nothing is pushed.
+#[test]
+#[cfg(unix)]
+fn a_second_sync_in_a_stopped_clone_names_the_files_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (upstream, _bare, local, _) = workspace_with_remote(tmp.path());
+    collide(tmp.path(), &upstream, &local);
+    let first = sync::sync(&local, &mut SyncOptions::default()).unwrap();
+    assert!(local.rebase_in_progress());
+
+    let again = sync::sync(&local, &mut SyncOptions::default()).unwrap();
+    let paths =
+        |r: &sync::SyncReport| -> Vec<_> { r.needs_human.iter().map(|c| c.path.clone()).collect() };
+    assert_eq!(paths(&again), paths(&first));
+    assert_eq!((again.pulled, again.pushed), (0, 0));
+
+    // Marked as resolved, but the rebase was never continued.
+    dit_file(local.root(), "issue.md", "both versions\n");
+    local.add(".").unwrap();
+    let error = sync::sync(&local, &mut SyncOptions::default()).unwrap_err();
+    assert!(matches!(error, VcsError::RebaseUnfinished), "{error}");
+    assert!(error.to_string().contains("git rebase --continue"));
+    assert!(local.rebase_in_progress(), "left for the person to finish");
+}
+
 /// Somebody marked the files resolved but never continued the rebase, and
 /// saves went on: those commits are only on the stopped rebase.
 #[test]
@@ -1299,7 +1325,12 @@ fn only_what_a_killed_git_left_is_removed_and_only_where_nobody_works() {
         ("", minutes(5), OnConflict::Stop),
     ] {
         leave(content, made);
-        assert!(dit_vcs::sync(&local, &mut killed(on_conflict)).is_err());
+        let result = dit_vcs::sync(&local, &mut killed(on_conflict));
+        match on_conflict {
+            OnConflict::Hold => assert!(result.is_err(), "{result:?}"),
+            // The person here is told what waits for them, and no more.
+            OnConflict::Stop => assert!(!result.unwrap().needs_human.is_empty()),
+        }
         assert!(lock.exists() && copy.exists(), "{content:?} {made:?}");
     }
     leave("", minutes(5));

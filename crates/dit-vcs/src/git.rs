@@ -45,6 +45,13 @@ pub enum VcsError {
     MergeDriverNotConfigured,
     #[error("cannot rebase: the working tree has uncommitted changes ({0})")]
     DirtyWorktree(String),
+    /// An earlier sync stopped, its files are resolved, and nobody continued.
+    #[error(
+        "nothing was synced: an earlier sync stopped halfway here and is not finished. Its files \
+         are marked as resolved, so run `git rebase --continue`, then sync again. To go back to \
+         before that sync instead, run `git rebase --abort`."
+    )]
+    RebaseUnfinished,
     /// The caller's guard around the rebase could not be taken — another
     /// process holds the workspace. Carries the holder's name.
     #[error("another DIT process is writing to this workspace: {0}")]
