@@ -112,3 +112,32 @@ Rules that review will hold you to:
 
 Open an issue with your question, or a draft pull request with what you have so far. Issues labelled
 **good first issue** are small, mechanical and safe starting points.
+
+## Layout
+
+```
+crates/
+  dit-model  dit-parse  dit-query      pure core — no I/O, compiles to wasm32
+  dit-store  dit-index  dit-vcs  dit-ai  adapters — touch the outside world
+  dit-morse  dit-code                   adapters — API scenarios, the code map
+  dit-core                              facade — the only public API
+  dit-cli    dit-server  dit-wasm       delivery
+  dit-tray                              delivery — the macOS menu bar app
+docs/
+  adr/                                 the decisions, one file each
+  guide/                               how to use DIT, one page each
+  images/                              the pictures of the README and the guide
+  module-map.md                        where a change belongs
+  plans/                               work in progress across many pull requests
+tests/
+  architecture.rs   dependency direction
+  invariants.rs     invariants I1–I11
+apps/web/                               React + TypeScript UI
+scripts/
+  install.sh                           the curl | bash installer
+  build-macos-app.sh                   assembles DIT.app (CI runs it on release)
+  check-release-files.sh               no release goes public with a file missing
+packaging/
+  homebrew/dit.rb                      the cask template for faridlab/homebrew-tap
+  systemd/  caddy/                     the team server's example unit and Caddyfile
+```
