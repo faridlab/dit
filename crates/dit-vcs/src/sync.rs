@@ -162,6 +162,19 @@ pub fn sync_guarded<G>(
         }
         undo_rebase(repo, opts, false)?;
     }
+    if !hold && repo.rebase_in_progress() {
+        // The branch is not where HEAD is until a person finishes, so there
+        // is nothing to rebase or push: say again what waits for them.
+        let paths = repo.unmerged_paths()?;
+        if paths.is_empty() {
+            return Err(VcsError::RebaseUnfinished);
+        }
+        report.needs_human = conflicts(
+            paths,
+            "an earlier sync stopped on this file, and it is not marked as resolved yet",
+        );
+        return Ok(report);
+    }
 
     let mut attempts = 0usize;
     loop {
@@ -202,14 +215,10 @@ pub fn sync_guarded<G>(
                     return publish_held(repo, opts, report, paths);
                 }
                 RebaseOutcome::Conflicted(paths) => {
-                    report.needs_human = paths
-                        .into_iter()
-                        .map(|path| ConflictInfo {
-                            detail: "both sides changed this file; conflict markers are in place"
-                                .to_owned(),
-                            path,
-                        })
-                        .collect();
+                    report.needs_human = conflicts(
+                        paths,
+                        "both sides changed this file; conflict markers are in place",
+                    );
                     // The repository stays mid-rebase on purpose: that state
                     // is what a human (or the resolve flow) picks up.
                     return Ok(report);
@@ -244,6 +253,17 @@ pub fn sync_guarded<G>(
             Err(e) => return Err(e),
         }
     }
+}
+
+/// The files that wait for a person, each with the same reason.
+fn conflicts(paths: Vec<PathBuf>, detail: &str) -> Vec<ConflictInfo> {
+    paths
+        .into_iter()
+        .map(|path| ConflictInfo {
+            path,
+            detail: detail.to_owned(),
+        })
+        .collect()
 }
 
 /// Undo a stopped rebase, if there is one. The caller holds the guard.

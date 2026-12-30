@@ -9,7 +9,7 @@ use dit_core::{
 
 use super::{me_for, open, resolve, workspace_name};
 use crate::cli::{OutputFormat, WorkflowCmd};
-use crate::output::change;
+use crate::output::{change, say};
 
 pub(crate) fn sync(remote: String, branch: String) -> Result<ExitCode, DitError> {
     let mut dit = open()?;
@@ -37,8 +37,16 @@ pub(crate) fn sync(remote: String, branch: String) -> Result<ExitCode, DitError>
         Ok(ExitCode::SUCCESS)
     } else {
         for c in &report.needs_human {
-            println!("needs a human: {} — {}", c.path.display(), c.detail);
+            say(format_args!(
+                "needs a human: {} — {}",
+                c.path.display(),
+                c.detail
+            ));
         }
+        eprintln!(
+            "dit: to finish, edit each file, mark it with `git add <file>`, run \
+             `git rebase --continue`, then `dit sync` again"
+        );
         Ok(ExitCode::from(1))
     }
 }
@@ -272,12 +280,12 @@ pub(crate) fn inbox(lane: Option<String>) -> Result<ExitCode, DitError> {
     let dit = open()?;
     let items = dit.inbox(lane.as_deref())?;
     if items.is_empty() {
-        println!(
+        say(format_args!(
             "inbox empty{} — no thread is waiting on this lane",
             lane.as_deref()
                 .map(|l| format!(" for lane {l}"))
                 .unwrap_or_default()
-        );
+        ));
         return Ok(ExitCode::SUCCESS);
     }
     for item in &items {
@@ -286,12 +294,12 @@ pub(crate) fn inbox(lane: Option<String>) -> Result<ExitCode, DitError> {
             .number
             .map(|n| format!("#{n}"))
             .unwrap_or_else(|| issue.id.short_ref().as_str().to_owned());
-        println!(
+        say(format_args!(
             "{:<10} {:<9} {}",
             handle,
             issue.lane.as_deref().unwrap_or("(unlaned)"),
             issue.title
-        );
+        ));
         let excerpt: String = item
             .root
             .body
@@ -301,13 +309,13 @@ pub(crate) fn inbox(lane: Option<String>) -> Result<ExitCode, DitError> {
             .chars()
             .take(72)
             .collect();
-        println!(
+        say(format_args!(
             "  last {} {} ({} replies)",
             item.last_author,
             &item.last_at[..10.min(item.last_at.len())],
             item.replies
-        );
-        println!("  thread: {excerpt}");
+        ));
+        say(format_args!("  thread: {excerpt}"));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -387,13 +395,20 @@ pub(crate) fn wait(args: WaitArgs, explicit: Option<&str>) -> Result<ExitCode, D
         WaitOutcome::NeedsHuman { report, arrivals } => {
             print_arrivals(&arrivals);
             for c in &report.needs_human {
-                println!("needs a human: {} — {}", c.path.display(), c.detail);
+                say(format_args!(
+                    "needs a human: {} — {}",
+                    c.path.display(),
+                    c.detail
+                ));
             }
             Ok(ExitCode::from(1))
         }
         WaitOutcome::TimedOut { arrivals } => {
             print_arrivals(&arrivals);
-            println!("timed out — still waiting for {}", describe(&dit, &what));
+            say(format_args!(
+                "timed out — still waiting for {}",
+                describe(&dit, &what)
+            ));
             Ok(ExitCode::from(4))
         }
     }
@@ -475,10 +490,10 @@ pub(crate) fn arrivals(
 
 pub(crate) fn print_arrivals(arrivals: &Arrivals) {
     if arrivals.truncated {
-        println!(
+        say(format_args!(
             "{} commits arrived — too many to list; `dit list` shows where things stand",
             arrivals.commits
-        );
+        ));
         return;
     }
     let by = |author: &str| format!("by {author}");
@@ -489,37 +504,41 @@ pub(crate) fn print_arrivals(arrivals: &Arrivals) {
         } else {
             format!(" — applies to {}", d.applies_to.join(", "))
         };
-        println!(
+        say(format_args!(
             "decision added: {} ({} by {}){applies}",
             d.title, d.path, d.author
-        );
+        ));
     }
     for c in &arrivals.finished {
-        println!(
+        say(format_args!(
             "{} {} — {} {}",
             handle(&c.issue, c.number),
             c.title,
             c.new_value.as_deref().unwrap_or(""),
             by(&c.author)
-        );
+        ));
     }
     for c in &arrivals.created {
-        println!(
+        say(format_args!(
             "{} {} — new, {}",
             handle(&c.issue, c.number),
             c.title,
             by(&c.author)
-        );
+        ));
     }
     for c in &arrivals.claims {
         let what = match c.new_value.as_deref() {
             Some(who) if !who.is_empty() => format!("claimed by {who}"),
             _ => format!("released {}", by(&c.author)),
         };
-        println!("{} {} — {what}", handle(&c.issue, c.number), c.title);
+        say(format_args!(
+            "{} {} — {what}",
+            handle(&c.issue, c.number),
+            c.title
+        ));
     }
     for c in &arrivals.changes {
-        println!(
+        say(format_args!(
             "{} {} — {}: {} {}",
             handle(&c.issue, c.number),
             c.title,
@@ -532,7 +551,7 @@ pub(crate) fn print_arrivals(arrivals: &Arrivals) {
                 "(none)"
             ),
             by(&c.author)
-        );
+        ));
     }
     for c in &arrivals.comments {
         let first: String = c
@@ -543,27 +562,34 @@ pub(crate) fn print_arrivals(arrivals: &Arrivals) {
             .chars()
             .take(72)
             .collect();
-        println!(
+        say(format_args!(
             "{} {} — comment {}: {first}",
             handle(&c.issue, c.number),
             c.title,
             by(&c.author)
-        );
+        ));
     }
     for d in arrivals.docs.iter().filter(|d| d.kind != "adr") {
-        println!("{} added: {} (by {})", d.kind, d.title, d.author);
+        say(format_args!(
+            "{} added: {} (by {})",
+            d.kind, d.title, d.author
+        ));
     }
     for s in &arrivals.stale_digests {
-        println!(
+        say(format_args!(
             "digest {} is stale — {} changed since it was written",
             s.page, s.source
-        );
+        ));
     }
     if !arrivals.now_ready.is_empty() {
         println!("ready now:");
         for r in &arrivals.now_ready {
             let issue = &r.issue.issue;
-            println!("  {} {}", handle(&issue.id, issue.number), issue.title);
+            say(format_args!(
+                "  {} {}",
+                handle(&issue.id, issue.number),
+                issue.title
+            ));
         }
     }
 }
@@ -575,34 +601,34 @@ fn print_met(dit: &dit_core::Dit, what: &WaitFor) -> Result<(), DitError> {
             println!("ready:");
             for hit in dit.ready(lane.as_deref(), None)? {
                 let issue = &hit.issue.issue;
-                println!(
+                say(format_args!(
                     "  {} {} ({})",
                     handle(&issue.id, issue.number),
                     issue.title,
                     issue.lane.as_deref().unwrap_or("unlaned")
-                );
+                ));
             }
         }
         WaitFor::Inbox { lane } => {
             println!("waiting on you:");
             for item in dit.inbox(lane.as_deref())? {
                 let issue = &item.issue.issue;
-                println!(
+                say(format_args!(
                     "  {} {} — last {}",
                     handle(&issue.id, issue.number),
                     issue.title,
                     item.last_author
-                );
+                ));
             }
         }
         WaitFor::Issue { id, .. } => {
             if let Some(indexed) = dit.get(id.as_str())? {
-                println!(
+                say(format_args!(
                     "{} {} is {}",
                     handle(id, indexed.issue.number),
                     indexed.issue.title,
                     indexed.issue.status
-                );
+                ));
             }
         }
     }

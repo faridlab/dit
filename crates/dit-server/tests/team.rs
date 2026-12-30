@@ -1266,6 +1266,55 @@ async fn a_sync_only_a_person_can_fix_needs_attention_and_a_network_blip_does_no
     }
 }
 
+/// The file is only a cache, but anything can end up on a disk. Whatever it
+/// holds, the list of workspaces still answers.
+#[tokio::test]
+async fn a_crafted_sync_file_does_not_stop_the_workspace_list() {
+    let f = fixture();
+    let farid = sign_in(&f.app, "farid", "correct horse battery").await;
+    let cache = f._tmp.path().join("srv/acme/.dit-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let deep = 200_000;
+    let nested = format!(
+        r#"{{"state": "synced", "detail": {}{}}}"#,
+        "[".repeat(deep),
+        "]".repeat(deep)
+    );
+    // Each layer is short enough for the parser alone; one that follows the
+    // key serde_json keeps for itself goes all the way down.
+    let mut layered = "1".to_owned();
+    for _ in 0..400 {
+        let text = format!("{}{layered}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        layered = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    for crafted in [
+        nested.as_bytes(),
+        layered.as_bytes(),
+        br#"{"state": ["synced"], "detail": {}, "at": -1}"#,
+        br#"["synced"]"#,
+        b"{\"state\": \"\xff\xfe\"}",
+        b"",
+    ] {
+        std::fs::write(cache.join("sync.json"), crafted).unwrap();
+        let (status, list) = get_as(&f.app, "/api/workspaces", &farid).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        let acme = &list["workspaces"][0];
+        assert_eq!(acme["name"], "acme", "{list}");
+        assert!(acme["sync"].is_null(), "{list}");
+    }
+
+    // A state nobody knows, and values of the wrong type beside it.
+    let odd = r#"{"state": "<b>odd</b>", "detail": 7, "at": "soon"}"#;
+    std::fs::write(cache.join("sync.json"), odd).unwrap();
+    let (status, list) = get_as(&f.app, "/api/workspaces", &farid).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let sync = &list["workspaces"][0]["sync"];
+    assert_eq!(sync["state"], "<b>odd</b>", "{list}");
+    assert_eq!(sync["needs_attention"], false, "{list}");
+}
+
 // -- a forgotten password ----------------------------------------------------------
 
 /// An admin's reset link for `alias`: its token.
