@@ -11,7 +11,7 @@ env:
   RUSTFLAGS: -D warnings
 
 # Actions are pinned to a commit, because a tag can be moved to other code
-# and the release jobs may write to the releases. To update one, take the
+# and the job that publishes may write to the releases. To update one, take the
 # commit of its new tag and change the comment with it.
 #
 # The time limits are about twice what a job has needed, so one that hangs
@@ -131,8 +131,6 @@ jobs:
   # scripts/install.sh downloads.
   release-artifact:
     if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -174,10 +172,11 @@ jobs:
       # `dit upgrade` refuses any release without this digest — the first
       # release to carry one is the first built after this step landed.
       - run: sha256sum dit-${{ matrix.target }}.tar.gz > dit-${{ matrix.target }}.tar.gz.sha256
-      # brew, `dit upgrade` and install.sh download from this release (ADR 0044).
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          files: |
+          name: release-${{ matrix.target }}
+          if-no-files-found: error
+          path: |
             dit-${{ matrix.target }}.tar.gz
             dit-${{ matrix.target }}.tar.gz.sha256
 
@@ -187,8 +186,6 @@ jobs:
   # tap repository is a separate, deliberate step.
   macos-app:
     if: startsWith(github.ref, 'refs/tags/v')
-    permissions:
-      contents: write
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -219,11 +216,40 @@ jobs:
               -e "s/sha256 \"SHA256\"/sha256 \"$sha\"/" \
               packaging/homebrew/dit.rb > dist/dit.rb
           grep -q "$sha" dist/dit.rb
-      # brew, `dit upgrade` and install.sh download from this release (ADR 0044).
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+      - run: cp scripts/install.sh dist/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          files: |
+          name: release-macos-app
+          if-no-files-found: error
+          path: |
             dist/DIT-macos.zip
             dist/DIT-macos.zip.sha256
             dist/dit.rb
-            scripts/install.sh
+            dist/install.sh
+
+  # Publishes all files at once (ADR 0044). brew, `dit upgrade` and the
+  # one-line install read the latest release, so it must never be public with
+  # a file missing. When a build job fails or is cancelled this job does not
+  # run and nothing is published: rerun the failed jobs.
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release-artifact, macos-app]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-files
+      - run: scripts/check-release-files.sh release-files
+      # gh keeps the release a draft until every file is uploaded.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          NOTES: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/changelogs/${{ github.ref_name }}.md
+        run: |
+          gh release create "$TAG" release-files/* --verify-tag --title "$TAG" --notes "Release notes: $NOTES"

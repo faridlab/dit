@@ -448,6 +448,7 @@ apps/web/                               React + TypeScript UI
 scripts/
   install.sh                           the curl | bash installer
   build-macos-app.sh                   assembles DIT.app (CI runs it on release)
+  check-release-files.sh               no release goes public with a file missing
 packaging/
   homebrew/dit.rb                      the cask template for faridlab/homebrew-tap
   systemd/  caddy/                     the team server's example unit and Caddyfile
