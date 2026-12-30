@@ -62,7 +62,7 @@ edited to change its decision; a new record supersedes it. Start a new one from
 | [0033](0033-issue-relations-backlinks-and-the-dependency-graph.md) | Issue relations: indexed backlinks, a neighbourhood, and a dependency graph agents can walk |
 | [0034](0034-pointing-a-code-repository-at-its-workspace.md) | `dit -W <name> ai init` in a code repository points its agents at the workspace, in the personal `CLAUDE.local.md` |
 | [0035](0035-releases-from-a-public-repository-source-private.md) | Release binaries come from the public repository `faridlab/dit`; the source repository is private. *Superseded by 0044* |
-| [0044](0044-the-source-is-public-in-the-release-repository.md) | The source is public in `faridlab/dit`, beside the releases, as snapshots |
+| [0044](0044-the-source-is-public-in-the-release-repository.md) | The source is public in `faridlab/dit`, beside the releases, and developed there |
 
 ## Delivery, installing and the UI
 

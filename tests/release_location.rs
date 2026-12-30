@@ -1,7 +1,7 @@
 //! Where releases are published (ADR 0044): the public repository `faridlab/dit`.
 //!
-//! The development repository is private, so nobody else can download from it.
-//! Every place that tells a person or a program where to
+//! DIT was developed in a private repository before, and nobody else can download
+//! from that one. Every place that tells a person or a program where to
 //! fetch DIT has to name the public release repository, or `brew install`,
 //! `dit upgrade` and the tray's update link stop working for everyone. One test
 //! reads them all, so they cannot drift apart.
@@ -9,7 +9,7 @@
 use std::fs;
 
 const RELEASE_REPO: &str = "faridlab/dit";
-const DEVELOPMENT_REPO: &str = "faridlab/dit-cli";
+const FORMER_REPO: &str = "faridlab/dit-cli";
 
 fn read(path: &str) -> String {
     let text = fs::read_to_string(path).unwrap_or_default();
@@ -41,8 +41,8 @@ fn every_download_location_names_the_public_release_repository() {
             "{path} must fetch releases from {RELEASE_REPO}: expected `{expected}`"
         );
         assert!(
-            !text.contains(DEVELOPMENT_REPO),
-            "{path} still names the private development repository {DEVELOPMENT_REPO}"
+            !text.contains(FORMER_REPO),
+            "{path} still names the private former repository {FORMER_REPO}"
         );
     }
 }
@@ -59,18 +59,21 @@ fn the_one_line_install_reads_the_installer_from_the_public_release() {
     );
     let ci = read(".github/workflows/ci.yml");
     assert!(
-        ci.contains(&format!("repository: {RELEASE_REPO}\n"))
-            && ci.contains("            scripts/install.sh\n"),
-        "the release workflow must attach scripts/install.sh to the release in {RELEASE_REPO}"
+        ci.contains("            scripts/install.sh\n"),
+        "the release workflow must attach scripts/install.sh to the release"
     );
 }
 
 #[test]
-fn the_release_workflow_publishes_to_the_public_release_repository() {
+fn the_release_workflow_publishes_only_in_its_own_repository() {
     let ci = read(".github/workflows/ci.yml");
-    let to_release_repo = ci.matches(&format!("repository: {RELEASE_REPO}\n")).count();
+    let uploads = ci.matches("softprops/action-gh-release@").count();
+    assert_eq!(
+        uploads, 2,
+        "the tarballs and DIT.app with its cask are each uploaded once"
+    );
     assert!(
-        to_release_repo >= 2,
-        "both release jobs (the tarballs and DIT.app with its cask) must publish to {RELEASE_REPO}, found {to_release_repo}"
+        !ci.contains("repository: ") && !ci.contains("DIT_RELEASES_TOKEN"),
+        "a release is built and published in {RELEASE_REPO} itself, with no token for another repository"
     );
 }

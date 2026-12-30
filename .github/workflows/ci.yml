@@ -158,19 +158,9 @@ jobs:
       # `dit upgrade` refuses any release without this digest — the first
       # release to carry one is the first built after this step landed.
       - run: sha256sum dit-${{ matrix.target }}.tar.gz > dit-${{ matrix.target }}.tar.gz.sha256
+      # brew, `dit upgrade` and install.sh download from this release (ADR 0044).
       - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dit-${{ matrix.target }}.tar.gz
-            dit-${{ matrix.target }}.tar.gz.sha256
-      # The public repository (ADR 0044): brew, `dit upgrade` and install.sh
-      # download from here. Releases are built in the development repository.
-      # The upload above keeps the release in this repository too, which bridges
-      # installs that still check here; DIT_RELEASES_TOKEN may write to faridlab/dit.
-      - uses: softprops/action-gh-release@v2
-        with:
-          repository: faridlab/dit
-          token: ${{ secrets.DIT_RELEASES_TOKEN }}
           files: |
             dit-${{ matrix.target }}.tar.gz
             dit-${{ matrix.target }}.tar.gz.sha256
@@ -211,20 +201,9 @@ jobs:
               -e "s/sha256 \"SHA256\"/sha256 \"$sha\"/" \
               packaging/homebrew/dit.rb > dist/dit.rb
           grep -q "$sha" dist/dit.rb
+      # brew, `dit upgrade` and install.sh download from this release (ADR 0044).
       - uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/DIT-macos.zip
-            dist/DIT-macos.zip.sha256
-            dist/dit.rb
-      # The public repository (ADR 0044): brew, `dit upgrade` and install.sh
-      # download from here. Releases are built in the development repository.
-      # The upload above keeps the release in this repository too, which bridges
-      # installs that still check here; DIT_RELEASES_TOKEN may write to faridlab/dit.
-      - uses: softprops/action-gh-release@v2
-        with:
-          repository: faridlab/dit
-          token: ${{ secrets.DIT_RELEASES_TOKEN }}
           files: |
             dist/DIT-macos.zip
             dist/DIT-macos.zip.sha256

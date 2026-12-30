@@ -18,23 +18,25 @@ that history cannot be published.
 
 - The source is public in `faridlab/dit`, the repository people already install from. Install and
   update addresses do not change.
-- It is published as snapshots: one commit holds the whole source as it stands, on top of the
-  commits `faridlab/dit` already has. The history of `faridlab/dit-cli` stays private.
-- Development stays in `faridlab/dit-cli`. A new snapshot follows a release.
-- Issues and pull requests from outside go to `faridlab/dit`. An accepted pull request is applied to
-  `faridlab/dit-cli` with its author kept, and comes back with the next snapshot.
-- GitHub Actions stay off in `faridlab/dit`. Releases are built in `faridlab/dit-cli` and uploaded,
-  as in ADR 0035. Turning Actions on there needs the release jobs limited to one repository first,
-  or a tag would build the same release twice.
+- It starts with one commit that holds the whole source, on top of the commits `faridlab/dit`
+  already has. From then on DIT is developed there, commit by commit.
+- `faridlab/dit-cli` is archived: read-only and private, with its full history. Two repositories to
+  keep in step would only cause confusion.
+- Issues and pull requests go to `faridlab/dit`.
+- A release is built and published in `faridlab/dit` itself, so the workflow uploads each file once
+  and needs no token for another repository.
+- GitHub Actions start switched off there, as they were in `faridlab/dit-cli`. They have to be on
+  while a release is built.
 - `scripts/install.sh` builds from the public source when there is no binary for a platform;
   `DIT_SOURCE_URL` still points it elsewhere.
 
 ## Consequences
 
 - Anyone can read, build and change DIT under Apache-2.0. What was published cannot be taken back.
-- Public history is coarse: a snapshot says what changed in a release, not commit by commit.
+- The history before 2026-12-30 is only in the archived repository. A document that names an older
+  commit names one the public cannot open.
 - Nothing about a private project may enter the source, its tests or its documents.
-- Without Actions, checks on an outside pull request are run by the maintainer (`just check`).
+- While Actions are off, checks on a pull request are run by the maintainer (`just check`).
 
 Invariant check: none is touched. `dit upgrade` still connects only to the compile-time address of
 ADR 0035.
