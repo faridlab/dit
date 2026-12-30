@@ -19,7 +19,7 @@ vi.mock("../lib/queries", () => ({
     },
   }),
   useSchema: () => ({ data: undefined }),
-  useStatus: () => ({ data: { me: "farid", repo: "/home/me/kyntati" } }),
+  useStatus: () => ({ data: { me: "farid", repo: "/home/me/acme" } }),
 }));
 
 vi.mock("../lib/starred", () => ({
@@ -82,7 +82,7 @@ function panel(activity: ActivityId, route: Route) {
         onNavigate={(r) => went.push(r)}
         onFold={() => undefined}
         onOpenPalette={() => undefined}
-        workspace="kyntati"
+        workspace="acme"
         workspaceMenu={[]}
       >
         <PaneSection id="test.one" title="One">
