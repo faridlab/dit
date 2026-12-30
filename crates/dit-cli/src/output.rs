@@ -1,7 +1,34 @@
 //! Printing that several commands share: an issue's handle, an issue list,
 //! the board, one issue in full, and the status line.
 
+use std::io::{ErrorKind, Write};
+
 use dit_core::{Dit, IndexedIssue};
+
+/// What a shell reports for a program that a closed pipe ended (128 + SIGPIPE).
+const PIPE_CLOSED: i32 = 141;
+
+/// Write to standard output, for `print!` and `println!`. When the reader has
+/// closed the pipe there is nobody left to answer, so dit ends there quietly.
+pub(crate) fn to_stdout(text: std::fmt::Arguments<'_>, end: &str) {
+    let mut out = std::io::stdout().lock();
+    let written = out
+        .write_fmt(text)
+        .and_then(|()| out.write_all(end.as_bytes()));
+    if let Err(e) = written {
+        if e.kind() == ErrorKind::BrokenPipe {
+            std::process::exit(PIPE_CLOSED);
+        }
+        eprintln!("dit: cannot write the output: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// Write a line to standard error, for `eprintln!`. A message nobody can
+/// receive must not stop the work it is about.
+pub(crate) fn to_stderr(text: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr().lock(), "{text}");
+}
 
 /// The handle a human reads for an issue (ADR 0007): `#12` when the
 /// workspace numbered it, the short ref otherwise.

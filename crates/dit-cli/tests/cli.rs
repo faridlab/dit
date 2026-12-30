@@ -2360,6 +2360,32 @@ fn authored_text_cannot_forge_a_line_of_the_ready_list() {
     assert!(out.contains("--env 'staging; rm x'"), "{out:?}");
 }
 
+/// `dit … | head` closes the pipe while dit still writes. That is the
+/// reader's choice, not a crash.
+#[test]
+fn a_reader_that_stops_early_is_not_a_crash() {
+    let tmp = tempfile::tempdir().unwrap();
+    dit(tmp.path(), &["init"]);
+    let run = |stdout_closed: bool| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut cmd = command(tmp.path());
+        // Doctor writes many lines to standard output; an unknown issue
+        // writes one to standard error.
+        if stdout_closed {
+            cmd.arg("doctor").stdout(writer);
+            cmd.stderr(std::process::Stdio::piped());
+        } else {
+            cmd.args(["issue", "show", "#404"]).stderr(writer);
+        }
+        cmd.spawn().unwrap().wait_with_output().unwrap()
+    };
+    let out = run(true);
+    assert_eq!(stderr(&out), "");
+    assert_eq!(out.status.code(), Some(141), "as a shell reports SIGPIPE");
+    assert_eq!(run(false).status.code(), Some(2), "the usual exit code");
+}
+
 #[test]
 fn ready_prints_json_on_request() {
     let tmp = tempfile::tempdir().unwrap();

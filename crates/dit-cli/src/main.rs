@@ -2,10 +2,6 @@
 //! the server share exactly the same `dit-core`, so anything doable in the
 //! browser is doable in a terminal and vice versa.
 
-// The whole workspace bans printing so library crates stay silent; this
-// crate IS the printer, so the standard output macros are its job.
-#![allow(clippy::print_stdout, clippy::print_stderr)]
-
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -13,6 +9,20 @@ use dit_core::DitError;
 
 use crate::cli::{Cli, Command};
 use crate::commands::{ai, code, coordination, docs, flow, issues, maintenance, morse, workspace};
+
+// In place of the standard macros, which panic when the reader of a pipe has
+// closed it, as `dit list | head` does. Defined before the modules, so they
+// use these.
+macro_rules! print {
+    ($($text:tt)*) => { $crate::output::to_stdout(format_args!($($text)*), "") };
+}
+macro_rules! println {
+    () => { $crate::output::to_stdout(format_args!(""), "\n") };
+    ($($text:tt)*) => { $crate::output::to_stdout(format_args!($($text)*), "\n") };
+}
+macro_rules! eprintln {
+    ($($text:tt)*) => { $crate::output::to_stderr(format_args!($($text)*)) };
+}
 
 mod cli;
 mod commands;
