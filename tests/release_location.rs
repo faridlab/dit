@@ -1,7 +1,7 @@
-//! Where releases are published (ADR 0035): the public repository `faridlab/dit`.
+//! Where releases are published (ADR 0044): the public repository `faridlab/dit`.
 //!
-//! The source repository is private, so its releases cannot be downloaded by
-//! anyone without access. Every place that tells a person or a program where to
+//! The development repository is private, so nobody else can download from it.
+//! Every place that tells a person or a program where to
 //! fetch DIT has to name the public release repository, or `brew install`,
 //! `dit upgrade` and the tray's update link stop working for everyone. One test
 //! reads them all, so they cannot drift apart.
@@ -9,7 +9,7 @@
 use std::fs;
 
 const RELEASE_REPO: &str = "faridlab/dit";
-const SOURCE_REPO: &str = "faridlab/dit-cli";
+const DEVELOPMENT_REPO: &str = "faridlab/dit-cli";
 
 fn read(path: &str) -> String {
     let text = fs::read_to_string(path).unwrap_or_default();
@@ -41,8 +41,8 @@ fn every_download_location_names_the_public_release_repository() {
             "{path} must fetch releases from {RELEASE_REPO}: expected `{expected}`"
         );
         assert!(
-            !text.contains(SOURCE_REPO),
-            "{path} still names the private source repository {SOURCE_REPO}"
+            !text.contains(DEVELOPMENT_REPO),
+            "{path} still names the private development repository {DEVELOPMENT_REPO}"
         );
     }
 }

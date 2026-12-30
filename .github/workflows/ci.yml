@@ -163,8 +163,8 @@ jobs:
           files: |
             dit-${{ matrix.target }}.tar.gz
             dit-${{ matrix.target }}.tar.gz.sha256
-      # The public release repository (ADR 0035): the source repository is
-      # private, so brew, `dit upgrade` and install.sh download from here.
+      # The public repository (ADR 0044): brew, `dit upgrade` and install.sh
+      # download from here. Releases are built in the development repository.
       # The upload above keeps the release in this repository too, which bridges
       # installs that still check here; DIT_RELEASES_TOKEN may write to faridlab/dit.
       - uses: softprops/action-gh-release@v2
@@ -217,8 +217,8 @@ jobs:
             dist/DIT-macos.zip
             dist/DIT-macos.zip.sha256
             dist/dit.rb
-      # The public release repository (ADR 0035): the source repository is
-      # private, so brew, `dit upgrade` and install.sh download from here.
+      # The public repository (ADR 0044): brew, `dit upgrade` and install.sh
+      # download from here. Releases are built in the development repository.
       # The upload above keeps the release in this repository too, which bridges
       # installs that still check here; DIT_RELEASES_TOKEN may write to faridlab/dit.
       - uses: softprops/action-gh-release@v2

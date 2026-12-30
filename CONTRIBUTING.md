@@ -31,7 +31,7 @@ design change and needs an ADR, not a pull request.
 | git | 2.28 or newer | DIT runs git as a program; `dit doctor` reports an older one |
 
 ```bash
-git clone https://github.com/faridlab/dit-cli && cd dit-cli
+git clone https://github.com/faridlab/dit && cd dit
 rustup target add wasm32-unknown-unknown
 just check                       # every Rust gate — this must pass before you open a PR
 just wasm-build                  # once, and after any change to dit-parse or dit-wasm
