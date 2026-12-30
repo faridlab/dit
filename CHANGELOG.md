@@ -7,6 +7,7 @@ release have the details, and what to do before and after you upgrade.
 
 - A release becomes public only when all its files are there. While 0.23.0 was being published, the one-line install failed for a
   while.
+- The board, the issue list and the issue panel no longer call a finished issue overdue.
 
 ## [0.23.0] - 2026-12-30
 

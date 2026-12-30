@@ -43,19 +43,24 @@ describe("dueInfo", () => {
   const now = Date.parse("2026-09-13T10:00:00Z");
 
   it("escalates a date that has passed", () => {
-    expect(dueInfo("2026-09-11", now)).toMatchObject({ cls: "over", text: "2d overdue" });
+    expect(dueInfo("2026-09-11", false, now)).toMatchObject({ cls: "over", text: "2d overdue" });
   });
 
   it("calls today today, and the next three days soon", () => {
-    expect(dueInfo("2026-09-13", now)).toMatchObject({ cls: "soon", text: "due today" });
-    expect(dueInfo("2026-09-16", now)).toMatchObject({ cls: "soon", text: "due in 3d" });
+    expect(dueInfo("2026-09-13", false, now)).toMatchObject({ cls: "soon", text: "due today" });
+    expect(dueInfo("2026-09-16", false, now)).toMatchObject({ cls: "soon", text: "due in 3d" });
   });
 
   it("leaves a distant date quiet, spelled month-day", () => {
-    expect(dueInfo("2026-10-16", now)).toMatchObject({ cls: "", text: "due 10-16" });
+    expect(dueInfo("2026-10-16", false, now)).toMatchObject({ cls: "", text: "due 10-16" });
+  });
+
+  it("never calls a finished issue overdue or soon", () => {
+    expect(dueInfo("2026-09-11", true, now)).toMatchObject({ cls: "", text: "due 09-11" });
+    expect(dueInfo("2026-09-13", true, now)).toMatchObject({ cls: "", text: "due 09-13" });
   });
 
   it("has nothing to say without a date", () => {
-    expect(dueInfo(null, now)).toBeNull();
+    expect(dueInfo(null, false, now)).toBeNull();
   });
 });

@@ -23,10 +23,12 @@ export function relativeTime(iso: string, now: number = Date.now()): string {
 }
 
 /** Due copy and tone in one place: past due is critical, today and the
- *  next three days are soon, anything else is a quiet date. `null` when
- *  the issue has no due date, so callers render nothing rather than "—". */
+ *  next three days are soon, anything else is a quiet date. A finished
+ *  issue is never late, so its date is always quiet. `null` when the issue
+ *  has no due date, so callers render nothing rather than "—". */
 export function dueInfo(
   iso: string | null,
+  done: boolean,
   now: number = Date.now(),
 ): { cls: "over" | "soon" | ""; text: string; days: number } | null {
   if (!iso) return null;
@@ -34,10 +36,12 @@ export function dueInfo(
   const today = new Date(now).toISOString().slice(0, 10);
   const days = Math.round((Date.parse(day) - Date.parse(today)) / DAY);
   if (Number.isNaN(days)) return null;
+  const quiet = { cls: "" as const, text: `due ${day.slice(5)}`, days };
+  if (done) return quiet;
   if (days < 0) return { cls: "over", text: `${-days}d overdue`, days };
   if (days === 0) return { cls: "soon", text: "due today", days };
   if (days <= 3) return { cls: "soon", text: `due in ${days}d`, days };
-  return { cls: "", text: `due ${day.slice(5)}`, days };
+  return quiet;
 }
 
 export function fullTimestamp(iso: string): string {
@@ -138,26 +142,6 @@ export function typeBadgeClass(type: IssueType): string {
     default:
       return "bg-doing-bg text-doing-text";
   }
-}
-
-/** Due dates read as neutral until they are today — then they turn orange,
- * the only escalation color outside priorities. Past due escalates too. */
-export function dueTone(iso: string | null): string {
-  if (!iso) return "text-muted";
-  const today = new Date().toISOString().slice(0, 10);
-  return iso.slice(0, 10) <= today ? "text-warn-text" : "text-muted";
-}
-
-/** Compact due copy for dense rows: "today", "in 3d", "2d overdue". */
-export function dueText(iso: string | null): string {
-  if (!iso) return "—";
-  const today = new Date().toISOString().slice(0, 10);
-  const day = iso.slice(0, 10);
-  if (day === today) return "today";
-  const diff = Math.round((Date.parse(day) - Date.parse(today)) / 86_400_000);
-  if (Number.isNaN(diff)) return iso;
-  if (diff > 0) return `in ${diff}d`;
-  return `${-diff}d overdue`;
 }
 
 /** The context a piece of work happens in (@computer, @home, …), encoded as

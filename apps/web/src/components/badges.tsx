@@ -143,18 +143,21 @@ export function StatusPill({
   return <span className={cn("pill", cat, className)}>{text}</span>;
 }
 
-/** Due copy in the design's three tones. Renders nothing without a date
+/** Due copy in the design's three tones; `done` is whether the issue is
+ *  finished. Renders nothing without a date
  *  unless `placeholder` is given. */
 export function Due({
   iso,
+  done,
   placeholder,
   className,
 }: {
   iso: string | null;
+  done: boolean;
   placeholder?: string;
   className?: string;
 }) {
-  const info = dueInfo(iso);
+  const info = dueInfo(iso, done);
   if (!info) return placeholder ? <span className={cn("due", className)}>{placeholder}</span> : null;
   return (
     <span className={cn("due", info.cls, className)} title={iso ?? undefined}>
