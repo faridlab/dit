@@ -1,4 +1,4 @@
-unreleased `dit ai page <ref>` shows whole comments when they fit — run `dit issue show` after it only when the page says something was cut
+0.23.0 `dit ai page <ref>` shows whole comments when they fit — run `dit issue show` after it only when the page says something was cut
 0.22.0 `dit ai page <ref> --format json` — the context page as one JSON line: blockers, decisions and whether they stand, newest comments, and what was left out; exit 3 instead of an answer from an older state
 0.22.0 `dit ready --format json` — what is ready, and per issue whether `dit claim` by you would go through (`pickable`), why not, and the command
 0.22.0 an issue may hold an `ai_context` — `dit issue context show <ref>` prints it and `dit ai page` shows it first; write one only when asked to
