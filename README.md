@@ -1,141 +1,406 @@
 # DIT — Done in Git
 
-> Project management that lives in your repo. Git isn't just the sync layer —
-> it's the database, the audit log, and the permission system.
+**Plan it. Prove it. Done in Git.**
 
-DIT stores issues, epics, documents, and changelogs as Markdown files inside a
-git repo. A fast local index answers queries; a frontmatter-aware merge driver
-merges two people's edits to the same issue field-by-field; one `dit` binary
-serves the browser UI itself. No server to run, no account to create — every
-clone is the whole workspace.
+Project management that lives in your repo, built for developers and the AI
+agents working beside them. Tasks, docs, plans and API proofs are Markdown
+files in git. Every change is one commit. One local binary serves the
+terminal and the browser: no server to run, no account to create.
 
-Roughly: **Jira + Confluence + GitLens, merged, running locally, with git as
-the database.**
+https://github.com/user-attachments/assets/c0d8a26e-35c0-49c5-971b-5082a2fe9d86
 
-## Status
+This repository holds DIT's source code and its releases: the macOS app, the
+command-line binaries and the installer.
 
-Used every day on real workspaces. The command line, the browser UI, the merge
-driver, a team server, API scenarios (Morse), the code map and the guide for AI
-agents all work. DIT is not at 1.0 yet: a new version may change the file
-format, and brings a migration when it does. See [`DESIGN.md`](DESIGN.md) §10
-for the roadmap.
+DIT is used every day on real workspaces, and is not at 1.0 yet: a new version
+may change the file format, and brings a migration when it does.
+
+## Why DIT
+
+When AI agents and developers share a codebase, the plan usually lives in a
+chat thread. Two sessions pick the same task. A screen is built on an endpoint
+that doesn't exist yet. Every agent burns tokens grepping its way around the
+code.
+
+Git already gives you what a tracker builds from scratch, so DIT uses git as
+the database:
+
+| You need | Git already has it |
+|---|---|
+| Change history | `git log`, `git blame` |
+| Who changed what | every commit has an author |
+| Sync and offline work | every clone is the whole workspace |
+| Review | pull requests |
+| Permissions | who can push |
+| Backup | every clone, again |
+
+Issues, docs, flows and API scenarios are plain Markdown in your repository,
+readable in any editor and diffable in any pull request. A local index makes
+queries fast; it is rebuilt from git at any time and is never the truth.
+
+## The core three
+
+### `dit flow`: orchestrate people and AI agents
+
+One plan that every session, human or agent, reads before it starts and
+writes to as it works.
+
+- **Lanes and claims.** Each work stream is a lane. `dit claim` marks a task
+  as yours, and a claim expires when a session goes quiet, so nothing stays
+  locked by an agent that stopped.
+- **Readiness is computed, never typed.** `dit ready --lane frontend` lists
+  what can start right now. `blocked_by` gates work; `fed_by` draws a handoff
+  and blocks nothing.
+- **The whole picture in one command.** `dit flow show` prints every issue by
+  stage and lane, who holds what, and the critical path. The browser draws it
+  as a diagram.
+- **Nobody has to be asked.** A question on an issue lands in that lane's
+  `dit inbox`.
+- **Every agent reads the same rules.** `dit ai init` writes the agent guide,
+  and `dit ai spec` prints it from the binary you run, so the guide never
+  drifts from the tool.
+
+```console
+$ dit ready --lane frontend
+#6   frontend  Place order button and confirmation screen
+
+held until proven (blockers are through; the seam is not):
+#7   frontend  Pay by card step
+     needs pay-intent: not proven on local
+```
+
+### `dit morse`: prove your API seams before you build on them
+
+"Done on the board, 404 on staging" stops here. Morse keeps API scenarios in
+your docs, pinned to the OpenAPI spec they were written against.
+
+- **Declarative chains, no scripts.** Steps call operations from the spec,
+  check `expect`, and `capture` values for the next step. A scenario is a
+  fence in any Markdown document, reviewed in pull requests like code.
+- **Proof is recorded, and only on green.** `dit morse sync <scenario> --env
+  <name>` fires the chain and, only when every step passes, records where and
+  when it was proven. When the spec moves, the proof goes stale and says so.
+- **Seams gate work.** Mark an issue `needs_scenarios=place-order`, and with
+  `proof: required` it stays out of `dit ready` until that scenario holds on
+  the environment that lane uses.
+- **Run it in the browser.** Pick an environment, press Run, and see every
+  step checked.
+- **Safe in a shared repo.** Nothing fires on its own; requests go only to
+  hosts your machine allowed; environments and secrets stay in a gitignored
+  file. Bring existing work in with `dit morse import curl` or
+  `dit morse import postman`.
+- **Catch the 404 before it ships.** `dit code api` reads every path your
+  frontend calls against the specs and lists the calls no spec describes.
+
+### `dit code`: give agents a map, not a grep
+
+A code map of TypeScript, Rust and Kotlin, derived from git at HEAD: who
+imports a file, what it uses, how two files connect, where a question is
+answered. One call, a fraction of the tokens.
+
+```console
+$ dit code users useResourceList     # who breaks if this changes
+$ dit code path AppShell tokenStore
+$ dit code where token refresh
+```
+
+Four questions an agent asks before a change, answered with grep, graphify
+and `dit code` on a 6,371-file React and TypeScript app:
+
+| Question | grep | graphify | dit code |
+|---|---:|---:|---:|
+| Who imports `useResourceList`? | 1,889 tokens | 1,598 tokens, 28 of 30 | **286 tokens, 30 of 30** |
+| What does `OrderListPage.tsx` import? | 358 tokens, unresolved | 481 tokens, 13 of 16 | **201 tokens, 16 of 16** |
+| How does `AppShell` reach `tokenStore`? | can't answer | 37 tokens | **21 tokens** |
+| Where is token refresh handled? | 5,283 tokens | 1,609 tokens | **154 tokens** |
+
+- **The cheapest correct answer on 4 of 4 questions**, and 34× fewer tokens
+  than grep on the question asked in words.
+- **Never stale.** Every command brings the map up to HEAD first, in 0.15 s
+  when nothing changed (graphify's update took 84 s).
+- **Zero cost until asked.** No agent hook is installed, so it adds 0 tokens
+  to calls that don't use it.
+- **Works in any git repository**, with no setup.
+
+<sub>Measured 2026-09-27 with dit 0.9.0. Tokens are bytes ÷ 4 for every tool;
+an answer that misses part of the result cannot win, however small.</sub>
+
+## Everything else, built in
+
+**Work**
+- A board with one column per status; drag a card and a commit lands.
+- Home: what changed, what waits on you, and a one-line capture bar.
+- Search in words or DQL (`status != done AND lane = frontend`), saved as views.
+- Relations both ways, drawn as a graph: what an issue waits on, what waits on
+  it, its epic, and every `[[#6]]` link.
+- Epics with progress derived from their children.
+
+**Plan**
+- Timeline: every change from git history, and the board as it stood on any
+  date or release.
+- Roadmap of epics and releases.
+- Gantt: drag a bar and the dates change in the file, as a commit, with the
+  critical path drawn.
+
+**Docs**
+- Pages from 11 templates: BRD, PRD, SRS, FSD, business flow, TSD, data
+  model, API contract, ADR, test plan and release notes.
+- Edited in place in the browser, saved as Markdown commits, linked to issues.
+- Images attached in plain git.
+
+**Git-native**
+- A merge driver that merges two edits to one issue field by field. Both
+  changes land; only a real clash asks a person.
+- `dit sync` fetches, rebases and pushes. Switch on background sync and every
+  machine you work from stays current on its own.
+- `dit doctor` checks everything that silently breaks a workspace.
+- Works offline. Every clone is the whole workspace.
+
+**One binary**
+- The terminal and the browser work on the same workspace at once.
+- `dit ui --all` serves every workspace on your machine; on macOS a menu bar
+  app starts it, on Linux you run it from a terminal.
+- The browser UI stays on `127.0.0.1` and opens with a per-session token.
+
+## Quick start
+
+```bash
+mkdir my-tracker && cd my-tracker   # any git repo becomes the workspace
+dit init                             # git init, merge driver, README
+dit issue new "Fix the login flow" -P p1
+dit list "status != done"
+dit ui                               # the board, flows, docs and Morse in your browser
+```
 
 ## Install
 
-**On a Mac, without the terminal afterwards** — the DIT app lives in the menu
-bar, starts and stops DIT, and opens it in your browser:
+**macOS app (menu bar), with Homebrew:**
 
 ```bash
 brew install --cask faridlab/tap/dit
 ```
 
-Then open **DIT** from Applications. The first page asks for a name for your
-first workspace; nothing else to set up. The cask also puts `dit` on your
-`PATH`. (DIT is not notarized by Apple yet, so the cask clears macOS's
-download quarantine from DIT's own app — see ADR 0029. A zip downloaded from
-the releases page in a browser instead needs System Settings → Privacy &
-Security → Open Anyway once.)
+This installs `DIT.app` and puts `dit` on your `PATH`.
 
-**The command line, any platform.** Requires git. The installer downloads a release binary for your platform and
-installs it only if it matches the SHA-256 published beside it. On Linux it picks the glibc build where glibc is 2.39 or
-newer and the static musl build everywhere else (older distributions, Alpine). Where there is no release binary it
-builds from source, which needs access to the source repository (`DIT_SOURCE_URL`):
+**Command line, macOS or Linux:**
 
 ```bash
 curl -fsSL https://github.com/faridlab/dit/releases/latest/download/install.sh | bash
 ```
 
-From source, with access to the source repository (it is private; releases come from
-[faridlab/dit](https://github.com/faridlab/dit), see ADR 0035):
+The installer downloads the release binary for your platform and installs it
+only if it matches the SHA-256 published beside it. On Linux it picks the
+glibc build where glibc is 2.39 or newer, and the static build everywhere
+else.
+
+**By hand:** download the archive for your platform from the
+[latest release](https://github.com/faridlab/dit/releases/latest), check it
+against its `.sha256` file, and put `dit` on your `PATH`.
+
+| Platform | Archive |
+|---|---|
+| macOS, Apple silicon | `dit-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `dit-x86_64-apple-darwin.tar.gz` |
+| Linux, x86_64, glibc 2.39+ | `dit-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux, arm64, glibc 2.39+ | `dit-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux, x86_64, any (static) | `dit-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, arm64, any (static) | `dit-aarch64-unknown-linux-musl.tar.gz` |
+| macOS app | `DIT-macos.zip` |
+
+### From source
+
+You need Rust 1.89 or newer with the `wasm32-unknown-unknown` target, Node.js 22,
+[`just`](https://github.com/casey/just) and
+[`wasm-pack`](https://rustwasm.github.io/wasm-pack/).
 
 ```bash
-git clone https://github.com/faridlab/dit-cli
-cd dit-cli
-npm ci --prefix apps/web && npm run build --prefix apps/web   # embeds the UI
+git clone https://github.com/faridlab/dit && cd dit
+just wasm-build                  # the editor's Markdown bridge
+npm ci --prefix apps/web && npm run build --prefix apps/web
 cargo install --path crates/dit-cli --features embed-ui --locked
 ```
 
-Without the npm step the binary still works from the terminal — `dit ui` just
-won't serve pages until it is built with `--features embed-ui`.
+For the command line alone, `cargo install --path crates/dit-cli --locked` is
+enough: everything works except the browser UI.
 
-## 30-second quickstart
+### On Linux
+
+**Requirements**
+
+- Any distribution. The glibc builds need glibc 2.39 (Ubuntu 24.04,
+  Debian 13, Fedora 40, or later); everywhere else — Ubuntu 22.04, Debian 12,
+  Alpine — the installer picks the static build, which has no such need.
+- git 2.28 or newer, and `bash` and `curl` for the installer.
+
+**Where it goes.** The installer puts `dit` in `~/.cargo/bin` if that folder
+exists, otherwise in `~/.local/bin`, and tells you when that folder is not on
+your `PATH`.
+
+**Running the browser UI.** There is no menu bar app on Linux. Run the server
+from a terminal and leave it open:
 
 ```bash
-mkdir my-tracker && cd my-tracker   # any git repo becomes the workspace
-dit init                             # git init, merge driver, README
-dit issue new "Fix the login flow" -P p1 -a budi -l area:auth
-dit list "status != done AND assignee = @me"
-dit ui                               # board, detail, DQL search — in the browser
+dit ui --all        # every workspace on this machine, at http://127.0.0.1:7700
 ```
 
-Everything you just made is Markdown — `issues/`, `docs/`, `notes/`, `changelogs/` at the
-root, machinery in `.dit/` — one commit per change. Push it, clone it elsewhere, and the
-workspace travels with the repo.
+It opens your browser with `xdg-open`. Stop it with Ctrl-C. To keep a workspace
+synced without the UI, run `dit sync --watch` instead (see below).
 
-## Merging is the product
+**Notifications.** In the browser, open **Settings → Notifications → Notify
+me**. While the DIT tab is in the background, you are told when another
+session or machine finishes an issue, makes one ready to pick, or comments.
 
-Two people edit the same issue on different machines. Both `dit sync`. The
-merge driver reads the frontmatter on all three sides and merges field-by-field:
-status moved by one, assignee by the other — both land. Only a genuine edit to
-the same field leaves conflict markers, as a state git already knows how to
-finish, never a corrupt file.
+## Work from more than one machine
 
-## Commands at a glance
+A laptop and a desktop, or a Mac and a Linux PC, can share one workspace.
+Git carries everything: no extra server, no account. Push the workspace to
+any git remote you both can reach, then on each machine:
 
-| Category | Command | What it does |
-| --- | --- | --- |
-| **Workspace** | `dit init` | Make the current directory a workspace: git init, merge driver, README. |
-|  | `dit doctor` | Check everything that silently breaks a workspace when wrong. |
-|  | `dit status` | Branch, head and working-tree state. |
-|  | `dit sync` | Fetch, rebase onto the remote, push. Exits 1 when files need a human. `--watch` keeps doing it until stopped. |
-|  | `dit reindex` | Rebuild the local index from git. |
-|  | `dit install-driver` | Register this binary as the repository's merge driver. |
-|  | `dit workspace list \| current \| new \| add \| use \| remove \| sync` | The workspaces on this machine; `current` names the one a command acts on, `-W <name>` picks another. `sync <name> on` syncs it in the background while `dit ui` or the menu bar app runs. |
-| **Issues** | `dit issue new <title>` | Create — kind, status, priority, assignees, labels, estimate, body. |
-|  | `dit issue show <ref>` | One issue: fields, body, comments, field history. |
-|  | `dit issue set <ref> field=value…` | Change fields, e.g. `status=done labels=a,b`. |
-|  | `dit issue comment <ref> <text>` | Add a comment. |
-|  | `dit list [DQL]` | List issues matching a query; no query = all. |
-|  | `dit board` | The board: one column per workflow status. |
-| **Coordination** | `dit ready`, `dit claim`, `dit inbox`, `dit wait` | What a lane can start, exclusive intent on an issue, the threads waiting on a lane, and blocking until one of those holds — another machine's work included. |
-|  | `dit flow [name]` | Orchestration flows: issues sharing a name, as stages. |
-| **Documents** | `dit docs templates` | The kinds of document — BRD, PRD, SRS, FSD, business flow, TSD, data model, API contract, ADR, test plan, release notes. |
-|  | `dit docs new <kind> <title>` | Make a page from a template, placed in its stage folder. |
-| **API scenarios** | `dit morse check \| run \| sync \| send` | Morse: scenarios pinned to OpenAPI specs — is each still true, and prove it against an environment. |
-|  | `dit morse import \| env` | Bring in cURL or Postman; set this machine's environments. |
-| **Code** | `dit code users <file\|symbol>` | Who imports it — in any git repository, no setup ([docs/code-map.md](docs/code-map.md)). |
-|  | `dit code uses \| path \| where \| hubs \| explain` | What it depends on, how two files connect, which files answer a question. |
-| **UI** | `dit ui [--all]` | Serve this workspace — or, with `--all`, every workspace on this machine — to the browser. |
-|  | `dit serve --public-url <url> [--init \| --reset-password <alias>]` | Run a team server (ADR 0037): one team's workspaces at a public URL behind a TLS proxy, with sign-in, roles, and every change committed in its person's name. `--init` prints the link that makes the first admin; `--reset-password` prints one for an admin nobody can help. Install, backup and repair: [docs/team-server.md](docs/team-server.md). |
-| **AI agents** | `dit ai init`, `dit ai spec [topic]` | Write the agent guide into a workspace, or point a code repository's agents at one (`dit -W <name> ai init`); print the guide, or one topic of it. |
-| **Install** | `dit upgrade [--check]` | Update a binary installed by the script; a Homebrew install updates with `brew upgrade --cask dit`. |
+```bash
+git clone <your-workspace-remote> && cd <workspace>
+dit install-driver                   # register the merge driver; sync refuses to run without it
+dit workspace add . --name <name>
+dit workspace sync <name> on         # sync in the background while dit ui runs
+export DIT_ME=<you>-<machine>        # one name per machine, e.g. farid-mac and farid-pc
+```
 
-`dit ui` serves on 127.0.0.1, authenticates with a per-session token it
-prints (and puts in the URL fragment once), and opens the browser. The same
-workspace can be worked from the terminal and the browser at once — both go
-through one `dit-core`.
+- **Background sync** pulls every 15 seconds and pushes a few seconds after
+  each commit, for as long as `dit ui` (or the macOS menu bar app) runs. On a
+  machine without the UI, `dit sync --watch` does the same in a terminal. It
+  is switched on per machine, never by the repository.
+- **AI sessions don't poll.** `dit wait ready --lane <lane>` or
+  `dit wait '#12'` blocks until that holds, then prints what other sessions
+  finished and what became ready. Run it in the background.
+- **When something stops it**, such as an uncommitted file or a merge
+  conflict, `dit doctor` says what and where.
 
-## Why
+A separate `DIT_ME` per machine matters: claims and "what changed while I
+waited" both go by that name.
 
-Git already provides, for free, what Jira built from scratch and sells:
+## Run a team server
 
-| Need | What Jira built | What git already has |
-|---|---|---|
-| Change history | An activity log table | `git log`, `git blame` |
-| Who changed what | An audit table | Author + committer + signature |
-| Multi-device sync | A server + API | `fetch` / `push` |
-| Offline work | Nothing | Native |
-| Reviewing changes | Approval workflows | Pull requests |
-| Permissions | Custom RBAC | Git host permissions + CODEOWNERS |
-| Backup | A paid service | Every clone is a full backup |
+One DIT for a whole team, on a server: everyone opens a URL and signs in, and
+every change is saved in their name — product people, designers and clients
+never install anything or see git. Developers and their AI sessions keep
+working from their own clones; the server is one more clone that syncs with
+your team's GitHub or GitLab.
 
-## Documents
+You need a Linux server, a domain name pointing at it, and
+[Caddy](https://caddyserver.com) for HTTPS. The steps below are for
+Debian or Ubuntu.
+
+**1. A user for DIT, and DIT for that user.**
+
+```bash
+sudo apt-get install -y git curl
+sudo useradd --system --create-home --home-dir /var/lib/dit --shell /usr/sbin/nologin dit
+curl -fsSL https://github.com/faridlab/dit/releases/latest/download/install.sh -o /tmp/install-dit.sh
+sudo -H -u dit bash /tmp/install-dit.sh          # installs /var/lib/dit/.local/bin/dit
+```
+
+**2. The workspace, from your forge.** Give the server its own key, add it
+to the repository as a deploy key *with write access*, then clone:
+
+```bash
+sudo -H -u dit mkdir -p /var/lib/dit/.ssh /var/lib/dit/workspaces
+sudo -H -u dit ssh-keygen -t ed25519 -N "" -f /var/lib/dit/.ssh/id_ed25519
+sudo cat /var/lib/dit/.ssh/id_ed25519.pub         # paste as a deploy key
+sudo -H -u dit git clone git@github.com:acme/plan.git /var/lib/dit/workspaces/plan
+sudo -H -u dit bash -c 'cd ~/workspaces/plan && ~/.local/bin/dit install-driver &&
+  ~/.local/bin/dit workspace add . --name plan && ~/.local/bin/dit workspace sync plan on'
+```
+
+**3. HTTPS with Caddy.** In `/etc/caddy/Caddyfile`, then `sudo systemctl reload caddy`:
+
+```
+dit.example.com {
+	reverse_proxy 127.0.0.1:7700
+}
+```
+
+**4. The first admin.** Run the server once by hand with `--init`; it prints a
+link, valid for an hour, that makes you its admin. Open it, then stop the
+server with Ctrl-C.
+
+```bash
+sudo -H -u dit /var/lib/dit/.local/bin/dit serve --public-url https://dit.example.com \
+  --root /var/lib/dit/workspaces --init
+```
+
+**5. Keep it running.** `/etc/systemd/system/dit.service`, then
+`sudo systemctl enable --now dit`:
+
+```ini
+[Unit]
+Description=DIT team server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=dit
+Group=dit
+Environment=HOME=/var/lib/dit
+WorkingDirectory=/var/lib/dit
+ExecStart=/var/lib/dit/.local/bin/dit serve --public-url https://dit.example.com --root /var/lib/dit/workspaces
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/dit
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Leave `--init` out of the service: it only works while nobody has an account.
+
+**Adding more workspaces** needs no terminal: in DIT, **Settings → Workspaces
+→ Show the deploy key** (add it to the repository, with write access), then
+**Add workspace** with its name and `git@github.com:acme/another.git`. The
+list there says when a workspace's sync needs attention. Step 2 above is the
+same thing from a terminal, for the first one.
+
+**6. Invite the team.** In DIT, **Settings → People → Make invite link**,
+choose a role, and send the link. *Viewers* read everything, *members* work on
+issues and docs, *admins* also manage people. A link works once, for 7 days.
+
+A team server is deliberately less capable than DIT on your own machine: it
+never sends Morse requests (prove scenarios from your machine with
+`dit morse sync`), keeps no one's environment secrets, and reads only its
+workspaces' own repositories.
+
+The full guide, with backup, repair and troubleshooting, is
+[docs/team-server.md](docs/team-server.md).
+
+**Upgrade:**
+
+```bash
+sudo -H -u dit /var/lib/dit/.local/bin/dit upgrade && sudo systemctl restart dit
+```
+
+## Update
+
+```bash
+dit upgrade          # the command line installed by the installer or by hand
+brew upgrade --cask dit
+```
+
+## Report a problem or ask for a feature
+
+Open an [issue](https://github.com/faridlab/dit/issues/new/choose) here. Include
+`dit --version` and how you installed DIT. To report a security problem, follow
+[SECURITY.md](SECURITY.md) instead.
+
+## Contribute
+
+Start with [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 | File | What it is |
 |---|---|
 | [`DESIGN.md`](DESIGN.md) | What is being built and why, with a table of contents and glossary. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | How code is written and changed. Eleven invariants, dependency rules, TDD policy. |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Setup, the checks, commits and pull requests. **Start here to contribute.** |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Setup, the checks, commits and pull requests. |
 | [`docs/module-map.md`](docs/module-map.md) | Where a change belongs, by what it is about. |
 | [`docs/adr/`](docs/adr/README.md) | The decisions taken so far, by topic. |
 | [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md) | Operating instructions for AI coding agents. |
@@ -190,4 +455,8 @@ packaging/
 
 ## License
 
-Apache-2.0
+[Apache-2.0](LICENSE)
+
+---
+
+**#DIT · #weDitit** — Plan it. Prove it. Done in Git.

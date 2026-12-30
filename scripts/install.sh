@@ -33,28 +33,28 @@ install_to() {
 }
 
 # --- build from source ---------------------------------------------------------
-# The fallback when no release matches. With npm available the web UI is built
-# and embedded, giving a binary that serves the browser UI; without npm the
+# The fallback when no release matches. With npm and wasm-pack the web UI is
+# built and embedded, giving a binary that serves the browser UI; otherwise the
 # binary is CLI-only until rebuilt with --features embed-ui.
 
 build_from_source() {
   command -v git >/dev/null 2>&1 || die "git is required to build from source"
   command -v cargo >/dev/null 2>&1 || die "cargo is required to build from source (https://rustup.rs)"
 
-  # The source repository is private (ADR 0035); ${repo} carries only releases.
-  # Someone with access to the source points DIT_SOURCE_URL at a clone URL.
-  local source_url="${DIT_SOURCE_URL:-}"
-  [ -n "$source_url" ] || die "no prebuilt release for this platform, and DIT's source is not public: set DIT_SOURCE_URL to a git URL of the source you can access"
+  # DIT_SOURCE_URL builds from another clone URL, such as a fork.
+  local source_url="${DIT_SOURCE_URL:-$repo_url}"
   local src="$tmpdir/dit-src"
   git clone --depth 1 --quiet "$source_url" "$src"
 
   local features=""
-  if command -v npm >/dev/null 2>&1; then
-    say "building the web UI (npm found)"
+  if command -v npm >/dev/null 2>&1 && command -v wasm-pack >/dev/null 2>&1; then
+    say "building the web UI (npm and wasm-pack found)"
+    (cd "$src/crates/dit-wasm" &&
+      wasm-pack build . --target web --out-name dit_wasm --no-pack --out-dir ../../apps/web/src/editor/wasm)
     (cd "$src" && npm ci --prefix apps/web && npm run build --prefix apps/web)
     features="--features embed-ui"
   else
-    say "npm not found — building without the embedded UI ('dit ui' will not serve pages)"
+    say "npm or wasm-pack not found — building without the embedded UI ('dit ui' will not serve pages)"
   fi
 
   # shellcheck disable=SC2086

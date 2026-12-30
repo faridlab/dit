@@ -39,7 +39,7 @@ workspace = true
 version    = "0.22.0"
 edition    = "2021"
 license    = "Apache-2.0"
-repository = "https://github.com/faridlab/dit-cli"
+repository = "https://github.com/faridlab/dit"
 # 1.89 for `File::try_lock`, which the write lock needs (DESIGN.md §9, Risk #19).
 rust-version = "1.89"
 

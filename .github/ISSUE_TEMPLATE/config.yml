@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Report a problem as a DIT user
-    url: https://github.com/faridlab/dit/issues/new/choose
-    about: Public bug reports and feature requests live in the release repository.
+  - name: Install and update DIT
+    url: https://github.com/faridlab/dit#install
+    about: Homebrew, the install script, and the release downloads.
   - name: Contributing guide
-    url: https://github.com/faridlab/dit-cli/blob/main/CONTRIBUTING.md
+    url: https://github.com/faridlab/dit/blob/main/CONTRIBUTING.md
     about: Setup, the checks, and how pull requests are reviewed.

@@ -25,8 +25,8 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
-// Releases are published from the public repository faridlab/dit (ADR 0035):
-// the source repository is private, and its releases cannot be fetched without access.
+// Releases are published in the public repository faridlab/dit (ADR 0044),
+// so anyone can fetch them without an account.
 const REPO_API: &str = "https://api.github.com/repos/faridlab/dit";
 const USER_AGENT: &str = concat!(
     "dit/",
