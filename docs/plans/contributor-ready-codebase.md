@@ -202,7 +202,7 @@ own documents.
 
 This repository is not a DIT workspace (its `.dit/` holds only the code map index), so it needs no
 `docs/dit-for-agents.md`: agents working on DIT's own code follow `CLAUDE.md`. Workspaces that use DIT
-refresh their agent guide with `dit ai init`; acme-dit's was still written by DIT 0.8.0.
+refresh their agent guide with `dit ai init`; the pilot workspace's was still written by DIT 0.8.0.
 
 Once phase 0 lands, 10–15 small, mechanical tasks from W5 and W6 are marked as good first issues.
 

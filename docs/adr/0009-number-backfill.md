@@ -12,7 +12,7 @@ ADR 0007 assigned `number:` **going forward** — at creation under `numbering:
 local`, on merge under `on-merge`. That leaves two classes of issue permanently
 unnumbered:
 
-- every issue in a workspace that predates ADR 0007 (the acme-dit pilot: 30
+- every issue in a workspace that predates ADR 0007 (the pilot workspace: 30
   issues, zero numbers), and
 - every issue created before a workspace switched `on-merge` → `local`.
 

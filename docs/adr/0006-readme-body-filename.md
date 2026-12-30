@@ -51,7 +51,7 @@ as an issue or doc page.
 ## Verification
 
 The forge-rendering claims are about hosted web UIs, not git — they cannot be
-verified from a terminal. They are to be confirmed on the `acme-dit` pilot
+verified from a terminal. They are to be confirmed on the pilot workspace
 push after migration: browse into an issue folder on GitHub and observe the
 frontmatter table + body rendering below the listing. If any claim fails there,
 this ADR is revisited before the format freezes.

@@ -48,7 +48,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// on macOS the kqueue backend costs one file descriptor per watched path,
 /// so a recursive shard watch on a real workspace burns hundreds of fds and
 /// wedges the server against the default 256-descriptor limit — found live
-/// when a acme-dit `dit ui` stopped answering. Refs are dozens of paths at
+/// when a workspace's `dit ui` stopped answering. Refs are dozens of paths at
 /// most, which keeps the watch set bounded on every platform (Linux inotify
 /// spends no fd per watch, but bounded is bounded).
 pub fn spawn(dit: Arc<Mutex<Dit>>) -> mpsc::Receiver<()> {

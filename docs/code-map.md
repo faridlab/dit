@@ -114,7 +114,7 @@ resolved: such routes keep their in-file path.
   Generated files are hidden until you ask for them, tests can be hidden, and a minimum
   number of importers thins the picture; hover a file to light its neighbours, click it to
   focus it, click a folder in the legend to isolate its cluster. The 6,296 files and 17,653
-  imports of acme-webapp settle in under five seconds.
+  imports of a real webapp settle in under five seconds.
 - **Focus view.** One file between the files that import it and the files it imports, the
   twelve most depended-on on each side first, with what it defines, the packages it uses,
   and — in a workspace with registered specs — every API path it calls: the operation it
@@ -132,10 +132,10 @@ computes from the source itself — never from any tool's output. Tokens are est
 bytes ÷ 4, the same for every tool. A row's winner is the cheapest answer that is
 correct and complete: an answer that misses part of the key cannot win, however small.
 
-The run below: acme-webapp (6,371 tracked files, React and TypeScript), dit 0.9.0,
+The run below: a private webapp (6,371 tracked files, React and TypeScript; names of files changed
+here), dit 0.9.0,
 dit 0.8.0 as the baseline, graphify's code graph (`graphify update`), 2026-09-27 on a
-shared machine at load average 4–14. The raw output is
-[`bench/code-map/RESULTS.md`](../bench/code-map/RESULTS.md).
+shared machine at load average 4–14.
 
 ### The questions
 
@@ -151,31 +151,23 @@ a breadth-first slice under a ~2,000-token budget and says when it truncated —
 709 nodes — so a complete answer can take another call; `explain` on the symbol listed
 17 of the 30 importing files among its edges.
 
-### Python on acme-backend, against fair baselines (2026-10)
+### Python, against fair baselines (2026-10)
 
-The acme run above races full-text grep, which no one would use for a name question. The
-Python run races what an agent would actually type — for `where`, a path grep (`git
-ls-files | grep`), because `where` matches names and paths only; for `users`, `git grep
--lw`, the files that mention the name — plus the full-text grep for scale. The key is
-computed from the source with Python's `ast` module, never from any tool's output: it
-says 65 files import `OrderService`; dit answered 65 of 65. The raw output is
-[`bench/code-map/RESULTS-acme.md`](../bench/code-map/RESULTS-acme.md) (1,842 tracked
-files, `dev`, 2026-10-23).
+The run above races full-text grep, which no one would use for a name question. A second run, on
+a private Python service of 1,842 files, raced what an agent would actually type: for `where` a
+path grep, for `users` `git grep -lw`. `dit code` found 65 of 65 importers and every import.
 
 | Question | Fair baseline | dit code | Cheapest correct |
 |---|---|---|---|
-| Who imports `OrderService` | `grep -lw` 1,086 tokens, 65 importers among the mentions | 1,041 tokens, 65 of 65 importers | **dit**, barely — the sizes tie; the difference is importers only, no checking which file merely mentions the name |
-| What `list_orders.py` imports | import-block grep 178 tokens, specifiers unresolved | 242 tokens, 11 of 11, resolved to files | **grep** — dit's value is the files, not the size |
-| How the orders router reaches the order repository | none (several whole-file reads, 1,000+ tokens each) | 84 tokens, a chain of 3 hops | **dit** — grep has no equivalent |
-| Where is the export gate | path grep 312 tokens, unranked | 442 tokens, defining file ranked first | **path grep** — dit's value is the ranking and the defined names, not the size |
+| Who imports a class | `grep -lw` 1,086 tokens | 1,041 tokens | **dit**, barely: importers only, no checking which file merely mentions the name |
+| What a file imports | import-block grep 178 tokens, unresolved | 242 tokens, resolved to files | **grep**: dit's value is the files, not the size |
+| How one file reaches another | none (several whole-file reads, 1,000+ tokens each) | 84 tokens, a chain of 3 hops | **dit**: grep has no equivalent |
+| Where something is handled | path grep 312 tokens, unranked | 442 tokens, defining file ranked first | **path grep**: dit's value is the ranking |
 
 The honest summary the numbers support: `users` and `where` are about the size of their
 fair grep baselines — the gain is quality (importers only, ranked, names shown), not
 tokens. `uses` is slightly larger than its grep and worth it only when the resolved files
 save a follow-up. `path` and `hubs` are the questions grep cannot answer at all.
-
-Keeping the map current on this repository: cold build 2.6 s, warm refresh 0.31 s, 40
-commits back 1.09 s, and return 0.71 s.
 
 ### Keeping the map current
 
@@ -221,13 +213,12 @@ Running it found three costs in `dit code` itself, fixed in 0.9.0:
 
 ```bash
 python3 bench/code-map/bench.py --repo <repo> --dit target/release/dit \
-  --dit-baseline <older dit> --graphify <graphify> --preset webapp|service \
-  --out bench/code-map/RESULTS.md
+  --dit-baseline <older dit> --graphify <graphify> --questions questions.json \
+  --out RESULTS.md
 ```
 
-The questions are data, one preset per repository (acme-webapp in TypeScript,
-acme-backend in Python); add a preset in `QUESTIONS` in the script to point it at
-another repository. The key for a Python question is computed with the `ast` module, and
+The questions are data: a JSON file written for the repository.
+The key for a Python question is computed with the `ast` module, and
 the grep competitors are fair baselines matched to what each command reads.
 [`bench/code-map/README.md`](../bench/code-map/README.md) explains the judging and its
 limits.

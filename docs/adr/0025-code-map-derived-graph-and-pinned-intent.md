@@ -8,8 +8,8 @@ supersedes: null
 
 ## Context
 
-Agents working the acme workspace read code structure through graphify on every
-task. Measured on `acme-webapp` (2026-09-26): 6,199 files, 33,131 nodes,
+Agents working the pilot workspace read code structure through graphify on every
+task. Measured on the pilot webapp (2026-09-26): 6,199 files, 33,131 nodes,
 74,529 edges, of which the useful ones are almost all mechanical —
 
 | Relation | Edges | What it answers |
@@ -206,7 +206,7 @@ Semantic search over code (embeddings) is out of scope.
 
 ## Milestone 1 as built
 
-Measured against `acme-webapp` at `dbb8d09`, graphify rebuilt at the same
+Measured against the pilot webapp, graphify rebuilt at the same
 tree (2026-09-27, release build, Apple silicon):
 
 | Check | Target | Result |
@@ -259,7 +259,7 @@ large root must not stall `dit ready`.
 
 **Kotlin.** `tree-sitter-kotlin-ng` `=1.1.0` (tree-sitter-grammars, MIT, on
 `tree-sitter-language ^0.1` like the other grammars). Measured on the KMP client
-`acme-mobile` (3,861 Kotlin files), 2026-09-27:
+A Kotlin mobile app (3,861 Kotlin files), 2026-09-27:
 
 | Check | Result |
 |---|---|
@@ -301,7 +301,7 @@ scan:
 - An operation's proof comes from the scenarios that exercise it — by operation
   reference or by an inline request on its path — and their fresh proofs per
   environment (ADR 0024).
-- Against acme-webapp and acme's 45 registered specs (6,647 operations):
+- Against the pilot webapp and the pilot's 45 registered specs (6,647 operations):
   139 literal calls, 13 matched, 126 orphan, 12 called paths (32 operations) proven
   nowhere. The orphans sampled are custom endpoints outside the registered documents,
   which are the generated CRUD ones: `/attendance/kiosk/punch` is routed in the
@@ -313,7 +313,7 @@ scan:
   (`final_settlements/draft` against `/{id}`) fills the parameter when no route names
   the segment.
 
-Cold refresh of acme-webapp, run back to back against the 0.6.0 binary on the
+Cold refresh of the pilot webapp, run back to back against the 0.6.0 binary on the
 same machine and load: 25.7 s for 0.6.0 (after one run to warm the cache), 26.4 s and
 29.7 s for this build — within the
 noise of a shared machine. (The 11.5 s in milestone 1 was measured when it was idle.)
@@ -342,7 +342,7 @@ friction graphify never had. So `dit code` works in any git repository:
 
 ## Answers sized for an agent, and branches
 
-A benchmark against grep and graphify on acme-webapp (`bench/code-map/`) found
+A benchmark against grep and graphify on the pilot webapp (`bench/code-map/`) found
 three places where the map cost more than it had to, and they are closed:
 
 - **Output.** A single root drops its `root:` prefix from every line; `dit code uses`
@@ -373,7 +373,7 @@ three places where the map cost more than it had to, and they are closed:
   to 2.5 s, run back to back on a fresh clone; the blob cache's pruning is also skipped
   until the cache outgrows its budget, which had cost warm refreshes 1.5 s.
 
-Measured with `bench/code-map/bench.py` against acme-webapp, keys computed by
+Measured with `bench/code-map/bench.py` against the pilot webapp, keys computed by
 the script from the source (`bench/code-map/RESULTS.md` holds the run):
 
 | Question | grep | graphify | dit code |
@@ -416,7 +416,7 @@ below passes on the workspace in question — not assumed by this ADR.
 
 ## Verification
 
-Before `accepted`, run against `acme-webapp` at one commit, with graphify's
+Before `accepted`, run against the pilot webapp at one commit, with graphify's
 graph built at the same commit:
 
 - [ ] Import edges: DIT's resolved `imports` + `imports_from` edges cover at least

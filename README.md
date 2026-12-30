@@ -14,10 +14,11 @@ the database.**
 
 ## Status
 
-**v0.1 slice running.** The CLI, the merge driver, and the browser UI
-work end to end on real workspaces — dogfooding starts now. What is deliberately
-not built yet: git hooks, commit-trailer integration, `dit validate`, the AI
-layer, the block editor. See [`DESIGN.md`](DESIGN.md) §10 for the roadmap.
+Used every day on real workspaces. The command line, the browser UI, the merge
+driver, a team server, API scenarios (Morse), the code map and the guide for AI
+agents all work. DIT is not at 1.0 yet: a new version may change the file
+format, and brings a migration when it does. See [`DESIGN.md`](DESIGN.md) §10
+for the roadmap.
 
 ## Install
 

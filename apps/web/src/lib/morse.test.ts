@@ -26,7 +26,7 @@ import {
 } from "./morse";
 import type { MorseOperationDto, MorseSpecDto } from "./types";
 
-// acme's `updateParty`, as the index now carries it.
+// A real workspace's `updateParty`, as the index now carries it.
 const UPDATE_PARTY: MorseOperationDto = {
   operation_id: "updateParty",
   method: "PUT",

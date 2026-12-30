@@ -20,17 +20,18 @@ changed, and a branch switch away and back (the case the blob cache is for),
 for the dit binaries given and for `graphify update`.
 
     bench.py --repo <git repo> --dit <new dit> [--dit-baseline <old dit>]
-             [--graphify <graphify>] [--preset webapp|service] [--out RESULTS.md]
+             [--graphify <graphify>] --questions <file> [--out RESULTS.md]
 
 The repository is cloned into a temporary directory; nothing in it is touched.
-The questions are data: `--preset` picks a set written for a repository, and
-`QUESTIONS` holds every fact each key is computed from — the symbol and its
+The questions are data: `--questions` names a JSON file written for the
+repository, with every fact each key is computed from — the symbol and its
 defining file, the file to read, the ends of a chain, the words of a question
-and the files its answer must name.
+and the files its answer must name. The README shows one.
 """
 
 import argparse
 import ast
+import json
 import os
 import re
 import shutil
@@ -38,40 +39,6 @@ import subprocess
 import sys
 import tempfile
 import time
-
-# The questions, each with the facts its key is computed from. `path_grep` is
-# the alternation a person would grep file paths with — the fair baseline for
-# `where`, which matches names and paths only.
-QUESTIONS = {
-    "webapp": {
-        "users": {"title": "Who imports `useResourceList` (blast radius before a change)",
-                  "symbol": "useResourceList", "defined_in": "src/crud/hooks.ts"},
-        "uses": {"title": "What does `OrderListPage.tsx` import",
-                 "file": "src/desks/people/OrderListPage.tsx"},
-        "path": {"title": "How `AppShell` reaches `tokenStore`",
-                 "from": "src/shell/AppShell.tsx", "to": "src/auth/tokenStore.ts"},
-        "where": {"title": "Where is token refresh handled (a question in words)",
-                  "words": "how does token refresh work",
-                  "path_grep": "token",
-                  # The files a person reads to answer it, found by reading the
-                  # code: where refresh tokens live, and where a 401 retries.
-                  "must_find": ["src/auth/tokenStore.ts", "src/lib/api/client.ts"]},
-    },
-    "service": {
-        "users": {"title": "Who imports `OrderService` (blast radius before a change)",
-                  "symbol": "OrderService",
-                  "defined_in": "acme/application/service/order_service.py"},
-        "uses": {"title": "What does `list_orders.py` import",
-                 "file": "acme/application/usecase/order/list_orders.py"},
-        "path": {"title": "How the orders router reaches the order repository",
-                 "from": "api/orders/router.py",
-                 "to": "acme/infrastructure/repository/order_repository.py"},
-        "where": {"title": "Where is the export gate",
-                  "words": "export gate",
-                  "path_grep": "export|gate",
-                  "must_find": ["acme/application/service/export_gate.py"]},
-    },
-}
 
 IMPORT_RE = re.compile(r"""import\s+(?:type\s+)?([^;]*?)\s+from\s+["']([^"']+)["']""", re.S)
 SIDE_EFFECT_RE = re.compile(r"""^\s*import\s+["']([^"']+)["']""", re.M)
@@ -365,12 +332,13 @@ def main():
     ap.add_argument("--dit", required=True)
     ap.add_argument("--dit-baseline")
     ap.add_argument("--graphify")
-    ap.add_argument("--preset", choices=sorted(QUESTIONS), default="webapp",
-                    help="the question set, written for the repository")
+    ap.add_argument("--questions", required=True,
+                    help="a JSON file of questions, written for the repository")
     ap.add_argument("--out")
     a = ap.parse_args()
 
-    questions = QUESTIONS[a.preset]
+    with open(a.questions, encoding="utf-8") as f:
+        questions = json.load(f)
     work = clone(a.repo)
     try:
         files = tracked(work)
@@ -385,9 +353,9 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
 
     lines = ["# Code map benchmark", "",
-             "Repository: `%s` (preset `%s`, %d tracked files). Tokens are bytes / 4. A row's winner "
+             "Repository: `%s` (%d tracked files). Tokens are bytes / 4. A row's winner "
              "is the cheapest answer that is correct and complete; the others are shown with what "
-             "they missed." % (os.path.basename(a.repo.rstrip("/")), a.preset, len(files)), ""]
+             "they missed." % (os.path.basename(a.repo.rstrip("/")), len(files)), ""]
     wins = {}
     for qk, q in questions.items():
         lines += ["## %s" % q["title"], "",
