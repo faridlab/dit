@@ -2360,6 +2360,57 @@ fn authored_text_cannot_forge_a_line_of_the_ready_list() {
     assert!(out.contains("--env 'staging; rm x'"), "{out:?}");
 }
 
+/// The same for every other list that shows what other people wrote.
+#[test]
+fn authored_text_cannot_forge_a_line_of_the_other_lists() {
+    const ESC: char = '\u{1b}';
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    dit(path, &["init"]);
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@x"])
+            .args(args)
+            .current_dir(path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", stderr(&out));
+        stdout(&out).trim().to_owned()
+    };
+    let before = git(&["rev-parse", "HEAD"]);
+    let new = dit(
+        path,
+        &["--me", "david", "issue", "new", "Real", "--status", "todo"],
+    );
+    assert!(new.status.success(), "{}", stderr(&new));
+    let file = path.join(git(&["grep", "-l", "Real", "--", "issues"]));
+    let title = format!("title: \"Real{ESC}[2J\r#99 Forged\"\nlane: \"back{ESC}end\"");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("title: Real\n"), "{text}");
+    std::fs::write(&file, text.replace("title: Real", &title)).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "x"]);
+    let asked = format!("Which{ESC}]0;x\u{7} one? @farid");
+    let comment = dit(path, &["--me", "david", "issue", "comment", "#1", &asked]);
+    assert!(comment.status.success(), "{}", stderr(&comment));
+
+    for args in [
+        &["list"][..],
+        &["board"],
+        &["issue", "show", "#1"],
+        &["inbox"],
+        &["wait", "ready", "--timeout", "5"],
+        &["wait", "inbox", "--timeout", "5"],
+        &["wait", "#1", "--status", "todo", "--timeout", "5"],
+        &["arrivals", "--since", &before],
+    ] {
+        let args = [&["--me", "farid"], args].concat();
+        let out = stdout(&dit(path, &args));
+        assert!(out.contains("Real"), "{args:?}: {out:?}");
+        assert!(!out.contains([ESC, '\r', '\u{7}']), "{args:?}: {out:?}");
+    }
+}
+
 /// `dit … | head` closes the pipe while dit still writes. That is the
 /// reader's choice, not a crash.
 #[test]

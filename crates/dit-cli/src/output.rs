@@ -3,7 +3,7 @@
 
 use std::io::{ErrorKind, Write};
 
-use dit_core::{Dit, IndexedIssue};
+use dit_core::{one_line, Dit, IndexedIssue};
 
 /// What a shell reports for a program that a closed pipe ended (128 + SIGPIPE).
 const PIPE_CLOSED: i32 = 141;
@@ -28,6 +28,12 @@ pub(crate) fn to_stdout(text: std::fmt::Arguments<'_>, end: &str) {
 /// receive must not stop the work it is about.
 pub(crate) fn to_stderr(text: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "{text}");
+}
+
+/// One line that holds text other people wrote, such as a title: nothing in
+/// it can start another line or drive the terminal.
+pub(crate) fn say(text: std::fmt::Arguments<'_>) {
+    println!("{}", one_line(&text.to_string()));
 }
 
 /// The handle a human reads for an issue (ADR 0007): `#12` when the
@@ -60,7 +66,7 @@ pub(crate) fn change(
 pub(crate) fn print_list(hits: &[IndexedIssue]) {
     for hit in hits {
         let i = &hit.issue;
-        println!(
+        say(format_args!(
             "{:<7}  {:<11} {:<4} {}",
             handle(i),
             i.status,
@@ -68,15 +74,15 @@ pub(crate) fn print_list(hits: &[IndexedIssue]) {
                 .map(|p| p.as_str().to_owned())
                 .unwrap_or_else(|| "-".into()),
             i.title,
-        );
+        ));
     }
 }
 
 pub(crate) fn print_board(board: &dit_core::Board) {
     for col in &board.columns {
-        println!("{} ({})", col.label, col.issues.len());
+        say(format_args!("{} ({})", col.label, col.issues.len()));
         for i in &col.issues {
-            println!("  {}  {}", handle(&i.issue), i.issue.title);
+            say(format_args!("  {}  {}", handle(&i.issue), i.issue.title));
         }
     }
 }
@@ -93,25 +99,28 @@ pub(crate) fn print_status(dit: &Dit) {
 
 pub(crate) fn print_issue(hit: &IndexedIssue) {
     let i = &hit.issue;
-    println!("{}  {}", handle(i), i.title);
+    say(format_args!("{}  {}", handle(i), i.title));
     if i.number.is_some() {
         // The short ref is the permanent identifier; the number is only the
         // display handle, so `show` is where both meet.
-        println!("ref: {}", i.id.short_ref().as_str());
+        say(format_args!("ref: {}", i.id.short_ref().as_str()));
     }
-    println!(
+    say(format_args!(
         "type: {}  status: {}  priority: {}",
         i.kind.as_str(),
         i.status,
         i.priority.map(|p| p.as_str()).unwrap_or("-"),
-    );
+    ));
     if !i.assignees.is_empty() {
-        println!("assignees: {}", i.assignees.join(", "));
+        say(format_args!("assignees: {}", i.assignees.join(", ")));
     }
     if !i.labels.is_empty() {
-        println!("labels: {}", i.labels.join(", "));
+        say(format_args!("labels: {}", i.labels.join(", ")));
     }
-    println!("created: {}  updated: {}", i.created, i.updated);
+    say(format_args!(
+        "created: {}  updated: {}",
+        i.created, i.updated
+    ));
     if !i.body.trim().is_empty() {
         println!();
         for line in i.body.lines() {
@@ -169,7 +178,7 @@ pub(crate) fn print_relations(r: &dit_core::IssueRelations) {
     if !lines.is_empty() {
         println!("\n-- relations --");
         for line in lines {
-            println!("{line}");
+            say(format_args!("{line}"));
         }
     }
 }

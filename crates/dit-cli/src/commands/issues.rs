@@ -7,7 +7,7 @@ use dit_core::{Dit, DitError, FieldPatch, IssueDraft, IssueKind, Priority};
 
 use super::{me_for, open, read_body_file, resolve};
 use crate::cli::{Issue, Templates};
-use crate::output::{change, print_board, print_issue, print_list, print_relations};
+use crate::output::{change, print_board, print_issue, print_list, print_relations, say};
 
 pub(crate) fn list(query: Vec<String>, explicit: Option<&str>) -> Result<ExitCode, DitError> {
     let dit = open()?;
@@ -162,13 +162,13 @@ pub(crate) fn issue(cmd: Issue, explicit: Option<&str>) -> Result<ExitCode, DitE
                 println!("\n-- history --");
                 for e in history.iter().rev().take(15).rev() {
                     let (old, new) = (e.old_value.as_deref(), e.new_value.as_deref());
-                    println!(
+                    say(format_args!(
                         "  {} {}: {}  ({})",
                         &e.ts[..10.min(e.ts.len())],
                         e.field,
                         change(&e.field, old, new, "->", "-"),
                         e.author,
-                    );
+                    ));
                 }
             }
             Ok(ExitCode::SUCCESS)
