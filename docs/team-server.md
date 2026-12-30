@@ -58,7 +58,7 @@ apt-get install -y git openssh-client curl sudo
 useradd --system --home-dir /var/lib/dit/home --shell /usr/sbin/nologin dit
 install -d -o dit -g dit -m 700 /var/lib/dit /var/lib/dit/{home,home/.ssh,config,workspaces}
 
-version=0.20.2
+version=0.22.0
 target="$(uname -m)-unknown-linux-musl"
 base="https://github.com/faridlab/dit/releases/download/v$version"
 cd "$(mktemp -d)"
@@ -284,7 +284,7 @@ one backup. Then, as root:
 apt-get install -y git openssh-client curl sudo      # and Caddy, as in step 2
 useradd --system --home-dir /var/lib/dit/home --shell /usr/sbin/nologin dit
 tar -C / -xpzf dit-2027-01-31.tar.gz                 # replaces /etc/caddy/Caddyfile
-install -m 755 /usr/local/lib/dit/dit-0.20.2 /usr/local/bin/dit
+install -m 755 /usr/local/lib/dit/dit-0.22.0 /usr/local/bin/dit
 systemctl daemon-reload
 systemctl reload-or-restart caddy
 systemctl enable --now dit
@@ -319,7 +319,7 @@ them first. Saved changes stay. If changes were saved on top of the unfinished m
 `refs/dit/undone/…` that keeps them, and the workspace says `Needs attention` until you
 [have looked at them](#look-at-changes-that-were-set-aside).
 
-`sudo dit upgrade 0.20.2` also works: it checks the download and keeps the `musl` or `gnu` build you have. Without a
+`sudo dit upgrade 0.22.0` also works: it checks the download and keeps the `musl` or `gnu` build you have. Without a
 version it takes the latest release, and it keeps no old copy. The `dit` user cannot run it, because the binary is
 root's.
 
