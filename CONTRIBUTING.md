@@ -90,9 +90,9 @@ Rules that review will hold you to:
 ## Commits
 
 - **One commit, one reason.** Group a change by what it does; keep unrelated edits apart.
-- **A one-line message that says what changed and why**, in plain words someone will understand in a
-  year — for example `heal the history index on every open and every outside commit: …`. No
-  ticket numbers or internal shorthand as the whole message.
+- **A message a newcomer can follow.** A short subject (72 characters at most, for example `Stop a
+  sync from uploading half-finished merges`), an empty line, then a few plain sentences: what the
+  problem was and what happens now. No ticket numbers or internal shorthand as the whole message.
 - **Sign off every commit** (`git commit -s`). The `Signed-off-by` line certifies the
   [Developer Certificate of Origin](https://developercertificate.org/): that you wrote the change or
   have the right to submit it under the project's licence (Apache-2.0). CI checks every commit in a

@@ -53,7 +53,7 @@ Before writing code, check whether the change touches any of these:
 3. Write a FAILING test — make sure it fails for the right reason
 4. Implement the minimum needed to turn it green
 5. just check
-6. Commit: one reason per commit, a plain one-line message saying what changed and why (CONTRIBUTING.md)
+6. Commit: one reason per commit, a short subject and a few plain sentences saying what changed and why (CONTRIBUTING.md)
 ```
 
 ### TDD: where it is mandatory
